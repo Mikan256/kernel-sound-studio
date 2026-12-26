@@ -764,8 +764,36 @@ pub fn render_sfz_offline_ex(
             p.as_os_str().is_empty() || !p.is_file()
         })
     });
-    // CLAP 経路（解決できた場合のみ試行）。
-    let clap_renderer = SfzClapRenderer::new(&sfz_path);
+    // CLAP 経路は解決できた場合のみ試行し、フォールバック構築は必要な場合だけ行う。
+    let sfz_for_fallback = sfz_path.clone();
+    render_unified(
+        sample_rate,
+        channels,
+        events,
+        frames,
+        SfzClapRenderer::new(&sfz_path),
+        || SfzRenderer::new(&sfz_for_fallback),
+        explicit_bad_env,
+    )
+}
+
+/// バックエンド選択の振り分け本体（T25 で検証可能に切り出し）。
+///
+/// - CLAP 解決成功＋レンダ成功 → CLAP バックエンド（レイテンシ・状態付き）。
+/// - CLAP レンダ失敗 → `explicit_bad_env` でなければ `sfizz_render` へ
+///   フォールバックし、両方失敗なら CLAP エラーを返す。
+/// - CLAP 未解決 → `explicit_bad_env` ならその解決エラーをそのまま返し、
+///   そうでなければ `sfizz_render` へフォールバックする（構築も失敗する
+///   場合は両方の環境変数名を含む明示エラー）。
+fn render_unified(
+    sample_rate: u32,
+    channels: u16,
+    events: &[MidiEvent],
+    frames: u64,
+    clap_renderer: Result<SfzClapRenderer>,
+    make_fallback: impl FnOnce() -> Result<SfzRenderer>,
+    explicit_bad_env: bool,
+) -> Result<SfzRenderOutcome> {
     match clap_renderer {
         Ok(renderer) => match renderer.render_events(sample_rate, channels, events, frames) {
             Ok((buffer, info)) => Ok(SfzRenderOutcome {
@@ -779,7 +807,7 @@ pub fn render_sfz_offline_ex(
                 if explicit_bad_env {
                     Err(clap_err)
                 } else {
-                    match SfzRenderer::new(&sfz_path) {
+                    match make_fallback() {
                         Ok(fallback) => {
                             match fallback.render_events(sample_rate, channels, events, frames) {
                                 Ok(buffer) => Ok(SfzRenderOutcome {
@@ -799,7 +827,7 @@ pub fn render_sfz_offline_ex(
             if explicit_bad_env {
                 return Err(err);
             }
-            let renderer = SfzRenderer::new(&sfz_path).map_err(|_| {
+            let renderer = make_fallback().map_err(|_| {
                 EngineError::SfzRendererUnavailable(format!(
                     "no SFZ renderer available: set {SFIZZ_CLAP_ENV}+{CLAP_WORKER_ENV} \
                      (sfizz.clap + kss-clap-worker) or {SFIZZ_RENDER_ENV} (sfizz_render)"
@@ -825,4 +853,161 @@ pub fn render_sfz_offline(
     frames: u64,
 ) -> Result<AudioBuffer> {
     Ok(render_sfz_offline_ex(sfz_path, sample_rate, channels, events, frames)?.buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::EngineError;
+    use crate::render::reference_tone;
+    use crate::wav::encode_wav_pcm16;
+
+    fn fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "kss-engine-sfz-unit-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = reference_tone(48_000, 1, 24_000, 440.0).unwrap();
+        std::fs::write(dir.join("tone.wav"), encode_wav_pcm16(&tone)).unwrap();
+        let sfz = dir.join("instrument.sfz");
+        std::fs::write(
+            &sfz,
+            "<region> sample=tone.wav lokey=0 hikey=127 pitch_keycenter=60\n",
+        )
+        .unwrap();
+        // ワーカーは `/bin/false` を差し込むため、プラグイン実体は未ロード。
+        let dummy_clap = dir.join("dummy.clap");
+        std::fs::write(&dummy_clap, b"not a real plugin").unwrap();
+        (dir, sfz, dummy_clap)
+    }
+
+    fn events() -> Vec<MidiEvent> {
+        vec![
+            MidiEvent {
+                sample: kss_core::SamplePos(0),
+                kind: MidiEventKind::NoteOn {
+                    note: 60,
+                    velocity: 100,
+                },
+            },
+            MidiEvent {
+                sample: kss_core::SamplePos(24_000),
+                kind: MidiEventKind::NoteOff { note: 60 },
+            },
+        ]
+    }
+
+    /// クラッシュするワーカー（`/bin/false`）では CLAP レンダが明示エラーに
+    /// なり、フォールバック構築も失敗すればその CLAP エラーが返る。
+    /// ホストプロセスは巻き込まれない（このテスト自体がその証明）。
+    #[test]
+    fn unified_clap_crash_without_fallback_returns_clap_error() {
+        let false_bin = PathBuf::from("/bin/false");
+        if !false_bin.is_file() {
+            eprintln!("SKIP unified_clap_crash_without_fallback: /bin/false unavailable");
+            return;
+        }
+        let (dir, sfz, dummy_clap) = fixture("crash");
+        let clap = SfzClapRenderer::new_with_paths(&sfz, &dummy_clap, &false_bin).unwrap();
+        let err = render_unified(
+            48_000,
+            2,
+            &events(),
+            48_000,
+            Ok(clap),
+            || {
+                Err(EngineError::SfzRendererUnavailable(
+                    "no sfizz_render".into(),
+                ))
+            },
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(err, EngineError::SfzRenderFailed(_)), "{err}");
+        assert!(err.to_string().contains("kss-clap-worker exited"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CLAP クラッシュ時に実 `sfizz_render` があればそちらへフォールバックする。
+    #[test]
+    fn unified_clap_crash_falls_back_to_sfizz_render() {
+        let false_bin = PathBuf::from("/bin/false");
+        if !false_bin.is_file() {
+            eprintln!("SKIP unified_clap_crash_falls_back: /bin/false unavailable");
+            return;
+        }
+        let render_exe = match resolve_sfizz_render() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("SKIP unified_clap_crash_falls_back: {e}");
+                return;
+            }
+        };
+        let (dir, sfz, dummy_clap) = fixture("fallback");
+        let clap = SfzClapRenderer::new_with_paths(&sfz, &dummy_clap, &false_bin).unwrap();
+        let sfz2 = sfz.clone();
+        let outcome = render_unified(
+            48_000,
+            2,
+            &events(),
+            48_000,
+            Ok(clap),
+            || SfzRenderer::new_with_executable(&sfz2, &render_exe),
+            false,
+        )
+        .expect("fallback to sfizz_render should render");
+        assert_eq!(outcome.backend, SfzBackend::SfizzRender);
+        assert!(outcome.state.is_none());
+        assert!(!outcome.buffer.is_silent(), "fallback render must be non-silent");
+        assert!(outcome.buffer.peak() > 0.01, "peak {}", outcome.buffer.peak());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CLAP 未解決＋フォールバック構築失敗は、両環境変数名を含む明示エラー。
+    #[test]
+    fn unified_both_unavailable_names_both_envs() {
+        let err = render_unified(
+            48_000,
+            2,
+            &events(),
+            48_000,
+            Err(EngineError::SfzRendererUnavailable(
+                "sfizz.clap was not found".into(),
+            )),
+            || {
+                Err(EngineError::SfzRendererUnavailable(
+                    "sfizz_render was not found".into(),
+                ))
+            },
+            false,
+        )
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains(SFIZZ_CLAP_ENV), "{text}");
+        assert!(text.contains(SFIZZ_RENDER_ENV), "{text}");
+    }
+
+    /// 環境変数で明示指定された CLAP が不正な場合はフォールバックせず、
+    /// その解決エラーが返る（フォールバック構築は呼ばれない）。
+    #[test]
+    fn unified_explicit_bad_env_skips_fallback() {
+        let err = render_unified(
+            48_000,
+            2,
+            &events(),
+            48_000,
+            Err(EngineError::SfzRendererUnavailable(
+                "explicit sentinel".into(),
+            )),
+            || panic!("fallback must not be constructed for explicit bad env"),
+            true,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("explicit sentinel"), "{err}");
+    }
 }

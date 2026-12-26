@@ -138,6 +138,37 @@ fn two_track_mix_trim_split_move_delete_and_undo() {
     }
     daw.undo().unwrap();
 
+    // ソロ: 左だけが聞こえ、右は無音になる（Undo で戻る）。スナップショットにも反映される。
+    daw.set_track_solo(t1, true).unwrap();
+    assert!(
+        daw.timeline_tracks()
+            .iter()
+            .find(|t| t.id == t1)
+            .unwrap()
+            .solo
+    );
+    let soloed = daw.mix_buffer().unwrap();
+    for f in [1_000usize, 1_050] {
+        assert!(
+            (soloed.sample(f, 0) - 0.125).abs() < 1e-5,
+            "solo L@{f}={}",
+            soloed.sample(f, 0)
+        );
+        assert!(
+            soloed.sample(f, 1).abs() < 1e-9,
+            "solo-excluded R@{f}={}",
+            soloed.sample(f, 1)
+        );
+    }
+    daw.undo().unwrap();
+    assert!(
+        !daw.timeline_tracks()
+            .iter()
+            .find(|t| t.id == t1)
+            .unwrap()
+            .solo
+    );
+
     // WAV 書出し → 再読込で一致（量子化誤差以内）。
     let bytes = daw.mix_wav_bytes().unwrap();
     let decoded = decode_wav(&bytes).unwrap();

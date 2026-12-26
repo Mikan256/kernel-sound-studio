@@ -21,6 +21,19 @@
 - [ ] 実 `sfizz_render` / `sfizz.clap`＋`kss-clap-worker` で SFZ 音が聞こえる（環境変数 `KSS_SFIZZ_RENDER` / `KSS_SFIZZ_CLAP` / `KSS_CLAP_WORKER`）。無い環境では明示エラー／理由付きスキップになる
 - [ ] 長時間再生しても音切れ・ジッターが目立たない（可能なら性能ベースラインの生ログも保存）
 
+### リアルタイム音声＋MIDI／画面鍵盤の検証確定（T24）
+
+自動で確定できる範囲と、手動でしか確認できない範囲を分ける。自動確認は「コールバックがリングを実時間で消費した」「フェード経路でエラーが立たなかった」「ノートがポンプへ届いた」までであり、**聞こえること・クリック音が無いこと自体は自動では証明できない**ため、上記の聴感チェックは未チェックのまま残す。
+
+| 手順 | コマンド | 確認内容 |
+| :--- | :--- | :--- |
+| cpal 実機（再生／シーク／ループ／差し替え／MIDI 試聴／停止） | `cargo test -p kss-audio-output -- --ignored` | 既定デバイスを開き、位置進行・各フェード経路・MIDI バイト列→試聴・停止位置固定を一巡し `has_error` が立たないこと |
+| 画面鍵盤→実機 cpal | `cargo test -p kss-app --test realtime_keyboard -- --ignored` | DAW 画面鍵盤の押下／離しが実出力のポンプへ届くこと |
+| スモーク全プロファイル（実機） | `KSS_AUDIO_OUTPUT=cpal cargo run -p kss-app -- --smoke --profile daw\|score\|retro` | `kind=cpal:...` で再生位置が進み、鍵盤試聴が届き、`has_error=false` であること。`cpal` 明示時に Null へ落ちたら失敗する |
+| スモーク（デバイス不在想定） | `KSS_AUDIO_OUTPUT=null cargo run -p kss-app -- --smoke --profile daw\|score\|retro` | 従来どおり Null 経路で継続できること |
+
+外部 MIDI は、上記スモーク／テストの状態ラベル（`midi:...` 接続中、または理由付きの不在表示）までを確認し、物理キーボードでの発音・聴感は上記の手動項目で確認する。
+
 ## Windows 実機
 
 - [ ] `cargo build --workspace` と GUI 起動、`--smoke` の各プロファイル

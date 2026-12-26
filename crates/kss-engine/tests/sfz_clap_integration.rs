@@ -65,16 +65,22 @@ fn clap_missing_paths_are_explicit_errors() {
     assert!(err.to_string().contains("KSS_SFIZZ_CLAP"), "{err}");
 
     // ワーカーが異常終了してもホストは巻き込まれず明示エラーになる（/bin/false 代替）。
-    let clap = resolve_sfizz_clap().unwrap_or_else(|_| dir.join("fake.clap"));
-    if clap.is_file() {
-        let false_bin = PathBuf::from("/bin/false");
-        if false_bin.is_file() {
-            let renderer = SfzClapRenderer::new_with_paths(&sfz, &clap, &false_bin).unwrap();
-            let err = renderer
-                .render_events(48_000, 2, &note_events(), 48_000)
-                .unwrap_err();
-            assert!(matches!(err, EngineError::SfzRenderFailed(_)), "{err}");
-        }
+    // ダミーの .clap ファイルで足りる（異常終了するワーカーはプラグインを
+    // ロードしない）ため、実 sfizz.clap が無い環境でも決定的に検証できる。
+    let dummy_clap = dir.join("dummy.clap");
+    std::fs::write(&dummy_clap, b"not a real plugin").unwrap();
+    let false_bin = PathBuf::from("/bin/false");
+    if false_bin.is_file() {
+        let renderer = SfzClapRenderer::new_with_paths(&sfz, &dummy_clap, &false_bin).unwrap();
+        let err = renderer
+            .render_events(48_000, 2, &note_events(), 48_000)
+            .unwrap_err();
+        assert!(matches!(err, EngineError::SfzRenderFailed(_)), "{err}");
+        // クラッシュ後もホスト（このプロセス）は生きており、同じ検証が繰り返せる。
+        let err2 = renderer
+            .render_events(48_000, 2, &note_events(), 48_000)
+            .unwrap_err();
+        assert!(matches!(err2, EngineError::SfzRenderFailed(_)), "{err2}");
     }
     // 空 SFZ・存在しない SFZ は従来と同じ明示エラー。
     assert!(matches!(
@@ -86,11 +92,21 @@ fn clap_missing_paths_are_explicit_errors() {
 
 #[test]
 fn real_sfizz_clap_worker_renders_and_restores_state_or_skips() {
+    // T25: CLAP 環境変数が明示された検証実行では、解決できないことを
+    // スキップで握り潰さない（実機検証が無言で素通りするのを防ぐ）。
+    let clap_env_explicit = std::env::var_os("KSS_SFIZZ_CLAP").is_some()
+        || std::env::var_os("KSS_CLAP_WORKER").is_some();
     let (clap, worker) = match (resolve_sfizz_clap(), resolve_clap_worker()) {
         (Ok(c), Ok(w)) => (c, w),
+        (Err(e), _) if clap_env_explicit => {
+            panic!("KSS_SFIZZ_CLAP/KSS_CLAP_WORKER explicitly set but sfizz.clap unavailable: {e}")
+        }
         (Err(e), _) => {
             eprintln!("SKIP real_sfizz_clap_worker: sfizz.clap unavailable: {e}");
             return;
+        }
+        (_, Err(e)) if clap_env_explicit => {
+            panic!("KSS_SFIZZ_CLAP/KSS_CLAP_WORKER explicitly set but worker unavailable: {e}")
         }
         (_, Err(e)) => {
             eprintln!("SKIP real_sfizz_clap_worker: clap worker unavailable: {e}");
@@ -123,6 +139,12 @@ fn real_sfizz_clap_worker_renders_and_restores_state_or_skips() {
     assert!(
         !restored.is_silent(),
         "restored-state render must be non-silent"
+    );
+    // T25: 保存状態からの復元レンダは初回レンダと一致する（状態往復の確定）。
+    assert_eq!(
+        rendered.samples(),
+        restored.samples(),
+        "restored-state render must match the original render"
     );
 
     // 統一経路では CLAP バックエンドが選ばれる。

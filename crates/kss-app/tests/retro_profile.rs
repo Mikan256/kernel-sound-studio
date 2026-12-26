@@ -8,7 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kss_app::ShellState;
 use kss_app::ui::{PanelKind, panel_kind};
 use kss_container_api::{AUDIO_EDITOR, DAW_EDITOR, ProfileId, RETRO_EDITOR, SCORE_EDITOR};
-use kss_engine::{encode_wav_pcm16, reference_tone, resolve_sfizz_render};
+use kss_engine::{
+    SfzBackend, encode_wav_pcm16, reference_tone, resolve_clap_worker, resolve_sfizz_clap,
+    resolve_sfizz_render,
+};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -171,6 +174,14 @@ fn retro_project_roundtrip_preserves_midi_notes() {
     let mut state = ShellState::new(ProfileId::Retro).unwrap();
     state.execute_command("retro.add_note").unwrap();
     assert_eq!(state.retro_state().unwrap().notes().len(), 1);
+    // T25: 16 ステップパターン（ON/OFF・音高・ベロシティ）もプロジェクトに保存される。
+    {
+        let retro = state.retro_state_mut().unwrap();
+        retro.pattern_toggle(0).unwrap();
+        retro.pattern_toggle(4).unwrap();
+        retro.pattern_set_note(4, 72).unwrap();
+        retro.pattern_set_velocity(4, 90).unwrap();
+    }
     state.save_project_file(&path).unwrap();
 
     let mut fresh = ShellState::new(ProfileId::Retro).unwrap();
@@ -179,5 +190,69 @@ fn retro_project_roundtrip_preserves_midi_notes() {
     assert_eq!(fresh.profile(), Some(ProfileId::Retro));
     assert_eq!(fresh.retro_state().unwrap().notes().len(), 1);
     assert_eq!(fresh.retro_state().unwrap().notes()[0].pitch, 60);
+    let pattern = fresh.retro_state().unwrap().pattern();
+    assert!(pattern.step(0).map(|s| s.on).unwrap_or(false));
+    let step4 = pattern.step(4).expect("step 4 exists");
+    assert!(step4.on, "step 4 must be restored ON");
+    assert_eq!(step4.note, 72);
+    assert_eq!(step4.velocity, 90);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T25: Retro 16 ステップパターンの SFZ 試聴が実レンダラで非無音になること。
+/// CLAP ワーカーが解決できる環境では CLAP バックエンドを要求し、SFZ 環境変数が
+/// 明示された検証実行では解決できないことをスキップで握り潰さない。
+#[test]
+fn retro_pattern_preview_real_sfz_is_nonsilent_or_skips_with_reason() {
+    let clap_ok = resolve_sfizz_clap().is_ok() && resolve_clap_worker().is_ok();
+    let render_ok = resolve_sfizz_render().is_ok();
+    let sfz_env_explicit = ["KSS_SFIZZ_CLAP", "KSS_CLAP_WORKER", "KSS_SFIZZ_RENDER"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some());
+    if !clap_ok && !render_ok {
+        assert!(
+            !sfz_env_explicit,
+            "SFZ env explicitly set but no renderer (sfizz.clap/worker or sfizz_render) resolved"
+        );
+        eprintln!("SKIP retro_pattern_preview_real_sfz: no SFZ renderer available");
+        return;
+    }
+
+    let dir = temp_dir("pattern-preview");
+    let sfz = write_fixture(&dir);
+    let mut state = ShellState::new(ProfileId::Retro).unwrap();
+    state.set_retro_sfz_file(&sfz).unwrap();
+    {
+        let retro = state.retro_state_mut().unwrap();
+        retro.pattern_toggle(0).unwrap();
+        retro.pattern_toggle(4).unwrap();
+        retro.pattern_set_note(4, 72).unwrap();
+    }
+    let expected_frames = state.retro_state().unwrap().pattern_frames(1);
+    let outcome = state
+        .retro_state()
+        .unwrap()
+        .render_pattern_preview_outcome(1)
+        .expect("retro pattern preview render");
+    assert_eq!(outcome.buffer.frames(), expected_frames);
+    assert!(!outcome.buffer.is_silent(), "pattern preview must be non-silent");
+    assert!(
+        outcome.buffer.peak() > 0.001,
+        "peak {}",
+        outcome.buffer.peak()
+    );
+    if clap_ok {
+        assert!(
+            matches!(outcome.backend, SfzBackend::Clap { .. }),
+            "expected CLAP backend, got {:?}",
+            outcome.backend
+        );
+        assert!(outcome.state.is_some(), "CLAP preview should save state");
+    } else {
+        assert_eq!(outcome.backend, SfzBackend::SfizzRender);
+    }
+    // ライブ試聴スケジュールも同じパターンから生成できる（簡易シンセ発音用）。
+    let schedule = state.retro_state().unwrap().pattern_live_schedule(1);
+    assert!(schedule.iter().any(|e| e.note == 72 && e.velocity > 0));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -96,14 +96,41 @@ fn daw_timeline_project_roundtrip_and_mix_reload_match() {
         daw.set_master_gain(-6.020_599_913_279_624).unwrap();
     }
     let mix_before = state.daw_state().unwrap().mix_buffer().unwrap();
-    state
-        .save_project_file(&dir.join("timeline.kssproj"))
-        .unwrap();
+    let project_path = dir.join("timeline.kssproj");
+    state.save_project_file(&project_path).unwrap();
+
+    // 保存形式は v2 で、トラック mix / マスターが封筒に含まれる。
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(&project_path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(
+        saved["daw_document"]["master"]["gain_db"],
+        -6.020_599_913_279_624
+    );
 
     let mut fresh = ShellState::new(ProfileId::Daw).unwrap();
-    fresh
-        .load_project_file(&dir.join("timeline.kssproj"))
-        .unwrap();
+    let report = fresh.load_project_file(&project_path).unwrap();
+    assert_eq!(report.version, 2);
+    // 読込後も各トラックの gain/pan が保持される。
+    let tracks: Vec<(String, f64, f64)> = fresh
+        .daw_state()
+        .unwrap()
+        .document()
+        .tracks()
+        .map(|t| (t.name().to_string(), t.gain_db(), t.pan()))
+        .collect();
+    assert!(
+        tracks
+            .iter()
+            .any(|(n, g, p)| n == "Left" && *g == -6.020_599_913_279_624 && *p == -1.0),
+        "{tracks:?}"
+    );
+    assert!(
+        tracks
+            .iter()
+            .any(|(n, g, p)| n == "right" && *g == 0.0 && *p == 1.0),
+        "{tracks:?}"
+    );
     assert_eq!(fresh.daw_state().unwrap().timeline_regions().len(), 2);
     assert_eq!(
         fresh.daw_state().unwrap().master_gain_db(),

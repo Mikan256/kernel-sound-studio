@@ -218,6 +218,17 @@ fn run_realtime_smoke(state: &mut ShellState) -> Result<(), String> {
         .audio_output_kind()
         .map(|k| k.label())
         .unwrap_or_else(|| "none".to_string());
+    // T24: `KSS_AUDIO_OUTPUT=cpal` を明示した場合は Null フォールバックを
+    // 成功とみなさない（実機検証が無言で素通りするのを防ぐ）。未設定時は
+    // デバイス不在環境でも従来どおり Null で継続する。
+    let cpal_explicit =
+        std::env::var("KSS_AUDIO_OUTPUT").is_ok_and(|v| v.eq_ignore_ascii_case("cpal"));
+    if cpal_explicit && state.audio_output_kind().is_some_and(|k| k.is_null()) {
+        state.detach_audio_output();
+        return Err(format!(
+            "KSS_AUDIO_OUTPUT=cpal but output fell back to null ({kind})"
+        ));
+    }
     state.seek_playback(SamplePos::ZERO)?;
     state.execute_command("transport.play")?;
     let start = Instant::now();
@@ -260,8 +271,15 @@ fn run_realtime_smoke(state: &mut ShellState) -> Result<(), String> {
     let midi_status = state.try_start_midi_input();
     state.set_live_gain_db(-6.0)?;
     state.set_live_gain_db(0.0)?;
+    // T24: コールバック／レンダのエラーが立っていれば成功とみなさない。
+    let has_error = state.audio_output_snapshot().is_some_and(|s| s.has_error);
     state.detach_audio_output();
-    println!("[kss-smoke] realtime output kind={kind} position={end_position} advanced={advanced}");
+    if has_error {
+        return Err("realtime output reported an error".into());
+    }
+    println!(
+        "[kss-smoke] realtime output kind={kind} position={end_position} advanced={advanced} has_error=false"
+    );
     println!("[kss-smoke] keyboard audition active60={audition_active} (midi: {midi_status})");
     if !audition_active {
         return Err("keyboard audition note did not reach the pump".into());
@@ -539,6 +557,14 @@ fn run_retro_smoke(state: &mut ShellState) -> Result<(), String> {
     state.execute_command("retro.pattern_redo")?;
     println!("[kss-smoke] retro pattern edit/undo/redo ok");
 
+    // T25: SFZ 環境変数が明示された検証実行では、レンダラ未解決や
+    // CLAP 優先でないことをスキップ／フォールバックで握り潰さない。
+    let sfz_env_explicit = ["KSS_SFIZZ_CLAP", "KSS_CLAP_WORKER", "KSS_SFIZZ_RENDER"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some());
+    let clap_env_explicit = ["KSS_SFIZZ_CLAP", "KSS_CLAP_WORKER"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some());
     match (
         kss_engine::resolve_sfizz_render(),
         kss_engine::resolve_sfizz_clap(),
@@ -591,6 +617,12 @@ fn run_retro_smoke(state: &mut ShellState) -> Result<(), String> {
             if !preview_label.contains("sfizz") {
                 return Err(format!(
                     "unexpected pattern preview backend: {preview_label}"
+                ));
+            }
+            // CLAP 環境変数が明示された実行では CLAP バックエンドが選ばれること。
+            if clap_env_explicit && !preview_label.contains("CLAP worker") {
+                return Err(format!(
+                    "KSS_SFIZZ_CLAP/KSS_CLAP_WORKER explicitly set but pattern preview did not use CLAP worker: {preview_label}"
                 ));
             }
 

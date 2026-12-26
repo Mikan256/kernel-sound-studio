@@ -73,6 +73,33 @@ fn keyboard_without_output_tracks_state_and_midi_is_not_attached() {
     assert!(state.keyboard_release(200).is_err());
 }
 
+/// T24 実機確認用（既定では無効）: 画面鍵盤の押下／離しが実 cpal 出力の
+/// ポンプへ届き、コールバック／レンダエラーが立たないことを確認する。
+/// `cargo test -p kss-app --test realtime_keyboard -- --ignored`
+#[test]
+#[ignore = "requires a real output device and listening check"]
+fn cpal_real_device_keyboard_audition() {
+    let mut state = ShellState::new(ProfileId::Daw).unwrap();
+    state.attach_audio_output(RealTimeOutput::new_cpal().expect("cpal default device"));
+    assert!(
+        !state.audio_output_kind().unwrap().is_null(),
+        "expected cpal device, got {:?}",
+        state.audio_output_kind()
+    );
+    state.keyboard_press(60, 100).unwrap();
+    assert!(state.keyboard().is_pressed(60));
+    wait_until_active(&mut state, 60, true);
+    state.keyboard_release(60).unwrap();
+    assert!(!state.keyboard().is_pressed(60));
+    wait_until_active(&mut state, 60, false);
+    let snap = state.audio_output_snapshot().expect("output snapshot");
+    assert!(!snap.has_error, "realtime output errored: {snap:?}");
+    // MIDI 状態はデバイス有無にかかわらず失敗せずラベルを返す。
+    let status = state.try_start_midi_input();
+    assert!(status.starts_with("midi"), "{status}");
+    assert!(state.detach_audio_output().is_some());
+}
+
 #[test]
 fn keyboard_panels_exist_for_daw_and_retro_only() {
     for (profile, panel_id) in [

@@ -160,17 +160,84 @@ mod tests {
         out.clear_source();
     }
 
-    /// 実機確認用（既定では無効）。スピーカーから音が出る環境で実行する:
+    /// 実機確認用（既定では無効）。既定出力デバイスで実行する:
     /// `cargo test -p kss-audio-output -- --ignored`
+    ///
+    /// T24 検証確定: 再生位置の進行（コールバック消費の証明）、再生中の
+    /// シーク／ループ／音源差し替え（各フェード経路）、解析済み MIDI
+    /// バイト列→ライブ試聴、停止時の位置固定を一巡し、`has_error` が
+    /// 立たないことを確認する。聴感そのものは自動では確認できない。
     #[test]
     #[ignore = "requires a real output device and listening check"]
     fn cpal_default_device_plays_tone() {
         let out = RealTimeOutput::new_cpal().expect("cpal default device");
-        assert!(!out.kind().is_null());
+        assert!(
+            !out.kind().is_null(),
+            "expected cpal device, got {:?}",
+            out.kind()
+        );
+        let no_error = |s: &OutputSnapshot| !s.has_error;
+        // 再生: 位置が 4800 フレーム（100ms）を超えて進むこと。
+        // ポンプの先読みだけでは聴取位置相当は進まないため、コールバックが
+        // リングを実時間で消費している証明になる。
         out.set_source(Box::new(tone_playback(48_000)));
         out.play();
-        let snap = wait_until(&out, Duration::from_secs(5), |s| s.position.get() > 0);
-        assert!(snap.position.get() > 0);
+        let snap = wait_until(&out, Duration::from_secs(5), |s| {
+            no_error(s) && s.playing && s.position.get() >= 4_800
+        });
+        assert!(snap.position.get() >= 4_800);
+        // 再生中シーク（フェードアウト→フラッシュ→フェードイン経路）。
+        out.seek(SamplePos(24_000));
+        let _ = wait_until(&out, Duration::from_secs(5), |s| {
+            no_error(s) && s.playing && s.position.get() >= 24_000
+        });
+        // ループ: 停止してから範囲を設定・シークして再生し、範囲内へ
+        // 巻き戻り、範囲外へ出ないことを確認する。
         out.stop();
+        let _ = wait_until(&out, Duration::from_secs(5), |s| no_error(s) && !s.playing);
+        out.set_loop(Some((SamplePos(0), SamplePos(4_800))));
+        out.seek(SamplePos(0));
+        out.play();
+        let _ = wait_until(&out, Duration::from_secs(5), |s| {
+            no_error(s) && s.playing && s.position.get() < 4_800 && s.position.get() > 0
+        });
+        for _ in 0..20 {
+            let s = out.snapshot();
+            assert!(!s.has_error, "loop playback errored: {s:?}");
+            assert!(s.position.get() < 4_800, "loop position escaped: {s:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        out.set_loop(None);
+        // 再生中音源差し替え（フェードアウト→差し替え→フェードイン経路）。
+        out.set_source(Box::new(tone_playback(48_000)));
+        let _ = wait_until(&out, Duration::from_secs(5), |s| {
+            no_error(s) && s.playing && s.position.get() > 0
+        });
+        // MIDI バイト列→ライブ試聴→ポンプ発音公開（cpal 実機経路）。
+        let handle = out.live_handle();
+        out.set_source(handle.audition_source(48_000, 2));
+        let on = crate::midi_input::midi_bytes_to_event(&[0x90, 60, 100])
+            .expect("note-on bytes must parse");
+        assert!(handle.push(on));
+        let _ = wait_until(&out, Duration::from_secs(5), |_| {
+            handle.active_notes().contains(&60)
+        });
+        assert!(out.set_live_gain_db(-6.0));
+        assert!(out.set_live_gain_db(0.0));
+        let off = crate::midi_input::midi_bytes_to_event(&[0x90, 60, 0])
+            .expect("velocity-0 note-on must parse as note-off");
+        assert!(handle.push(off));
+        let _ = wait_until(&out, Duration::from_secs(5), |_| {
+            !handle.active_notes().contains(&60)
+        });
+        // 停止（フェードアウト経路）後は位置が固定される。
+        out.stop();
+        let stopped = wait_until(&out, Duration::from_secs(5), |s| !s.playing);
+        assert!(!stopped.has_error);
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(out.snapshot().position.get(), stopped.position.get());
+        out.clear_source();
+        let cleared = wait_until(&out, Duration::from_secs(5), |s| !s.has_source);
+        assert!(!cleared.has_error);
     }
 }
