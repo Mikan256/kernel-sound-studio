@@ -1,0 +1,81 @@
+# ロードマップ（T1〜T8）
+
+[README](../README.md) / [アーキテクチャ](architecture.md) / [初期記譜範囲](score-subset.md) / [ADR 一覧](decisions/README.md)
+
+本書は現在のタスクグラフ T1〜T8 に完全一致させた計画です。各タスクの着手時に、受け入れ条件・検証方法を個別タスクとして確定します。
+
+現状: T1〜T8 はすべて実装済み（done）です。成果物の概要は [README](../README.md) の「現在の位置づけ」、譜面の初期記譜範囲・最小縦切りMVPの残課題は [score-subset](score-subset.md) を参照してください。
+
+## 一覧
+
+| ID | タイトル | 依存 | 状態 |
+| :--- | :--- | :--- | :--- |
+| T1 | ドキュメント/ADR整備 | なし | done |
+| T2 | Rustワークスペース雛形＋CI＋GPUI/Wayland/gpui-componentスパイク | T1 | done |
+| T3 | kss-core メディアストア/時間・テンポ/ドキュメント/コマンドUndo | T2 | done |
+| T4 | 共通エンジン＋SFZ/CLAPスパイク＋ヘッドレスレンダCLI | T3 | done |
+| T5 | kss-appシェル＋kss-uiトークン/プリミティブ＋コンテナ契約＋プロファイル(DAW/Score/Retro,遅延初期化)＋音声編集コンテナ | T2, T4 | done |
+| T6 | DAW拡張コンテナ: ピアノロールMIDI編集＋VST3/CLAPプラグインホスト＋ビット低減FX | T4, T5 | done |
+| T7 | 譜面データモデル＋MusicXMLサブセット入出力＋再生イベント変換 | T3, T4 | done |
+| T8 | 譜面レイアウト/記譜整形エンジン(SMuFL/Bravura、純Rustヘッドレス)＋譜面コンテナ統合 | T5, T7 | done |
+
+## 各タスクの要点
+
+### T1 ドキュメント/ADR整備（依存なし）
+
+- README.md、`docs/architecture.md`、`docs/roadmap.md`、`docs/score-subset.md`、ADR-0001〜0006 を整備する。
+- `code_artifact.md` は不変とする。
+- 記録事項: 薄い Rust コア＋単一 GPUI アプリ、コンパイル時組込コンテナ＋プロファイル（DAW/Score/Retro）遅延初期化、実行時 UI プラグイン保留、重処理のみ外部 Worker、`gpui=0.3.0`＋`gpui-component=1.1.0`（Apache-2.0）、Wayland 必須・WebView 不採用・Linux/Windows・OSS、譜面は一から作成＋MusicXML 記譜整形、純 Rust ヘッドレスレイアウト（GPUI から分離）、Bravura (OFL)、外部エングレーバはテスト用のみ、MuseScore 往復基準、非破壊メディア、時間/テンポ、コマンド Undo。ライセンス方針は [ADR-0006](decisions/0006-licensing.md)。
+
+### T2 Rustワークスペース雛形＋CI＋GPUI/Wayland/gpui-componentスパイク（依存 T1）
+
+- Rust ワークスペースの雛形と CI を置く。
+- `gpui = "0.3.0"`＋`gpui-component = "1.1.0"`（Apache-2.0）で GPUI/Wayland/gpui-component のスパイクを行う（[ADR-0003](decisions/0003-gpui-stack-wayland-no-webview.md)）。
+- GPUI 0.3.0 の Linux は Wayland が first-class で X11 feature も存在する。Wayland を必須の受け入れ・検証環境とし、X11 は feature 対応可だが必須検証対象は Wayland とする。`WAYLAND_DISPLAY` 設定時に接続不可でも自動で X11 フォールバックしない挙動は本タスクで確認して方針を定める。
+- Windows でも起動を確認する。WebView は使わない。
+
+### T3 kss-core メディアストア/時間・テンポ/ドキュメント/コマンドUndo（依存 T2）
+
+- kss-core に、メディアストア、時間・テンポ、ドキュメント、コマンド Undo を実装する。
+- 元音声を破壊せず、ハッシュ付き参照でメディアを管理する（非破壊メディア）。
+- サンプル位置を正とし、テンポマップで拍・小節・秒へ双方向変換する（時間/テンポ、[ADR-0005](decisions/0005-non-destructive-media-time-tempo-command-undo.md)）。
+- すべての編集をコマンド化し、Undo/Redo を成立させる（コマンド Undo）。
+
+### T4 共通エンジン＋SFZ/CLAPスパイク＋ヘッドレスレンダCLI（依存 T3）
+
+- 共通エンジンと SFZ/CLAP スパイクを行い、ヘッドレスレンダ CLI を実装する。
+- CLI の対象: WAV trim/fade/gain/オフラインレンダ、MIDIイベント/テンポ/トランスポート、sfizz統合検証、ゴールデンWAV。
+- sfizz・CLAP のライセンスはスパイク前に確認する（[ADR-0006](decisions/0006-licensing.md)）。スパイク結果と T6 への方針は [ADR-0007](decisions/0007-audio-engine-sfz-clap.md) を参照。
+
+### T5 kss-appシェル＋kss-uiトークン/プリミティブ＋コンテナ契約＋プロファイル(DAW/Score/Retro,遅延初期化)＋音声編集コンテナ（依存 T2, T4）
+
+- kss-app シェルと、kss-ui のトークン/プリミティブを実装する。UI は GPUI ネイティブ描画で完結する。
+- コンテナ契約を定め、プロファイル（DAW/Score/Retro,遅延初期化）を遅延初期化で切り替える（[ADR-0002](decisions/0002-compile-time-container-profiles-external-worker.md)）。
+- 音声編集コンテナを実装する。実行時 UI プラグインは保留、宣言的 UI スキーマは将来の拡張候補として保留とする（[ADR-0003](decisions/0003-gpui-stack-wayland-no-webview.md)）。
+
+### T6 DAW拡張コンテナ: ピアノロールMIDI編集＋VST3/CLAPプラグインホスト＋ビット低減FX（依存 T4, T5）
+
+- DAW 拡張コンテナとして、ピアノロールMIDI編集を実装する。
+- VST3/CLAPプラグインホストを実装する（状態保存/復元、クラッシュ分離、PDC）。VST3 SDK のライセンス方針は [ADR-0006](decisions/0006-licensing.md) に従い T3/T6 で確認する。
+- ビット低減FXを実装する。
+
+### T7 譜面データモデル＋MusicXMLサブセット入出力＋再生イベント変換（依存 T3, T4）
+
+- 譜面データモデルを実装し、MusicXMLサブセット入出力を行う（初期記譜範囲は [score-subset](score-subset.md)）。
+- 譜面モデルを再生イベントへ変換する。
+- MusicXML は記譜整形の対象として取り込み、自前モデルへ正規化する。MuseScore 往復は T8 のレイアウト/記譜整形と合わせて検証する。
+
+### T8 譜面レイアウト/記譜整形エンジン(SMuFL/Bravura、純Rustヘッドレス)＋譜面コンテナ統合（依存 T5, T7）
+
+- 譜面レイアウト/記譜整形エンジンを、SMuFL/Bravura、純Rustヘッドレスで実装する。GPUI から分離し、GPUI 層は描画のみを担う（[ADR-0004](decisions/0004-score-engraving-from-scratch.md)）。
+- 譜面コンテナを統合し、Score プロファイル（遅延初期化、T5）から利用できるようにする。
+- 外部エングレーバはテスト用のみとし、MuseScore 往復を基準に検証する。製品動作には組み込まない。
+
+## マイルストーン対応（企画書フェーズとの関係）
+
+`code_artifact.md` §6 の Phase 1〜4 は、現在のタスクグラフ T1〜T8 へ次のように読み替えます。
+
+- Phase 1（最小コア＋縦切りプロトタイプ）→ T2（ワークスペース＋GPUI スパイク）、T3（kss-core）、T4（共通エンジン＋ヘッドレスレンダ CLI）
+- Phase 2（拡張と編集基盤）→ T5（kss-app シェル＋kss-ui＋コンテナ契約＋プロファイル＋音声編集コンテナ）、T6（DAW 拡張コンテナ）※実行時 UI プラグインと宣言的 UI スキーマは保留（ADR-0002 / ADR-0003）
+- Phase 3（譜面・MusicXML ワークフロー）→ T7（譜面データモデル＋MusicXML サブセット入出力＋再生イベント変換）、T8（レイアウト/記譜整形エンジン＋譜面コンテナ統合）※外部 Worker を伴う採譜ワークフローは現行 T1〜T8 には含まれません（ADR-0002 の方針として保持し、導入タスクで確定します）
+- Phase 4（エコシステム整備）の残部 → 現行 T1〜T8 の範囲外です。配布・安定化は後続タスクで扱います（ライセンス一覧の整備方針は ADR-0006）

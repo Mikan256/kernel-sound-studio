@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt / clippy / test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libegl1-mesa-dev \
+            libvulkan-dev
+
+      - name: Install Rust (1.101.0)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.101.0"
+          components: rustfmt, clippy
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace
+
+      - name: cargo build
+        run: cargo build --workspace
+
+  # Windows ビルドは上の check ジョブ（windows-latest）でも確認する。
+  # ここでは Linux/Wayland 側の追加確認として、wayland feature が有効な
+  # 依存グラフになっていることを検証する。
+  linux-wayland-features:
+    name: wayland feature check (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libegl1-mesa-dev \
+            libvulkan-dev
+
+      - name: Install Rust (1.101.0)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.101.0"
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: gpui_platform has wayland (and not x11) enabled
+        run: |
+          cargo tree -f "{p} {f}" -i gpui_platform > features.txt
+          cat features.txt
+          grep -q "wayland" features.txt
+          if grep -q "x11" features.txt; then
+            echo "ERROR: x11 feature must not be enabled (Wayland is required)"
+            exit 1
+          fi
+
+      - name: cargo build (Linux/Wayland)
+        run: cargo build --workspace

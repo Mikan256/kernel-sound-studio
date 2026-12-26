@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kss-core",
+    "crates/kss-engine",
+    "crates/kss-cli",
+    "crates/kss-app",
+    "crates/kss-container-api",
+    "crates/kss-ui",
+    "crates/kss-audio-editor",
+    "crates/kss-score-model",
+    "crates/kss-score-xml",
+    "crates/kss-score-layout",
+    "crates/kss-container-score",
+    "crates/kss-plugin-host",
+    "crates/kss-container-daw",
+]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"

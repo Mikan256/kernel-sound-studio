@@ -1,0 +1,15 @@
+[package]
+name = "kss-score-layout"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kss-core = { path = "../kss-core" }
+kss-score-model = { path = "../kss-score-model" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+kss-score-xml = { path = "../kss-score-xml" }

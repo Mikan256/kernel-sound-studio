@@ -1,0 +1,15 @@
+# Architecture Decision Records（ADR）
+
+[README](../../README.md) / [アーキテクチャ](../architecture.md)
+
+各 ADR は Status / Date / Context / Decision / Consequences / Alternatives / Open Questions を備えます。
+
+| ADR | タイトル | Status |
+| :--- | :--- | :--- |
+| [ADR-0001](0001-thin-rust-core-single-gpui-app.md) | 薄い Rust コア＋単一 GPUI アプリ | Accepted |
+| [ADR-0002](0002-compile-time-container-profiles-external-worker.md) | コンパイル時組込コンテナとプロファイル（DAW/Score/Retro）遅延初期化、重処理のみ外部 Worker | Accepted |
+| [ADR-0003](0003-gpui-stack-wayland-no-webview.md) | GPUI スタック（gpui=0.3.0＋gpui-component=1.1.0）、Wayland 必須、WebView 不採用 | Accepted |
+| [ADR-0004](0004-score-engraving-from-scratch.md) | 譜面を一から作成する／純 Rust ヘッドレスレイアウト（GPUI から分離） | Accepted |
+| [ADR-0005](0005-non-destructive-media-time-tempo-command-undo.md) | 非破壊メディア、時間/テンポ、コマンド Undo | Accepted |
+| [ADR-0006](0006-licensing.md) | ライセンス方針（依存・フォント・プラグイン SDK・外部エングレーバ） | Accepted |
+| [ADR-0007](0007-audio-engine-sfz-clap.md) | 音声エンジンと SFZ/CLAP 統合（sfizz スパイク結果） | Accepted |
