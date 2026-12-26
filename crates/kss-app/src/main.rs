@@ -683,6 +683,12 @@ fn run_retro_smoke(state: &mut ShellState) -> Result<(), String> {
             let _ = std::fs::remove_dir_all(&dir);
         }
         _ => {
+            if sfz_env_explicit {
+                return Err(
+                    "SFZ env explicitly set but no renderer resolved (sfizz_render or sfizz.clap+kss-clap-worker)"
+                        .into(),
+                );
+            }
             println!(
                 "[kss-smoke] retro sfizz render skipped (environment-dependent): no sfizz_render and no sfizz.clap/kss-clap-worker"
             );

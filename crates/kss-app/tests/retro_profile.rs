@@ -228,14 +228,17 @@ fn retro_pattern_preview_real_sfz_is_nonsilent_or_skips_with_reason() {
         retro.pattern_toggle(4).unwrap();
         retro.pattern_set_note(4, 72).unwrap();
     }
-    let expected_frames = state.retro_state().unwrap().pattern_frames(1);
+    let expected_frames = state.retro_state().unwrap().pattern_frames(1) as usize;
     let outcome = state
         .retro_state()
         .unwrap()
         .render_pattern_preview_outcome(1)
         .expect("retro pattern preview render");
     assert_eq!(outcome.buffer.frames(), expected_frames);
-    assert!(!outcome.buffer.is_silent(), "pattern preview must be non-silent");
+    assert!(
+        !outcome.buffer.is_silent(),
+        "pattern preview must be non-silent"
+    );
     assert!(
         outcome.buffer.peak() > 0.001,
         "peak {}",

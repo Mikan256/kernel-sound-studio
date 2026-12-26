@@ -963,8 +963,15 @@ mod tests {
         .expect("fallback to sfizz_render should render");
         assert_eq!(outcome.backend, SfzBackend::SfizzRender);
         assert!(outcome.state.is_none());
-        assert!(!outcome.buffer.is_silent(), "fallback render must be non-silent");
-        assert!(outcome.buffer.peak() > 0.01, "peak {}", outcome.buffer.peak());
+        assert!(
+            !outcome.buffer.is_silent(),
+            "fallback render must be non-silent"
+        );
+        assert!(
+            outcome.buffer.peak() > 0.01,
+            "peak {}",
+            outcome.buffer.peak()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
