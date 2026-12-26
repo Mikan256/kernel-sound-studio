@@ -36,6 +36,6 @@
 
 ## ヘッドレス Wayland スクリーンショット
 
-- [ ] `scripts/screenshot-wayland.sh`（weston headless＋grim）を実行し、PNG が `dist/screenshot/` に生成される。`weston` / `grim` が無い環境では SKIP 理由が表示され、成功と誤認しない
+- [ ] `scripts/screenshot-wayland.sh`（Xvfb＋weston x11-backend＋grim）を実行し、PNG が `dist/screenshot/` に生成される。`weston` / `grim` / `Xvfb` が無い環境では SKIP 理由が表示され、成功と誤認しない
 - [ ] ベースライン PNG との比較（ImageMagick `compare` がある場合のみ画素差。無い場合は寸法のみ）
 - [ ] CI の `wayland-screenshot` ジョブ成果物（`continue-on-error` のため失敗時はログと `weston.log` / `app.log` を確認）

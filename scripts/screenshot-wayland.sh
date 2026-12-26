@@ -1,10 +1,12 @@
 #!/bin/sh
 # Headless Wayland screenshot regression check (Linux only).
 #
-# Starts weston with the headless backend, launches the app against it,
-# waits for the first window, captures the output with grim, then stops
-# everything. Optionally compares against a baseline PNG when ImageMagick
-# `compare` is available.
+# Starts Xvfb, runs weston on its x11 backend against it (the x11 backend
+# provides wl_seat, which GPUI requires at startup; weston's headless
+# backend does not provide wl_seat and the app panics), launches the app
+# against weston's Wayland socket, waits for the first window, captures
+# the output with grim, then stops everything. Optionally compares
+# against a baseline PNG when ImageMagick `compare` is available.
 #
 # Usage:
 #   scripts/screenshot-wayland.sh [--require] [--profile daw|score|retro]
@@ -48,6 +50,15 @@ skip() {
 [ "$(uname -s)" = "Linux" ] || skip "headless Wayland screenshot is Linux-only (host: $(uname -s))"
 command -v weston >/dev/null 2>&1 || skip "weston not found in PATH (install weston to run this check)"
 command -v grim >/dev/null 2>&1 || skip "grim not found in PATH (install grim to run this check)"
+# weston's x11 backend needs an X display; provide one via Xvfb unless
+# DISPLAY is already set. Without either, weston cannot create a seat.
+if command -v Xvfb >/dev/null 2>&1; then
+  HAVE_XVFB=1
+elif [ -n "${DISPLAY:-}" ]; then
+  HAVE_XVFB=0
+else
+  skip "neither Xvfb nor DISPLAY available (install xvfb to run this check; weston x11 backend needs an X display to provide wl_seat)"
+fi
 if [ -z "$APP_BIN" ]; then
   for cand in target/release/kernel-sound-studio target/debug/kernel-sound-studio; do
     [ -x "$cand" ] && APP_BIN="$cand" && break
@@ -58,20 +69,37 @@ fi
 mkdir -p "$OUT"
 PNG="$OUT/kss-$PROFILE.png"
 SOCKET="kss-shot-$$"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/opencode/kss-xdg-runtime}"
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+  export XDG_RUNTIME_DIR="${TMPDIR:-/tmp}/kss-xdg-runtime-$$"
+fi
 mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 export WAYLAND_DISPLAY="$SOCKET"
-export WLR_BACKENDS=headless
 export LIBGL_ALWAYS_SOFTWARE=1
 export KSS_AUDIO_OUTPUT=null
 
 cleanup() {
   [ -n "${APP_PID:-}" ] && kill "$APP_PID" 2>/dev/null || true
   [ -n "${WESTON_PID:-}" ] && kill "$WESTON_PID" 2>/dev/null || true
+  [ -n "${XVFB_PID:-}" ] && kill "$XVFB_PID" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
-weston --backend=headless-backend.so --socket="$SOCKET" --width=1280 --height=800 \
+# X display for weston's x11 backend (provides wl_seat; the headless
+# backend does not, and GPUI panics on startup without wl_seat).
+XVFB_PID=""
+if [ "$HAVE_XVFB" = 1 ]; then
+  XVFB_DISPLAY=":$((99 + $$ % 400))"
+  Xvfb "$XVFB_DISPLAY" -screen 0 1280x800x24 >"$OUT/xvfb.log" 2>&1 &
+  XVFB_PID=$!
+  i=0
+  while [ ! -e "/tmp/.X11-unix/X${XVFB_DISPLAY#:}" ] && [ $i -lt 50 ]; do
+    kill -0 "$XVFB_PID" 2>/dev/null || { echo "ERROR: Xvfb exited early; see $OUT/xvfb.log"; cat "$OUT/xvfb.log"; exit 1; }
+    sleep 0.2; i=$((i + 1))
+  done
+  export DISPLAY="$XVFB_DISPLAY"
+fi
+
+weston --backend=x11-backend.so --socket="$SOCKET" --width=1280 --height=800 \
   >"$OUT/weston.log" 2>&1 &
 WESTON_PID=$!
 i=0
@@ -81,6 +109,9 @@ while [ ! -S "$XDG_RUNTIME_DIR/$SOCKET" ] && [ $i -lt 50 ]; do
 done
 [ -S "$XDG_RUNTIME_DIR/$SOCKET" ] || { echo "ERROR: weston socket $SOCKET did not appear"; exit 1; }
 
+# The app and grim are pure Wayland clients here; drop DISPLAY so the
+# X display used only by weston's x11 backend cannot confuse them.
+unset DISPLAY
 "$APP_BIN" --profile "$PROFILE" >"$OUT/app.log" 2>&1 &
 APP_PID=$!
 sleep "$WAIT_SEC"

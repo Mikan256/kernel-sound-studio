@@ -136,7 +136,7 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 
 - 配布物は `scripts/package.sh` が生成します（Linux tar.gz、任意で AppImage、Windows ZIP）。`.github/workflows/release.yml` はタグ push（`v*`）または `workflow_dispatch` で両 OS の成果物をビルドしてアップロードし、タグ時は GitHub Release へ添付します。既存 CI（fmt / clippy / test / Verovio オラクル）は不変です。
 - sfizz バイナリ（`sfizz_render` / `sfizz.clap`）はリポジトリへコミットせず、パッケージング時に取得できた場合のみ BSD-2-Clause ライセンスと一緒に同梱します。取得できない場合は SKIP を明示して継続します。`kss-clap-worker` は `native/clap-worker/build.sh`（g++ のみ）で都度ソースビルドします。Windows 向けワーカーは未整備です。
-- ヘッドレス Wayland 回帰は `scripts/screenshot-wayland.sh`（weston headless＋grim、ソフトウェアレンダリング）が担当し、ツールが無い環境では理由付きでスキップします。CI の `wayland-screenshot` ジョブは `continue-on-error` で、成果物をアップロードします。
+- ヘッドレス Wayland 回帰は `scripts/screenshot-wayland.sh`（Xvfb 上の weston x11-backend＋grim、ソフトウェアレンダリング）が担当し、ツールが無い環境では理由付きでスキップします。weston の headless-backend は `wl_seat` を提供せず GPUI が起動時に panic するため使いません。CI の `wayland-screenshot` ジョブは `continue-on-error` で、成果物をアップロードします。
 - 性能ベースラインは `scripts/perf-baseline.sh` がスモークの `startup+smoke elapsed` / `peak_rss` / `latency` を集計し、緩めの閾値（既定 1.5 倍）でレポート／任意で退行チェックを行います。Wayland 実機の目視・IME・マウス、実オーディオ聴取、Windows 実機、MuseScore オラクル、sfizz 実機の確認は [手動検証チェックリスト](manual-checklist.md) に残します。
 
 ## 10. ライセンス方針

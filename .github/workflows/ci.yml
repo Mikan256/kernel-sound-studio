@@ -109,17 +109,19 @@ jobs:
         run: cargo build --workspace
 
   # T22: headless Wayland screenshot regression (scripts/screenshot-wayland.sh).
-  # Runs weston on the headless backend + grim with software rendering.
+  # Runs weston on its x11 backend under Xvfb + grim with software rendering.
+  # The x11 backend provides wl_seat, which GPUI requires at startup;
+  # weston's headless backend does not provide wl_seat (app panics).
   # Kept non-blocking (continue-on-error) until it is proven stable on
   # GitHub's GPU-less runners; the script itself SKIPs with a reason when
-  # weston/grim are unavailable. Artifacts are uploaded either way.
+  # weston/grim/Xvfb are unavailable. Artifacts are uploaded either way.
   wayland-screenshot:
     name: headless Wayland screenshot (ubuntu)
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux build dependencies + weston/grim
+      - name: Install Linux build dependencies + weston/grim/xvfb
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -130,7 +132,8 @@ jobs:
             libvulkan-dev \
             libasound2-dev \
             weston \
-            grim
+            grim \
+            xvfb
       - name: Install Rust (1.101.0)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -139,7 +142,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
       - name: Build app
         run: cargo build -p kss-app
-      - name: Headless Wayland screenshot (weston headless + grim, software rendering)
+      - name: Headless Wayland screenshot (Xvfb + weston x11 backend + grim, software rendering)
         shell: bash
         run: bash scripts/screenshot-wayland.sh --profile daw --out dist/screenshot
       - name: Upload screenshot artifact

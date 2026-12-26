@@ -22,7 +22,7 @@ ADR-0008 で外部 `sfizz_render` によるオフライン SFZ 合成を採用�
 ## Decision
 
 - **小型外部 C++ CLAP ワーカーをリポジトリに追加する**
-  （`native/clap-worker/`）。スパイク（`/tmp/opencode/kss-sfizz/clap_host.cpp`）を
+  （`native/clap-worker/`）。ワークスペース外のスパイク実装（最小 CLAP ホスト）を
   一般化し、イベントファイル入力・サンプルレート引数・状態ファイル入出力・
   レイテンシ報告（CLAP latency 拡張）を持つ単発オフライン描画ワーカーとした。
   ビルドは `native/clap-worker/build.sh`（`g++ -std=c++17`、cmake 不要）で再現可能。
