@@ -34,6 +34,21 @@
 
 外部 MIDI は、上記スモーク／テストの状態ラベル（`midi:...` 接続中、または理由付きの不在表示）までを確認し、物理キーボードでの発音・聴感は上記の手動項目で確認する。
 
+### 実 SFZ CLAP ワーカー＋Retro パターンの検証確定（T25）
+
+自動確認は「実 `sfizz.clap` を別プロセスでロードして非無音の波形が得られた」「状態バイト列を保存して復元レンダが一致した」「ワーカーの異常終了がホストを巻き込まず明示エラーになった」「Retro 16 ステップパターンの編集・保存・CLAP 試聴が通った」までです。**その音が実際に聞こえること・音色の主観評価は自動では証明できない**ため、聴感は上記の手動項目で確認します。
+
+準備（Linux）: `native/clap-worker/build.sh` でワーカーをビルドし、`sfizz.clap` / `sfizz_render` を sfizz 配布物から取得して環境変数で指定します（`KSS_CLAP_WORKER` は既定でカレントの `native/clap-worker/kss-clap-worker` も探索）。
+
+| 手順 | コマンド | 確認内容 |
+| :--- | :--- | :--- |
+| 実 `sfizz.clap` 統合（非無音／状態復元／統一経路／不正 SFZ） | `KSS_SFIZZ_CLAP=.../sfizz.clap KSS_CLAP_WORKER=.../kss-clap-worker cargo test -p kss-engine --test sfz_clap_integration -- --nocapture` | 非無音レンダ（peak > 0.01）、状態保存→復元レンダの波形一致、統一経路で CLAP 優先、不正 SFZ 後もホスト生存。明示環境変数が解決できなければ SKIP せず失敗する |
+| CLAP クラッシュ隔離・フォールバック | `KSS_SFIZZ_RENDER=.../sfizz_render cargo test -p kss-engine --lib sfz::tests -- --nocapture` と上記統合テスト | `/bin/false` と実ワーカー `KSS_CLAP_WORKER_CRASH=1`（abort）が `SfzRenderFailed` の明示エラーになり、ホストは生存。`sfizz_render` があればそちらへフォールバックし非無音 |
+| Retro 16 ステップパターン＋実 SFZ 試聴 | `KSS_SFIZZ_CLAP=.../sfizz.clap KSS_CLAP_WORKER=.../kss-clap-worker KSS_SFIZZ_RENDER=.../sfizz_render cargo test -p kss-app --test retro_profile -- --nocapture` | パターン編集・Undo/Redo・v2 保存復元、パターン試聴が非無音で CLAP バックエンドを選択し状態を保存 |
+| パターン変換単体 | `cargo test -p kss-container-retro` | 16 ステップの範囲検査、MIDI イベント列・ライブスケジュール変換、Undo/Redo |
+| Retro スモーク（実 SFZ） | `KSS_AUDIO_OUTPUT=null KSS_SFIZZ_CLAP=.../sfizz.clap KSS_CLAP_WORKER=.../kss-clap-worker KSS_SFIZZ_RENDER=.../sfizz_render cargo run -p kss-app -- --smoke --profile retro` | パターン編集/Undo/Redo、SFZ レンダ非無音、パターン試聴が `CLAP worker` ラベルで非無音、v2 永続化往復。明示環境変数が未解決なら失敗 |
+| 依存なし環境 | 上記から `KSS_SFIZZ_*` を外して実行 | `sfizz.clap`/`kss-clap-worker`/`sfizz_render` が無い場合は理由付き SKIP で、テスト自体は壊れない |
+
 ## Windows 実機
 
 - [ ] `cargo build --workspace` と GUI 起動、`--smoke` の各プロファイル

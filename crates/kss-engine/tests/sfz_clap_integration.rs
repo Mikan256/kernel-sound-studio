@@ -172,3 +172,49 @@ fn real_sfizz_clap_worker_renders_and_restores_state_or_skips() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// T25: 実 C++ ワーカーの abort（`KSS_CLAP_WORKER_CRASH=1`）がホストを巻き込まず
+/// 明示エラーになり、連続して呼び出してもホストが生存していることを確認する。
+/// プラグインロード前に abort するため、実 sfizz.clap が無い環境でもワーカーだけで検証できる。
+#[cfg(unix)]
+#[test]
+fn real_clap_worker_abort_is_isolated_and_host_survives() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let worker_explicit = std::env::var_os("KSS_CLAP_WORKER").is_some();
+    let worker = match resolve_clap_worker() {
+        Ok(w) => w,
+        Err(e) if worker_explicit => {
+            panic!("KSS_CLAP_WORKER explicitly set but kss-clap-worker unavailable: {e}")
+        }
+        Err(e) => {
+            eprintln!("SKIP real_clap_worker_abort: {e}");
+            return;
+        }
+    };
+    let dir = temp_dir("abort");
+    let sfz = write_fixture(&dir);
+    let dummy_clap = dir.join("dummy.clap");
+    std::fs::write(&dummy_clap, b"not a real plugin").unwrap();
+    let wrapper = dir.join("crash-worker.sh");
+    let escaped = worker.display().to_string().replace('\'', "'\\''");
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\nKSS_CLAP_WORKER_CRASH=1 exec '{escaped}' \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let renderer = SfzClapRenderer::new_with_paths(&sfz, &dummy_clap, &wrapper).unwrap();
+    let err = renderer
+        .render_events(48_000, 2, &note_events(), 48_000)
+        .unwrap_err();
+    assert!(matches!(err, EngineError::SfzRenderFailed(_)), "{err}");
+    assert!(err.to_string().contains("kss-clap-worker exited"), "{err}");
+    // abort 後もホスト（このプロセス）は生存し、同じレンダラを再実行できる。
+    let err2 = renderer
+        .render_events(48_000, 2, &note_events(), 48_000)
+        .unwrap_err();
+    assert!(matches!(err2, EngineError::SfzRenderFailed(_)), "{err2}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
