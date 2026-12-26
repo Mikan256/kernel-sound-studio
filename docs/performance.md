@@ -37,3 +37,8 @@ KSS_AUDIO_OUTPUT=null scripts/perf-baseline.sh   # 実オーディオなしで�
 - `peak_rss` はプロセス全体のピークであり、プロファイル初期化のコストも含みます。
 - sfizz 実バイナリがある環境では Retro スモークの SFZ レンダ分も時間が増えます。ベースライン比較は同じ環境変数条件で揃えてください。
 - リアルタイム音声スレッドの実測（ジッター、xrun 等）は手動検証の対象です（[manual-checklist](manual-checklist.md) 参照）。
+
+## 4. 検証確定（T27）
+
+- 確認実行では `--runs 2 --mode check --baseline dist/perf/report.json` を `KSS_AUDIO_OUTPUT=null`・リリースバイナリで実行し、daw／score／retro の elapsed と peak RSS がすべて閾値 1.5 倍以内（`ok`）で終了コード 0 になりました。レポートは `report.json`／`report.md` に生成されます。
+- CI の `perf baseline smoke (ubuntu)` ジョブも report モードで成功し、`dist/perf/` が成果物としてアップロードされます。詳細な手順は [手動検証チェックリスト](manual-checklist.md) の T27 節を参照してください。

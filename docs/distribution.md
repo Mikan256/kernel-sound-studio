@@ -55,3 +55,8 @@ scripts/package.sh windows
 - `release.yml` はタグ push と手動実行のみで、通常 push / PR の CI には影響しません（既存 `ci.yml` は不変のままジョブを追加しています）。
 - Rust ビルドは `Swatinem/rust-cache` でキャッシュします。Release ジョブではテストを実行せず、パッケージングに必要なリリースビルドのみ行います。
 - sfizz のダウンロードは best-effort で、失敗してもジョブは失敗しません。
+
+## 4. 検証確定（T27）
+
+- `release.yml` の `workflow_dispatch` 実行（run 51923253130）で Linux tar.gz／Windows ZIP ジョブが成功し、両成果物がアップロードされました。取得したアーカイブは `sha256sum -c` で整合性を確認し、Linux には実行ファイル・`kss-clap-worker`・`licenses/`・取得済み sfizz バイナリ、Windows には `.exe` と `licenses/` が含まれることを一覧で確認しました。
+- 通常 CI（run 51926054942／51927153814）は全ジョブ成功です。手順と関連する性能・スクリーンショット確認は [手動検証チェックリスト](manual-checklist.md) の T27 節を参照してください。

@@ -62,6 +62,19 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | Retro スモーク（実 SFZ） | `KSS_AUDIO_OUTPUT=null KSS_SFIZZ_CLAP=.../sfizz.clap KSS_CLAP_WORKER=.../kss-clap-worker KSS_SFIZZ_RENDER=.../sfizz_render cargo run -p kss-app -- --smoke --profile retro` | パターン編集/Undo/Redo、SFZ レンダ非無音、パターン試聴が `CLAP worker` ラベルで非無音、v2 永続化往復。明示環境変数が未解決なら失敗 |
 | 依存なし環境 | 上記から `KSS_SFIZZ_*` を外して実行 | `sfizz.clap`/`kss-clap-worker`/`sfizz_render` が無い場合は理由付き SKIP で、テスト自体は壊れない |
 
+## 配布・回帰検証・性能ベースラインの検証確定（T27）
+
+自動確認は配布アーカイブの生成・内容・チェックサム、CI 全ジョブ、ヘッドレス Wayland スクリーンショット、性能ベースライン、全ワークスペーステストまでです。実機 GUI 操作・実オーディオ聴取・Windows 実機での実行ファイル起動は上記および下記の手動項目で確認します。
+
+| 手順 | コマンド | 確認内容 |
+| :--- | :--- | :--- |
+| Release 成果物（`workflow_dispatch`） | `gh run view 51923253130 --json status,conclusion,jobs` / `gh run download ... --name kernel-sound-studio-linux`・`kernel-sound-studio-windows` | Linux tar.gz と Windows ZIP の両ジョブが成功し、成果物がアップロードされる（タグ時のみ Release 添付ジョブが走る） |
+| 成果物の整合性 | `cd dist && sha256sum -c kernel-sound-studio-0.1.0-linux-x86_64.tar.gz.sha256 && sha256sum -c kernel-sound-studio-0.1.0-windows-x86_64.zip.sha256`、`tar -tzf ...`、`unzip -l ...` | 両チェックサムが `OK`。Linux は `kernel-sound-studio`／`kss-cli`／`kss-clap-worker`／`bin/sfizz_render`／`plugins/sfizz.clap`／`licenses/`、Windows は `kernel-sound-studio.exe`／`kss-cli.exe`／`licenses/` を含む |
+| CI 全ジョブ | `gh run view 51927153814 --json status,conclusion,jobs`（および 51926054942） | Linux/Windows の fmt／clippy／test、Wayland feature check、ヘッドレス Wayland screenshot、perf baseline smoke の全ジョブが `success` |
+| ヘッドレス Wayland スクリーンショット | CI `wayland-screenshot` 成果物（`dist/screenshot/kss-daw.png` 相当）を取得して `stat`／サイズ確認 | PNG が生成されアップロードされる（確認実行で 190603 bytes） |
+| 性能ベースライン（退行チェック） | `KSS_AUDIO_OUTPUT=null scripts/perf-baseline.sh --runs 2 --mode check --baseline dist/perf/report.json --out /tmp/opencode/t27-perf --bin target/release/kernel-sound-studio` | daw／score／retro の elapsed・peak RSS がすべて `ok`（1.5 倍以内）で終了コード 0、`report.json`／`report.md` が生成される |
+| 全ワークスペース | `cargo test --workspace` | 全 217 passed／0 failed／2 ignored（`#[ignore]` の実機依存テストを除く全テストが成功） |
+
 ## Windows 実機
 
 - [ ] `cargo build --workspace` と GUI 起動、`--smoke` の各プロファイル
