@@ -10,8 +10,10 @@ path = "src/main.rs"
 
 [dependencies]
 kss-audio-editor = { path = "../kss-audio-editor" }
+kss-audio-output = { path = "../kss-audio-output" }
 kss-container-api = { path = "../kss-container-api" }
 kss-container-daw = { path = "../kss-container-daw" }
+kss-container-retro = { path = "../kss-container-retro" }
 kss-container-score = { path = "../kss-container-score" }
 kss-score-model = { path = "../kss-score-model" }
 kss-core = { path = "../kss-core" }
@@ -20,6 +22,10 @@ kss-ui = { path = "../kss-ui" }
 # 固定バージョン（ADR-0003）。緩い範囲指定にしないこと。
 gpui = "=0.3.0"
 gpui-component = "=1.1.0"
+serde_json = "=1.0.157"
+
+[dev-dependencies]
+serde_json = "=1.0.157"
 
 # Linux / Windows では gpui_platform がウィンドウ生成を担う。
 # Linux では wayland のみを有効にし、x11 feature は有効にしない（Wayland 必須）。

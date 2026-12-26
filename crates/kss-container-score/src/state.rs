@@ -13,9 +13,9 @@ use kss_container_api::{
 use kss_core::{MicroBpm, PPQ, SamplePos, SampleRate, TempoMap, TickPos, TimeSignature};
 use kss_score_layout::{LayoutCursor, LayoutOptions, LayoutResult, layout_score};
 use kss_score_model::{
-    Accidental, Clef, KeyMode, KeySignature, Lyric, Measure, Part, PlaybackEvent, Score,
-    ScoreCommand, ScoreEditor, ScoreElementKind, ScoreNote, ScoreNoteId, ScoreNoteInit, Step,
-    TimeModification, written_ticks,
+    Accidental, Clef, KeyMode, KeySignature, Lyric, Measure, MeasureId, Part, PartId,
+    PlaybackEvent, Score, ScoreCommand, ScoreEditor, ScoreElementKind, ScoreNote, ScoreNoteId,
+    ScoreNoteInit, Step, TimeModification, written_ticks,
 };
 use kss_score_xml::{ImportReport, import_str, to_musicxml};
 
@@ -42,6 +42,7 @@ pub struct LyricImeState {
 pub struct ScoreEditorState {
     editor: ScoreEditor,
     selected_note: Option<ScoreNoteId>,
+    active_part: Option<PartId>,
     active_staff: u32,
     active_voice: u32,
     cursor_tick: i64,
@@ -54,8 +55,13 @@ pub struct ScoreEditorState {
     lyric: Option<LyricImeState>,
     playback_sample: SamplePos,
     playing: bool,
+    playback_dirty: bool,
     layout_options: LayoutOptions,
     layout: LayoutResult,
+    /// 表示ページ・スクロール・ズーム（再生カーソル追従を含む）。
+    view: crate::viewport::ScoreView,
+    /// コピーした音符（単一音符のクリップボード）。
+    clipboard: Option<ScoreNote>,
     last_error: Option<String>,
     import_report: Option<ImportReport>,
 }
@@ -72,9 +78,11 @@ impl ScoreEditorState {
         let editor = ScoreEditor::new(build_piano_score("Untitled Score", 4));
         let layout_options = LayoutOptions::default();
         let layout = layout_score(editor.score(), &layout_options);
+        let active_part = editor.score().parts().next().map(|p| p.id());
         Self {
             editor,
             selected_note: None,
+            active_part,
             active_staff: 1,
             active_voice: 1,
             cursor_tick: 0,
@@ -87,8 +95,11 @@ impl ScoreEditorState {
             lyric: None,
             playback_sample: SamplePos::ZERO,
             playing: false,
+            playback_dirty: true,
             layout_options,
             layout,
+            view: crate::viewport::ScoreView::default(),
+            clipboard: None,
             last_error: None,
             import_report: None,
         }
@@ -100,9 +111,11 @@ impl ScoreEditorState {
         let editor = ScoreEditor::new(build_piano_score(&title, measures.max(1)));
         let layout_options = LayoutOptions::default();
         let layout = layout_score(editor.score(), &layout_options);
+        let active_part = editor.score().parts().next().map(|p| p.id());
         Self {
             editor,
             selected_note: None,
+            active_part,
             active_staff: 1,
             active_voice: 1,
             cursor_tick: 0,
@@ -115,8 +128,11 @@ impl ScoreEditorState {
             lyric: None,
             playback_sample: SamplePos::ZERO,
             playing: false,
+            playback_dirty: true,
             layout_options,
             layout,
+            view: crate::viewport::ScoreView::default(),
+            clipboard: None,
             last_error: None,
             import_report: None,
         }
@@ -155,12 +171,14 @@ impl ScoreEditorState {
 
     fn rebuild_layout(&mut self) {
         self.layout = layout_score(self.editor.score(), &self.layout_options);
+        self.view.clamp_to_layout(&self.layout);
     }
 
     fn execute(&mut self, cmd: ScoreCommand) -> Result<()> {
         match self.editor.execute(cmd) {
             Ok(()) => {
                 self.last_error = None;
+                self.playback_dirty = true;
                 self.rebuild_layout();
                 Ok(())
             }
@@ -181,6 +199,247 @@ impl ScoreEditorState {
     pub fn selected_note_ref(&self) -> Option<&ScoreNote> {
         self.selected_note
             .and_then(|id| self.editor.score().note(id))
+    }
+
+    /// 現在の入力対象パート（無ければ先頭パート）。
+    pub fn active_part(&self) -> Option<PartId> {
+        let score = self.editor.score();
+        self.active_part
+            .filter(|id| score.part(*id).is_some())
+            .or_else(|| score.parts().next().map(|p| p.id()))
+    }
+
+    /// 現在の入力対象パート（存在しなければエラー）。
+    pub fn active_part_id(&self) -> Result<PartId> {
+        self.active_part()
+            .ok_or_else(|| "score has no part".to_string())
+    }
+
+    /// 入力対象パートを切り替える（存在しないパートはエラー）。
+    /// スタッフ番号が新しいパートの範囲を超える場合は 1 に戻す。
+    pub fn set_active_part(&mut self, part_id: PartId) -> Result<()> {
+        let Some(part) = self.editor.score().part(part_id).cloned() else {
+            return Err(format!("part {} not found", part_id.as_u64()));
+        };
+        self.active_part = Some(part_id);
+        if self.active_staff > part.staff_count() {
+            self.active_staff = 1;
+        }
+        Ok(())
+    }
+
+    /// パートのスタッフ数を返す。
+    pub fn part_staff_count(&self, part_id: PartId) -> Option<u32> {
+        self.editor.score().part(part_id).map(|p| p.staff_count())
+    }
+
+    // ---- パートの追加・削除・名称変更 ----
+
+    fn unique_xml_id(&self) -> String {
+        let used: std::collections::BTreeSet<&str> =
+            self.editor.score().parts().map(|p| p.xml_id()).collect();
+        let mut n = self.editor.score().part_count() + 1;
+        loop {
+            let candidate = format!("P{n}");
+            if !used.contains(candidate.as_str()) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    fn clef_for_new_part_staff(staff: u32) -> Clef {
+        if staff == 1 {
+            Clef {
+                sign: "G".into(),
+                line: Some(2),
+                clef_octave_change: 0,
+            }
+        } else {
+            Clef {
+                sign: "F".into(),
+                line: Some(4),
+                clef_octave_change: 0,
+            }
+        }
+    }
+
+    /// 新しいパートを追加する。既存の小節構成（index・番号）に合わせて
+    /// 小節とスタッフ属性（パート別スタッフ数）を作成し、入力対象を新パートへ移す。
+    pub fn add_part(
+        &mut self,
+        name: &str,
+        abbreviation: Option<&str>,
+        staff_count: u32,
+    ) -> Result<PartId> {
+        if staff_count == 0 {
+            return Err("staff_count must be positive".into());
+        }
+        let xml_id = self.unique_xml_id();
+        let part_id = self.editor.score().alloc_part_id();
+        let part = Part::new(
+            part_id,
+            xml_id,
+            name,
+            abbreviation.map(str::to_string),
+            Some(name.to_string()),
+            staff_count,
+        )
+        .map_err(err)?;
+
+        // 既存の小節構成を控える（削除途中でも整合するよう最初のパート基準）。
+        let existing: Vec<(u32, String)> = self
+            .editor
+            .score()
+            .parts()
+            .next()
+            .map(|p| {
+                self.editor
+                    .score()
+                    .measures_of_part(p.id())
+                    .into_iter()
+                    .map(|m| (m.index(), m.number().to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_key =
+            self.editor
+                .score()
+                .key_signature_at_index(0, 1)
+                .unwrap_or(KeySignature {
+                    fifths: 0,
+                    mode: Some(KeyMode::Major),
+                });
+        let default_time = self
+            .editor
+            .score()
+            .time_signature_at_index(0)
+            .unwrap_or(TimeSignature::DEFAULT);
+
+        let mut cmds = vec![ScoreCommand::AddPart(part)];
+        let mut first_measure = None;
+        for (index, number) in existing {
+            let mid = self.editor.score().alloc_measure_id();
+            let measure = Measure::new(mid, part_id, index, number, None, None);
+            cmds.push(ScoreCommand::AddMeasure(measure));
+            if first_measure.is_none() {
+                first_measure = Some(mid);
+            }
+        }
+        if let Some(mid) = first_measure {
+            let aid = self.editor.score().alloc_attributes_id();
+            let staves_decl = if staff_count > 1 {
+                Some(staff_count)
+            } else {
+                None
+            };
+            let attrs = kss_score_model::StaffAttributes::new(
+                aid,
+                mid,
+                1,
+                Some(PPQ as u32),
+                Some(default_key),
+                Some(default_time),
+                vec![Self::clef_for_new_part_staff(1)],
+                staves_decl,
+            )
+            .map_err(err)?;
+            cmds.push(ScoreCommand::AddAttributes(attrs));
+            for staff in 2..=staff_count {
+                let aid = self.editor.score().alloc_attributes_id();
+                let attrs = kss_score_model::StaffAttributes::new(
+                    aid,
+                    mid,
+                    staff,
+                    None,
+                    None,
+                    None,
+                    vec![Self::clef_for_new_part_staff(staff)],
+                    None,
+                )
+                .map_err(err)?;
+                cmds.push(ScoreCommand::AddAttributes(attrs));
+            }
+        }
+        self.execute(ScoreCommand::Batch(cmds))?;
+        self.active_part = Some(part_id);
+        self.active_staff = 1;
+        Ok(part_id)
+    }
+
+    /// パートを削除する（所属小節・音符・指示・属性も級聯削除、Undo 可能）。
+    /// 最後の 1 パートは削除できない。
+    pub fn remove_part(&mut self, part_id: PartId) -> Result<()> {
+        if self.editor.score().part(part_id).is_none() {
+            return Err(format!("part {} not found", part_id.as_u64()));
+        }
+        if self.editor.score().part_count() <= 1 {
+            return Err("cannot remove the only part".into());
+        }
+        self.execute(ScoreCommand::RemovePart(part_id))?;
+        if self.active_part == Some(part_id) {
+            self.active_part = self.editor.score().parts().next().map(|p| p.id());
+            self.active_staff = 1;
+        }
+        if let Some(id) = self.selected_note
+            && self.editor.score().note(id).is_none()
+        {
+            self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
+        }
+        Ok(())
+    }
+
+    /// パート名と略称を変更する（Undo 可能）。
+    pub fn rename_part(
+        &mut self,
+        part_id: PartId,
+        name: impl Into<String>,
+        abbreviation: Option<String>,
+    ) -> Result<()> {
+        let old = self
+            .editor
+            .score()
+            .part(part_id)
+            .cloned()
+            .ok_or_else(|| format!("part {} not found", part_id.as_u64()))?;
+        let updated = Part::new(
+            old.id(),
+            old.xml_id().to_string(),
+            name,
+            abbreviation,
+            old.instrument_name().map(str::to_string),
+            old.staff_count(),
+        )
+        .map_err(err)?;
+        self.execute(ScoreCommand::UpdatePart(updated))
+    }
+
+    /// パート名だけを変更する。
+    pub fn set_part_name(&mut self, part_id: PartId, name: impl Into<String>) -> Result<()> {
+        let old = self
+            .editor
+            .score()
+            .part(part_id)
+            .cloned()
+            .ok_or_else(|| format!("part {} not found", part_id.as_u64()))?;
+        let abbr = old.abbreviation().map(str::to_string);
+        self.rename_part(part_id, name, abbr)
+    }
+
+    /// パート略称だけを変更する（None で削除）。
+    pub fn set_part_abbreviation(
+        &mut self,
+        part_id: PartId,
+        abbreviation: Option<&str>,
+    ) -> Result<()> {
+        let old = self
+            .editor
+            .score()
+            .part(part_id)
+            .cloned()
+            .ok_or_else(|| format!("part {} not found", part_id.as_u64()))?;
+        let name = old.name().to_string();
+        self.rename_part(part_id, name, abbreviation.map(str::to_string))
     }
 
     pub fn active_staff(&self) -> u32 {
@@ -241,6 +500,17 @@ impl ScoreEditorState {
 
     /// 入力カーソルへ音符／休符を追加し、カーソルを音価分進める。
     pub fn insert_at_cursor(&mut self) -> Result<ScoreNoteId> {
+        let part_id = self.active_part_id()?;
+        if let Some(part) = self.editor.score().part(part_id)
+            && self.active_staff > part.staff_count()
+        {
+            return Err(format!(
+                "staff {} is outside part {} ({} staves)",
+                self.active_staff,
+                part_id.as_u64(),
+                part.staff_count()
+            ));
+        }
         let (measure_id, offset) = self
             .measure_and_offset_at(self.cursor_tick)
             .ok_or_else(|| "cursor is outside the score".to_string())?;
@@ -309,6 +579,7 @@ impl ScoreEditorState {
             self.active_staff = n.staff();
             self.active_voice = n.voice();
             if let Some(m) = self.editor.score().measure(n.measure_id()) {
+                self.active_part = Some(m.part_id());
                 let starts: std::collections::BTreeMap<u32, i64> = self
                     .editor
                     .score()
@@ -445,6 +716,415 @@ impl ScoreEditorState {
         Ok(())
     }
 
+    // ---- 表示（ページ・スクロール・ズーム・再生追従） ----
+
+    /// 現在の表示状態（ページ・スクロール・ズーム）。
+    pub fn view(&self) -> &crate::viewport::ScoreView {
+        &self.view
+    }
+
+    /// 表示ページを設定する（範囲外はクランプ、スクロールはリセット）。
+    pub fn set_view_page(&mut self, page: usize) {
+        self.view.set_page(&self.layout, page);
+    }
+
+    /// 次のページを表示する（末尾で停止）。現在のページを返す。
+    pub fn next_page(&mut self) -> usize {
+        self.view.next_page(&self.layout)
+    }
+
+    /// 前のページを表示する（先頭で停止）。現在のページを返す。
+    pub fn prev_page(&mut self) -> usize {
+        self.view.prev_page(&self.layout)
+    }
+
+    /// 論理座標でスクロールする（横・縦ともページ範囲へクランプ）。
+    pub fn scroll_view_by(&mut self, dx: f64, dy: f64) {
+        self.view.scroll_by(&self.layout, dx, dy);
+    }
+
+    /// ズーム倍率（フィット比）を設定する。
+    pub fn set_view_zoom(&mut self, zoom: f64) {
+        self.view.set_zoom(zoom);
+    }
+
+    /// ズームを相対倍率で変更する。
+    pub fn zoom_view_by(&mut self, factor: f64) {
+        self.view.zoom_by(factor);
+    }
+
+    /// 再生カーソルが見えるよう表示ページ・スクロールを追従させる。
+    pub fn follow_playback_cursor(&mut self) {
+        let cursor = self.playback_cursor();
+        let zoom = self.view.zoom.max(0.05);
+        let visible_w = self.layout.options.page_width / zoom;
+        let visible_h = self.layout.options.page_height / zoom;
+        self.view.ensure_cursor_visible(
+            &self.layout,
+            cursor.page,
+            cursor.x,
+            cursor.y,
+            visible_w,
+            visible_h,
+        );
+    }
+
+    // ---- マウスヒットテスト・ドラッグ（横移動） ----
+
+    /// ページ座標上の音符（ヒットテスト）。無ければ None。
+    pub fn note_at_page_point(&self, page_x: f64, page_y: f64) -> Option<ScoreNoteId> {
+        crate::viewport::hit_test_note(&self.layout, self.view.page, page_x, page_y)
+    }
+
+    /// ページ座標をクリックしたものとして扱う。音符があれば選択し、
+    /// 無ければ選択を外し、入力カーソルをその位置へ移す。
+    pub fn select_at_page_point(
+        &mut self,
+        page_x: f64,
+        page_y: f64,
+    ) -> Result<Option<ScoreNoteId>> {
+        if let Some(id) = self.note_at_page_point(page_x, page_y) {
+            self.select_note(id)?;
+            return Ok(Some(id));
+        }
+        self.selected_note = None;
+        if let Some(measure) =
+            crate::viewport::hit_test_measure(&self.layout, self.view.page, page_x, page_y).cloned()
+        {
+            self.cursor_tick = crate::viewport::tick_at_measure_x(&measure, page_x);
+            self.view.set_page(&self.layout, measure.page);
+        }
+        Ok(None)
+    }
+
+    fn clamp_offset(&self, note: &ScoreNote, desired: i64) -> i64 {
+        let mut v = desired.max(0);
+        if let Some(measure) = self.editor.score().measure(note.measure_id())
+            && let Some(ts) = self.editor.score().time_signature_at_index(measure.index())
+        {
+            let max = (ts.ticks_per_bar() - note.duration_ticks()).max(0);
+            v = v.min(max);
+        }
+        v
+    }
+
+    fn set_selected_offset(&mut self, desired: i64) -> Result<bool> {
+        let id = self
+            .selected_note
+            .ok_or_else(|| "no note selected".to_string())?;
+        let note = self
+            .editor
+            .score()
+            .note(id)
+            .cloned()
+            .ok_or_else(|| "selected note no longer exists".to_string())?;
+        let target = self.clamp_offset(&note, desired);
+        if target == note.offset_ticks() {
+            return Ok(false);
+        }
+        self.update_selected(|f| f.offset_ticks = target)?;
+        Ok(true)
+    }
+
+    /// ドラッグ: 選択中音符をページ座標 x へ横移動する（16分グリッドへスナップ、
+    /// 小節内オフセットとして Undo 可能に適用）。移動したら true。
+    pub fn drag_selected_to_page_x(&mut self, page_x: f64) -> Result<bool> {
+        let id = self
+            .selected_note
+            .ok_or_else(|| "no note selected".to_string())?;
+        let (measure_id, measure_index) = {
+            let note = self
+                .editor
+                .score()
+                .note(id)
+                .cloned()
+                .ok_or_else(|| "selected note no longer exists".to_string())?;
+            let measure = self
+                .editor
+                .score()
+                .measure(note.measure_id())
+                .cloned()
+                .ok_or_else(|| "selected note's measure no longer exists".to_string())?;
+            (measure.id(), measure.index())
+        };
+        let Some(measure_layout) = self
+            .layout
+            .measures
+            .iter()
+            .find(|m| m.id == measure_id)
+            .cloned()
+        else {
+            return Err("selected note is not laid out".into());
+        };
+        let starts: std::collections::BTreeMap<u32, i64> = self
+            .editor
+            .score()
+            .measure_start_ticks()
+            .into_iter()
+            .collect();
+        let start = starts.get(&measure_index).copied().unwrap_or(0);
+        let abs_tick = crate::viewport::tick_at_measure_x(&measure_layout, page_x);
+        let snapped = crate::viewport::snap_tick(abs_tick - start, PPQ / 4);
+        self.set_selected_offset(snapped)
+    }
+
+    /// 選択中音符をティック分だけ横移動する（Undo 可能）。
+    pub fn nudge_selected_offset(&mut self, delta_ticks: i64) -> Result<bool> {
+        let id = self
+            .selected_note
+            .ok_or_else(|| "no note selected".to_string())?;
+        let current = self
+            .editor
+            .score()
+            .note(id)
+            .map(|n| n.offset_ticks())
+            .ok_or_else(|| "selected note no longer exists".to_string())?;
+        self.set_selected_offset(current + delta_ticks)
+    }
+
+    // ---- コピー／ペースト（単一音符） ----
+
+    /// 選択中音符をクリップボードへコピーする（コピー元 ID を返す）。
+    pub fn copy_selected(&mut self) -> Result<ScoreNoteId> {
+        let id = self
+            .selected_note
+            .ok_or_else(|| "no note selected".to_string())?;
+        let note = self
+            .editor
+            .score()
+            .note(id)
+            .cloned()
+            .ok_or_else(|| "selected note no longer exists".to_string())?;
+        self.clipboard = Some(note);
+        Ok(id)
+    }
+
+    /// クリップボードに音符があるか。
+    pub fn has_clipboard(&self) -> bool {
+        self.clipboard.is_some()
+    }
+
+    /// クリップボードの音符を入力カーソル位置へ貼り付ける（Undo 可能）。
+    /// 新しい ID を採番し、タイ／ビーム／スラー／連符の記号は引き継がない
+    /// （貼り付け先で意味が壊れるため）。カーソルは貼付けた音符の終端へ進む。
+    pub fn paste_at_cursor(&mut self) -> Result<ScoreNoteId> {
+        let src = self
+            .clipboard
+            .clone()
+            .ok_or_else(|| "clipboard is empty".to_string())?;
+        let (measure_id, offset) = self
+            .measure_and_offset_at(self.cursor_tick)
+            .ok_or_else(|| "cursor is outside the score".to_string())?;
+        let new_id = self.editor.score().alloc_note_id();
+        let mut fields = NoteFields::from_note(&src);
+        fields.measure_id = measure_id;
+        fields.offset_ticks = offset;
+        fields.is_chord_tone = false;
+        fields.tie_start = false;
+        fields.tie_stop = false;
+        fields.beams.clear();
+        fields.slurs.clear();
+        fields.tuplet_marks.clear();
+        let note = fields.build(new_id).map_err(err)?;
+        let duration = note.duration_ticks();
+        self.execute(ScoreCommand::AddNote(note))?;
+        self.selected_note = Some(new_id);
+        self.cursor_tick += duration;
+        Ok(new_id)
+    }
+
+    /// [`Self::paste_at_cursor`] の短い別名。
+    pub fn paste(&mut self) -> Result<ScoreNoteId> {
+        self.paste_at_cursor()
+    }
+
+    // ---- 小節の追加／削除（新規譜面の小節数は new_score_with を参照） ----
+
+    /// 指定小節数で新しい譜面へリセットする。
+    pub fn reset_new_score_with_measures(&mut self, measures: usize) {
+        *self = Self::new_score_with("Untitled Score", measures.max(1));
+    }
+
+    fn first_part_id(&self) -> Result<kss_score_model::PartId> {
+        self.editor
+            .score()
+            .parts()
+            .next()
+            .map(|p| p.id())
+            .ok_or_else(|| "score has no part".to_string())
+    }
+
+    fn measure_with_index(old: &Measure, new_index: u32) -> Measure {
+        let number = if old.number().parse::<u32>().ok() == Some(old.index() + 1) {
+            (new_index + 1).to_string()
+        } else {
+            old.number().to_string()
+        };
+        let mut m = Measure::new(
+            old.id(),
+            old.part_id(),
+            new_index,
+            number,
+            old.width(),
+            old.implicit(),
+        );
+        m.set_left_barline(old.left_barline().cloned());
+        m.set_right_barline(old.right_barline().cloned());
+        m
+    }
+
+    fn all_part_ids(&self) -> Vec<kss_score_model::PartId> {
+        self.editor.score().parts().map(|p| p.id()).collect()
+    }
+
+    /// 末尾へ小節を 1 つ追加する（全パートへ同じ index／番号で追加、Undo 可能）。
+    /// 最初のパートの新しい小節 ID を返す。
+    pub fn add_measure(&mut self) -> Result<MeasureId> {
+        let part_ids = self.all_part_ids();
+        if part_ids.is_empty() {
+            return Err("score has no part".to_string());
+        }
+        let index = self
+            .editor
+            .score()
+            .measure_indices()
+            .into_iter()
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0);
+        let mut cmds = Vec::new();
+        let mut first_id = None;
+        for part_id in part_ids {
+            let id = self.editor.score().alloc_measure_id();
+            let measure = Measure::new(id, part_id, index, (index + 1).to_string(), None, None);
+            cmds.push(ScoreCommand::AddMeasure(measure));
+            if first_id.is_none() {
+                first_id = Some(id);
+            }
+        }
+        self.execute(ScoreCommand::Batch(cmds))?;
+        first_id.ok_or_else(|| "score has no part".to_string())
+    }
+
+    /// [`Self::add_measure`] の別名。
+    pub fn add_measure_at_end(&mut self) -> Result<MeasureId> {
+        self.add_measure()
+    }
+
+    /// 選択中音符（無ければ入力カーソル）の小節の直後へ小節を挿入する。
+    /// 後続小節の index／番号は全パートで繰り上げる（各操作は個別のコマンド）。
+    pub fn insert_measure_after_current(&mut self) -> Result<MeasureId> {
+        let part_ids = self.all_part_ids();
+        if part_ids.is_empty() {
+            return Err("score has no part".to_string());
+        }
+        let snapshot: Vec<Measure> = self.editor.score().measures().cloned().collect();
+        if snapshot.is_empty() {
+            return self.add_measure();
+        }
+        let target_index = self
+            .selected_note_ref()
+            .and_then(|n| self.editor.score().measure(n.measure_id()))
+            .map(|m| m.index())
+            .or_else(|| {
+                self.measure_and_offset_at(self.cursor_tick)
+                    .and_then(|(mid, _)| self.editor.score().measure(mid))
+                    .map(|m| m.index())
+            })
+            .unwrap_or_else(|| snapshot.iter().map(|m| m.index()).max().unwrap_or(0));
+        let mut cmds = Vec::new();
+        for m in &snapshot {
+            if m.index() > target_index {
+                let shifted = Self::measure_with_index(m, m.index() + 1);
+                cmds.push(ScoreCommand::UpdateMeasure(shifted));
+            }
+        }
+        let mut first_id = None;
+        for part_id in part_ids {
+            let new_id = self.editor.score().alloc_measure_id();
+            let measure = Measure::new(
+                new_id,
+                part_id,
+                target_index + 1,
+                (target_index + 2).to_string(),
+                None,
+                None,
+            );
+            cmds.push(ScoreCommand::AddMeasure(measure));
+            if first_id.is_none() {
+                first_id = Some(new_id);
+            }
+        }
+        self.execute(ScoreCommand::Batch(cmds))?;
+        first_id.ok_or_else(|| "score has no part".to_string())
+    }
+
+    /// 指定小節を削除する（同じ index の全パート小節と小節内要素を級聯削除、Undo 可能）。
+    /// 最後の 1 小節は削除できない。後続小節は全パートで繰り下げる。
+    pub fn remove_measure(&mut self, measure_id: MeasureId) -> Result<()> {
+        let measure = self
+            .editor
+            .score()
+            .measure(measure_id)
+            .cloned()
+            .ok_or_else(|| format!("measure {} not found", measure_id.as_u64()))?;
+        if self.editor.score().measure_indices().len() <= 1 {
+            return Err("cannot remove the only measure".into());
+        }
+        let removed_index = measure.index();
+        let at_index: Vec<Measure> = self
+            .editor
+            .score()
+            .measures()
+            .filter(|m| m.index() == removed_index)
+            .cloned()
+            .collect();
+        let selected_in_removed = self
+            .selected_note_ref()
+            .and_then(|n| self.editor.score().measure(n.measure_id()))
+            .is_some_and(|m| m.index() == removed_index);
+        let subsequent: Vec<Measure> = self
+            .editor
+            .score()
+            .measures()
+            .filter(|m| m.index() > removed_index)
+            .cloned()
+            .collect();
+        let mut cmds = Vec::new();
+        for m in &at_index {
+            cmds.push(ScoreCommand::RemoveMeasure(m.id()));
+        }
+        for m in &subsequent {
+            let shifted = Self::measure_with_index(m, m.index() - 1);
+            cmds.push(ScoreCommand::UpdateMeasure(shifted));
+        }
+        self.execute(ScoreCommand::Batch(cmds))?;
+        if selected_in_removed {
+            self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
+        }
+        Ok(())
+    }
+
+    /// 選択中音符（無ければ入力カーソル）の小節を削除する。削除した小節 ID を返す。
+    pub fn remove_selected_measure(&mut self) -> Result<MeasureId> {
+        let part_id = self
+            .active_part()
+            .or_else(|| self.first_part_id().ok())
+            .ok_or_else(|| "score has no part".to_string())?;
+        let score = self.editor.score();
+        let target = self
+            .selected_note_ref()
+            .map(|n| n.measure_id())
+            .or_else(|| {
+                self.measure_and_offset_at(self.cursor_tick)
+                    .map(|(id, _)| id)
+            })
+            .or_else(|| score.measures_of_part(part_id).last().map(|m| m.id()))
+            .ok_or_else(|| "score has no measure".to_string())?;
+        self.remove_measure(target)?;
+        Ok(target)
+    }
+
     /// 選択中音符の歌詞（1 行）を設定する（Undo 可能）。
     pub fn set_selected_lyric(&mut self, text: &str, syllabic: Option<&str>) -> Result<()> {
         let text = text.to_string();
@@ -563,6 +1243,13 @@ impl ScoreEditorState {
     }
 
     fn after_history_change(&mut self) {
+        if self
+            .active_part
+            .is_some_and(|id| self.editor.score().part(id).is_none())
+        {
+            self.active_part = self.editor.score().parts().next().map(|p| p.id());
+            self.active_staff = 1;
+        }
         if let Some(id) = self.selected_note
             && self.editor.score().note(id).is_none()
         {
@@ -574,6 +1261,7 @@ impl ScoreEditorState {
             self.lyric = None;
         }
         self.last_error = None;
+        self.playback_dirty = true;
         self.rebuild_layout();
     }
 
@@ -582,6 +1270,9 @@ impl ScoreEditorState {
     /// 再生位置（サンプル）を設定する（ホスト／音声コンテナのトランスポートから同期）。
     pub fn set_playback_sample(&mut self, sample: SamplePos) {
         self.playback_sample = SamplePos(sample.get().max(0));
+        if self.playing {
+            self.follow_playback_cursor();
+        }
     }
 
     /// トランスポートのスナップショットから再生カーソルを同期する。
@@ -604,6 +1295,7 @@ impl ScoreEditorState {
             self.playback_sample = SamplePos::ZERO;
         }
         self.playing = true;
+        self.follow_playback_cursor();
     }
 
     /// 再生を停止する（位置は保持）。
@@ -614,6 +1306,30 @@ impl ScoreEditorState {
     /// 再生中か。
     pub fn is_playing(&self) -> bool {
         self.playing
+    }
+
+    /// 実時間出力の再生状態をカーソルへ同期する（内部時計は持たない）。
+    pub fn sync_playing(&mut self, playing: bool) {
+        self.playing = playing;
+    }
+
+    /// Playback の再構築が必要か（譜面編集・Undo・取込の後）。
+    pub fn playback_dirty(&self) -> bool {
+        self.playback_dirty
+    }
+
+    /// 実時間再生用に譜面から Playback を構築する。
+    ///
+    /// 再生イベント変換（タイ結合・リピート展開・強弱適用）は
+    /// `kss-score-model`、エンジンへの写像は `kss-score-xml` の
+    /// ブリッジに委譲する。
+    pub fn build_playback(&mut self) -> Result<kss_engine::Playback> {
+        let events = kss_score_xml::engine_bridge::engine_midi_events(self.editor.score());
+        let sample_rate = self.editor.score().tempo_map().sample_rate().get();
+        let engine = kss_engine::Engine::from_midi_events(sample_rate, 2, events).map_err(err)?;
+        let playback = kss_engine::Playback::new(engine).map_err(err)?;
+        self.playback_dirty = false;
+        Ok(playback)
     }
 
     /// スコア全体のサンプル長（テンポマップ基準、最低 1 拍）。
@@ -641,6 +1357,7 @@ impl ScoreEditorState {
         let total = self.total_score_samples();
         let next = self.playback_sample.get().saturating_add(frames as i64);
         self.playback_sample = SamplePos(next.min(total));
+        self.follow_playback_cursor();
         if next >= total {
             self.playing = false;
         }
@@ -702,10 +1419,11 @@ impl ScoreEditorState {
         to_musicxml(self.editor.score())
     }
 
-    /// MusicXML をファイルへ書き出す。
+    /// MusicXML をファイルへ書き出す（既存ファイルは原子的置換で保護）。
     pub fn export_musicxml_file(&self, path: &Path) -> Result<()> {
         let xml = self.export_musicxml();
-        std::fs::write(path, xml).map_err(|e| format!("failed to write {}: {e}", path.display()))
+        kss_core::fileio::atomic_write(path, xml.as_bytes())
+            .map_err(|e| format!("{} へ書き出せません: {e}", path.display()))
     }
 
     /// MusicXML 文字列を取り込み、モデル・レイアウト・履歴を作り直す。
@@ -716,11 +1434,37 @@ impl ScoreEditorState {
         self.replace_score(score, report)
     }
 
-    /// MusicXML ファイルを取り込む。
+    /// MusicXML ファイルを取り込む。失敗時は現在の譜面を変更しない。
     pub fn import_musicxml_file(&mut self, path: &Path) -> Result<ImportReport> {
+        let result = self.import_musicxml_file_inner(path);
+        if let Err(e) = &result {
+            self.last_error = Some(e.clone());
+        }
+        result
+    }
+
+    fn import_musicxml_file_inner(&mut self, path: &Path) -> Result<ImportReport> {
         let xml = std::fs::read_to_string(path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            .map_err(|e| format!("{} を読み取れません: {e}", path.display()))?;
         self.import_musicxml(&xml)
+            .map_err(|e| format!("{} を取り込めません: {e}", path.display()))
+    }
+
+    /// プロジェクト読込で譜面を丸ごと差し替える（履歴は空に戻る）。
+    pub fn replace_score_document(&mut self, score: Score) {
+        self.editor = ScoreEditor::new(score);
+        self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
+        self.active_part = self.editor.score().parts().next().map(|p| p.id());
+        self.active_staff = 1;
+        self.active_voice = 1;
+        self.lyric = None;
+        self.cursor_tick = 0;
+        self.playback_sample = SamplePos::ZERO;
+        self.playing = false;
+        self.import_report = None;
+        self.last_error = None;
+        self.playback_dirty = true;
+        self.rebuild_layout();
     }
 
     fn replace_score(&mut self, score: Score, report: ImportReport) -> Result<ImportReport> {
@@ -729,12 +1473,16 @@ impl ScoreEditorState {
         let _ = (sr, bpm);
         self.editor = ScoreEditor::new(score);
         self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
+        self.active_part = self.editor.score().parts().next().map(|p| p.id());
+        self.active_staff = 1;
+        self.active_voice = 1;
         self.lyric = None;
         self.cursor_tick = 0;
         self.playback_sample = SamplePos::ZERO;
         self.playing = false;
         self.import_report = Some(report.clone());
         self.last_error = None;
+        self.playback_dirty = true;
         self.rebuild_layout();
         Ok(report)
     }
@@ -743,8 +1491,10 @@ impl ScoreEditorState {
 
     fn measure_and_offset_at(&self, tick: i64) -> Option<(kss_score_model::MeasureId, i64)> {
         let score = self.editor.score();
-        let part = score.parts().next()?;
-        let measures = score.measures_of_part(part.id());
+        let part_id = self
+            .active_part()
+            .or_else(|| score.parts().next().map(|p| p.id()))?;
+        let measures = score.measures_of_part(part_id);
         let starts: std::collections::BTreeMap<u32, i64> =
             score.measure_start_ticks().into_iter().collect();
         let tick = tick.max(0);

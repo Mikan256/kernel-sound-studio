@@ -11,6 +11,7 @@ pub mod command;
 pub mod error;
 pub mod model;
 pub mod playback;
+pub mod project;
 
 pub use command::{ScoreCommand, ScoreEditor, ScoreHistory};
 pub use error::{Result, ScoreError};

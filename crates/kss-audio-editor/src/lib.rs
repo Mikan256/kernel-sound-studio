@@ -21,7 +21,10 @@ use kss_core::{
     Clip, ClipKind, Command, Document, Editor, MicroBpm, Region, RegionId, SamplePos, SampleRate,
     Track,
 };
-use kss_engine::{AudioBuffer, Engine, Playback, decode_wav, encode_wav_pcm16, reference_tone};
+use kss_engine::{
+    AudioBuffer, Engine, Playback, ProcessParams, decode_wav, encode_wav_pcm16, reference_tone,
+    render_processed,
+};
 
 use waveform::{Peak, compute_peaks};
 
@@ -138,17 +141,45 @@ impl AudioEditorState {
     /// 追加・選択のコマンドだけが Undo 対象になる。
     pub fn load_wav_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<RegionId> {
         let buffer = decode_wav(bytes).map_err(err)?;
-        self.load_decoded(name, bytes.to_vec(), &buffer)
+        self.load_decoded(None, name, bytes.to_vec(), &buffer)
     }
 
     /// デコード済みバッファを読み込む（内部で WAV 化して取り込む）。
     pub fn load_buffer(&mut self, name: &str, buffer: &AudioBuffer) -> Result<RegionId> {
         let bytes = encode_wav_pcm16(buffer);
-        self.load_decoded(name, bytes, buffer)
+        self.load_decoded(None, name, bytes, buffer)
+    }
+
+    /// ファイルダイアログ等で選んだ WAV ファイルを読み込む。
+    /// 失敗時は現在のドキュメント・選択状態を変更せず、理由を `last_error` に残す。
+    pub fn load_wav_file(&mut self, path: &std::path::Path) -> Result<RegionId> {
+        let result = self.load_wav_file_inner(path);
+        if let Err(e) = &result {
+            self.last_error = Some(e.clone());
+        }
+        result
+    }
+
+    fn load_wav_file_inner(&mut self, path: &std::path::Path) -> Result<RegionId> {
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("{} を読み取れません: {e}", path.display()))?;
+        let buffer = decode_wav(&bytes)
+            .map_err(|e| format!("{} は WAV として読み取れません: {e}", path.display()))?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "audio.wav".into());
+        self.load_decoded(
+            Some(path.to_string_lossy().into_owned()),
+            &name,
+            bytes,
+            &buffer,
+        )
     }
 
     fn load_decoded(
         &mut self,
+        source_path: Option<String>,
         name: &str,
         bytes: Vec<u8>,
         buffer: &AudioBuffer,
@@ -167,7 +198,8 @@ impl AudioEditorState {
         let media_id = self
             .editor
             .document_mut()
-            .import_media(
+            .import_media_with_source(
+                source_path,
                 name,
                 bytes,
                 Some(buffer.sample_rate()),
@@ -206,6 +238,81 @@ impl AudioEditorState {
         };
         self.mark_dirty();
         Ok(region_id)
+    }
+
+    /// 選択中リージョンへトリム・フェードを適用したバッファを作る（原本は不変）。
+    pub fn render_selected(&mut self) -> Result<AudioBuffer> {
+        let params = self.selected_region_params().ok_or("no region selected")?;
+        let source = self
+            .source_for_selected()
+            .cloned()
+            .ok_or("selected region has no audio source")?;
+        render_processed(
+            &source,
+            &ProcessParams {
+                offset_frames: params.offset_samples,
+                length_frames: Some(params.length_samples),
+                fade_in_frames: params.fade_in_samples,
+                fade_out_frames: params.fade_out_samples,
+                gain_db: 0.0,
+            },
+        )
+        .map_err(err)
+    }
+
+    /// 選択中リージョンを WAV ファイルへ書き出す（既存ファイルは原子的置換で保護）。
+    pub fn export_wav_file(&mut self, path: &std::path::Path) -> Result<()> {
+        let result = (|| -> Result<()> {
+            let buffer = self.render_selected()?;
+            let bytes = encode_wav_pcm16(&buffer);
+            kss_core::fileio::atomic_write(path, &bytes)
+                .map_err(|e| format!("{} へ書き出せません: {e}", path.display()))
+        })();
+        if let Err(e) = &result {
+            self.last_error = Some(e.clone());
+        }
+        result
+    }
+
+    /// プロジェクト読込でドキュメントを丸ごと差し替える（履歴は空に戻る）。
+    /// メディアのハッシュ検証に失敗した場合は現在の状態を変更しない。
+    pub fn replace_document(&mut self, document: Document) -> Result<()> {
+        document.media_store().verify_all().map_err(err)?;
+        let first_region = document.regions().next().map(|r| r.id());
+        self.editor.load_document(document);
+        self.playback = None;
+        self.cached_source = None;
+        self.selected_region = first_region;
+        self.needs_rebuild = true;
+        self.last_error = None;
+        match first_region.and_then(|id| {
+            let doc = self.editor.document();
+            let region = doc.region(id)?;
+            let params = RegionParams {
+                start_sample: region.start_sample().get(),
+                offset_samples: region.offset_samples().get().max(0) as u64,
+                length_samples: region.length_samples(),
+                fade_in_samples: region.fade_in_samples(),
+                fade_out_samples: region.fade_out_samples(),
+            };
+            Some((region.track_id(), region.clip_id(), params))
+        }) {
+            Some((track_id, clip_id, params)) => {
+                self.selection = Selection {
+                    track_id: Some(track_id),
+                    clip_id: Some(clip_id),
+                    region_id: first_region,
+                    range: Some((
+                        SamplePos(params.start_sample),
+                        SamplePos(params.end_sample()),
+                    )),
+                };
+            }
+            None => {
+                self.selection = Selection::empty();
+            }
+        }
+        Ok(())
     }
 
     fn execute(&mut self, cmd: Command) -> Result<()> {
@@ -424,6 +531,22 @@ impl AudioEditorState {
         self.playback = Some(playback);
         self.needs_rebuild = false;
         Ok(())
+    }
+
+    /// 再生の再構築が必要か（トリム・Undo 等の編集後）。
+    pub fn needs_rebuild(&self) -> bool {
+        self.needs_rebuild
+    }
+
+    /// 現在の Playback を取り出す（実時間出力スレッドへ渡す用）。
+    ///
+    /// 以後の `process_preview` 等は必要時に再構築する。
+    /// 再構築フラグはクリアした状態で渡し、編集が行われれば再び立つ。
+    pub fn take_playback(&mut self) -> Result<Playback> {
+        self.ensure_playback()?;
+        let playback = self.playback.take().expect("playback rebuilt above");
+        self.needs_rebuild = false;
+        Ok(playback)
     }
 
     fn ensure_playback(&mut self) -> Result<&mut Playback> {

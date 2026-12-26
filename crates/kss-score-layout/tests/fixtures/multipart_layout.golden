@@ -1,0 +1,141 @@
+layout version=SMuFL-1.4/Bravura-1.392-table font=Bravura spaces_per_em=4
+license=Bravura music font, SMuFL compliant. Copyright Steinberg Media Technologies GmbH. SIL Open Font License 1.1.
+glyph_table=53
+options page=900.00x1200.00 margin=56.00,56.00,48.00,56.00 staff_space=8.00 gap=6.00 system_gap=8.00
+page 0 900.00x1200.00 systems=[0]
+system 0 page=0 y=88.00 w=307.44 h=336.00 measures=[0, 1] staff_tops=["88.00", "168.00", "280.00", "392.00"]
+system_part system=0 part=1 name="Piano" abbr=Some("Pno.") staves=2 bracket=true brace=true staff_tops=["88.00", "168.00"]
+system_part system=0 part=2 name="Violin" abbr=Some("Vln.") staves=1 bracket=true brace=false staff_tops=["280.00"]
+system_part system=0 part=3 name="Violoncello" abbr=Some("Vc.") staves=1 bracket=true brace=false staff_tops=["392.00"]
+measure id=1 part=1 idx=0 page=0 system=0 x=120.00 w=137.84 content_x=155.44 ticks=0..3840
+measure id=3 part=2 idx=0 page=0 system=0 x=120.00 w=137.84 content_x=155.44 ticks=0..3840
+measure id=5 part=3 idx=0 page=0 system=0 x=120.00 w=137.84 content_x=155.44 ticks=0..3840
+measure id=2 part=1 idx=1 page=0 system=0 x=257.84 w=105.60 content_x=257.84 ticks=3840..7680
+measure id=4 part=2 idx=1 page=0 system=0 x=257.84 w=105.60 content_x=257.84 ticks=3840..7680
+measure id=6 part=3 idx=1 page=0 system=0 x=257.84 w=105.60 content_x=257.84 ticks=3840..7680
+glyph page=0 system=0 measure=Some(1) staff=1 note=None role=Clef code=U+E050 name=gClef x=122.00 y=111.20 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=2 note=None role=Clef code=U+E062 name=fClef x=122.00 y=183.20 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=1 note=None role=TimeSignature code=U+E084 name=timeSig4 x=146.64 y=102.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=1 note=None role=TimeSignature code=U+E084 name=timeSig4 x=146.64 y=118.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=1 note=Some(1) role=Notehead code=U+E0A4 name=noteheadBlack x=170.72 y=100.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=1 note=Some(2) role=Notehead code=U+E0A4 name=noteheadBlack x=192.32 y=96.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=1 note=Some(3) role=Notehead code=U+E0A4 name=noteheadBlack x=213.92 y=92.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=1 note=Some(4) role=Notehead code=U+E0A4 name=noteheadBlack x=235.52 y=88.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=2 note=Some(5) role=Notehead code=U+E0A3 name=noteheadHalf x=170.72 y=188.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=2 note=Some(6) role=Notehead code=U+E0A3 name=noteheadHalf x=213.92 y=200.00 em=32.00
+glyph page=0 system=0 measure=Some(3) staff=1 note=None role=Clef code=U+E050 name=gClef x=122.00 y=303.20 em=32.00
+glyph page=0 system=0 measure=Some(3) staff=1 note=None role=TimeSignature code=U+E084 name=timeSig4 x=146.64 y=294.00 em=32.00
+glyph page=0 system=0 measure=Some(3) staff=1 note=None role=TimeSignature code=U+E084 name=timeSig4 x=146.64 y=310.00 em=32.00
+glyph page=0 system=0 measure=Some(3) staff=1 note=Some(12) role=Notehead code=U+E0A3 name=noteheadHalf x=170.72 y=304.00 em=32.00
+glyph page=0 system=0 measure=Some(3) staff=1 note=Some(13) role=Notehead code=U+E0A3 name=noteheadHalf x=194.72 y=300.00 em=32.00
+glyph page=0 system=0 measure=Some(5) staff=1 note=None role=Clef code=U+E062 name=fClef x=122.00 y=407.20 em=32.00
+glyph page=0 system=0 measure=Some(5) staff=1 note=None role=TimeSignature code=U+E084 name=timeSig4 x=145.76 y=406.00 em=32.00
+glyph page=0 system=0 measure=Some(5) staff=1 note=None role=TimeSignature code=U+E084 name=timeSig4 x=145.76 y=422.00 em=32.00
+glyph page=0 system=0 measure=Some(5) staff=1 note=Some(16) role=Notehead code=U+E0A3 name=noteheadHalf x=170.72 y=412.00 em=32.00
+glyph page=0 system=0 measure=Some(5) staff=1 note=Some(17) role=Notehead code=U+E0A3 name=noteheadHalf x=194.72 y=408.00 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=1 note=Some(7) role=Notehead code=U+E0A4 name=noteheadBlack x=277.12 y=88.00 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=1 note=Some(8) role=Notehead code=U+E0A4 name=noteheadBlack x=302.72 y=92.00 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=1 note=Some(9) role=Notehead code=U+E0A4 name=noteheadBlack x=321.92 y=96.00 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=1 note=Some(10) role=Notehead code=U+E0A4 name=noteheadBlack x=341.12 y=100.00 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=2 note=Some(11) role=Notehead code=U+E0A2 name=noteheadWhole x=275.60 y=188.00 em=32.00
+glyph page=0 system=0 measure=Some(4) staff=1 note=Some(14) role=Notehead code=U+E0A3 name=noteheadHalf x=273.12 y=296.00 em=32.00
+glyph page=0 system=0 measure=Some(4) staff=1 note=Some(15) role=Notehead code=U+E0A3 name=noteheadHalf x=297.12 y=292.00 em=32.00
+glyph page=0 system=0 measure=Some(6) staff=1 note=Some(18) role=Notehead code=U+E0A3 name=noteheadHalf x=273.12 y=404.00 em=32.00
+glyph page=0 system=0 measure=Some(6) staff=1 note=Some(19) role=Notehead code=U+E0A3 name=noteheadHalf x=297.12 y=400.00 em=32.00
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,88.00)-(257.84,88.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,96.00)-(257.84,96.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,104.00)-(257.84,104.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,112.00)-(257.84,112.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,120.00)-(257.84,120.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,168.00)-(257.84,168.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,176.00)-(257.84,176.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,184.00)-(257.84,184.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,192.00)-(257.84,192.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,200.00)-(257.84,200.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Barline (257.84,88.00)-(257.84,200.00) t=1.44
+line page=0 system=0 measure=Some(1) note=None kind=Barline (120.00,88.00)-(120.00,200.00) t=0.96
+line page=0 system=0 measure=Some(1) note=Some(1) kind=Stem (171.20,101.28)-(171.20,128.00) t=0.96
+line page=0 system=0 measure=Some(1) note=Some(2) kind=Stem (192.80,97.28)-(192.80,124.00) t=0.96
+line page=0 system=0 measure=Some(1) note=Some(3) kind=Stem (214.40,93.28)-(214.40,120.00) t=0.96
+line page=0 system=0 measure=Some(1) note=Some(4) kind=Stem (236.00,89.28)-(236.00,116.00) t=0.96
+line page=0 system=0 measure=Some(1) note=Some(5) kind=Stem (179.68,186.72)-(179.68,160.00) t=0.96
+line page=0 system=0 measure=Some(1) note=Some(6) kind=Stem (222.88,198.72)-(222.88,172.00) t=0.96
+line page=0 system=0 measure=Some(3) note=None kind=Staff (120.00,280.00)-(257.84,280.00) t=0.96
+line page=0 system=0 measure=Some(3) note=None kind=Staff (120.00,288.00)-(257.84,288.00) t=0.96
+line page=0 system=0 measure=Some(3) note=None kind=Staff (120.00,296.00)-(257.84,296.00) t=0.96
+line page=0 system=0 measure=Some(3) note=None kind=Staff (120.00,304.00)-(257.84,304.00) t=0.96
+line page=0 system=0 measure=Some(3) note=None kind=Staff (120.00,312.00)-(257.84,312.00) t=0.96
+line page=0 system=0 measure=Some(3) note=None kind=Barline (257.84,280.00)-(257.84,312.00) t=1.44
+line page=0 system=0 measure=Some(3) note=None kind=Barline (120.00,280.00)-(120.00,312.00) t=0.96
+line page=0 system=0 measure=Some(3) note=Some(12) kind=Stem (179.68,302.72)-(179.68,276.00) t=0.96
+line page=0 system=0 measure=Some(3) note=Some(13) kind=Stem (203.68,298.72)-(203.68,272.00) t=0.96
+line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,392.00)-(257.84,392.00) t=0.96
+line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,400.00)-(257.84,400.00) t=0.96
+line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,408.00)-(257.84,408.00) t=0.96
+line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,416.00)-(257.84,416.00) t=0.96
+line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,424.00)-(257.84,424.00) t=0.96
+line page=0 system=0 measure=Some(5) note=None kind=Barline (257.84,392.00)-(257.84,424.00) t=1.44
+line page=0 system=0 measure=Some(5) note=None kind=Barline (120.00,392.00)-(120.00,424.00) t=0.96
+line page=0 system=0 measure=Some(5) note=Some(16) kind=Stem (179.68,410.72)-(179.68,384.00) t=0.96
+line page=0 system=0 measure=Some(5) note=Some(17) kind=Stem (195.20,409.28)-(195.20,436.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,88.00)-(363.44,88.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,96.00)-(363.44,96.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,104.00)-(363.44,104.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,112.00)-(363.44,112.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,120.00)-(363.44,120.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,168.00)-(363.44,168.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,176.00)-(363.44,176.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,184.00)-(363.44,184.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,192.00)-(363.44,192.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,200.00)-(363.44,200.00) t=0.96
+line page=0 system=0 measure=Some(2) note=None kind=Barline (363.44,88.00)-(363.44,200.00) t=1.44
+line page=0 system=0 measure=Some(2) note=Some(7) kind=Stem (277.60,89.28)-(277.60,116.00) t=0.96
+line page=0 system=0 measure=Some(2) note=Some(8) kind=Stem (303.20,93.28)-(303.20,120.00) t=0.96
+line page=0 system=0 measure=Some(2) note=Some(9) kind=Stem (322.40,97.28)-(322.40,124.00) t=0.96
+line page=0 system=0 measure=Some(2) note=Some(10) kind=Stem (341.60,101.28)-(341.60,128.00) t=0.96
+line page=0 system=0 measure=Some(4) note=None kind=Staff (257.84,280.00)-(363.44,280.00) t=0.96
+line page=0 system=0 measure=Some(4) note=None kind=Staff (257.84,288.00)-(363.44,288.00) t=0.96
+line page=0 system=0 measure=Some(4) note=None kind=Staff (257.84,296.00)-(363.44,296.00) t=0.96
+line page=0 system=0 measure=Some(4) note=None kind=Staff (257.84,304.00)-(363.44,304.00) t=0.96
+line page=0 system=0 measure=Some(4) note=None kind=Staff (257.84,312.00)-(363.44,312.00) t=0.96
+line page=0 system=0 measure=Some(4) note=None kind=Barline (363.44,280.00)-(363.44,312.00) t=1.44
+line page=0 system=0 measure=Some(4) note=Some(14) kind=Stem (273.60,297.28)-(273.60,324.00) t=0.96
+line page=0 system=0 measure=Some(4) note=Some(15) kind=Stem (297.60,293.28)-(297.60,320.00) t=0.96
+line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,392.00)-(363.44,392.00) t=0.96
+line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,400.00)-(363.44,400.00) t=0.96
+line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,408.00)-(363.44,408.00) t=0.96
+line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,416.00)-(363.44,416.00) t=0.96
+line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,424.00)-(363.44,424.00) t=0.96
+line page=0 system=0 measure=Some(6) note=None kind=Barline (363.44,392.00)-(363.44,424.00) t=1.44
+line page=0 system=0 measure=Some(6) note=Some(18) kind=Stem (273.60,405.28)-(273.60,432.00) t=0.96
+line page=0 system=0 measure=Some(6) note=Some(19) kind=Stem (297.60,401.28)-(297.60,428.00) t=0.96
+line page=0 system=0 measure=None note=None kind=Bracket (112.80,88.00)-(112.80,424.00) t=1.76
+line page=0 system=0 measure=None note=None kind=Bracket (112.80,88.00)-(118.00,88.00) t=1.76
+line page=0 system=0 measure=None note=None kind=Bracket (112.80,424.00)-(118.00,424.00) t=1.76
+line page=0 system=0 measure=None note=None kind=Brace (117.20,88.00)-(117.20,200.00) t=2.24
+text page=0 system=0 measure=Some(1) note=None role=MeasureNumber x=121.60 y=75.20 size=7.60 text="1"
+text page=0 system=0 measure=Some(1) note=None role=Tempo x=155.44 y=73.60 size=8.40 text="quarter = 120"
+text page=0 system=0 measure=Some(2) note=None role=MeasureNumber x=259.44 y=75.20 size=7.60 text="2"
+text page=0 system=0 measure=None note=None role=PartName x=56.00 y=104.00 size=8.80 text="Piano"
+text page=0 system=0 measure=None note=None role=PartName x=56.00 y=296.00 size=8.80 text="Violin"
+text page=0 system=0 measure=None note=None role=PartName x=56.00 y=408.00 size=8.80 text="Violoncello"
+text page=0 system=0 measure=None note=None role=Title x=56.00 y=75.20 size=16.00 text="Multipart Fixture"
+note id=1 measure=1 idx=0 page=0 system=0 staff=1 voice=1 x=175.44 y=100.00 ticks=0..960 rest=false
+note id=2 measure=1 idx=0 page=0 system=0 staff=1 voice=1 x=197.04 y=96.00 ticks=960..1920 rest=false
+note id=3 measure=1 idx=0 page=0 system=0 staff=1 voice=1 x=218.64 y=92.00 ticks=1920..2880 rest=false
+note id=4 measure=1 idx=0 page=0 system=0 staff=1 voice=1 x=240.24 y=88.00 ticks=2880..3840 rest=false
+note id=5 measure=1 idx=0 page=0 system=0 staff=2 voice=1 x=175.44 y=188.00 ticks=0..1920 rest=false
+note id=6 measure=1 idx=0 page=0 system=0 staff=2 voice=1 x=218.64 y=200.00 ticks=1920..3840 rest=false
+note id=12 measure=3 idx=0 page=0 system=0 staff=1 voice=1 x=175.44 y=304.00 ticks=0..1920 rest=false
+note id=13 measure=3 idx=0 page=0 system=0 staff=1 voice=1 x=199.44 y=300.00 ticks=1920..3840 rest=false
+note id=16 measure=5 idx=0 page=0 system=0 staff=1 voice=1 x=175.44 y=412.00 ticks=0..1920 rest=false
+note id=17 measure=5 idx=0 page=0 system=0 staff=1 voice=1 x=199.44 y=408.00 ticks=1920..3840 rest=false
+note id=7 measure=2 idx=1 page=0 system=0 staff=1 voice=1 x=281.84 y=88.00 ticks=3840..4800 rest=false
+note id=8 measure=2 idx=1 page=0 system=0 staff=1 voice=1 x=307.44 y=92.00 ticks=4800..5760 rest=false
+note id=9 measure=2 idx=1 page=0 system=0 staff=1 voice=1 x=326.64 y=96.00 ticks=5760..6720 rest=false
+note id=10 measure=2 idx=1 page=0 system=0 staff=1 voice=1 x=345.84 y=100.00 ticks=6720..7680 rest=false
+note id=11 measure=2 idx=1 page=0 system=0 staff=2 voice=1 x=281.84 y=188.00 ticks=3840..7680 rest=false
+note id=14 measure=4 idx=1 page=0 system=0 staff=1 voice=1 x=277.84 y=296.00 ticks=3840..5760 rest=false
+note id=15 measure=4 idx=1 page=0 system=0 staff=1 voice=1 x=301.84 y=292.00 ticks=5760..7680 rest=false
+note id=18 measure=6 idx=1 page=0 system=0 staff=1 voice=1 x=277.84 y=404.00 ticks=3840..5760 rest=false
+note id=19 measure=6 idx=1 page=0 system=0 staff=1 voice=1 x=301.84 y=400.00 ticks=5760..7680 rest=false

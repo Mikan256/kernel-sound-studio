@@ -4,7 +4,7 @@
 
 本書は現在のタスクグラフ T1〜T8 に完全一致させた計画です。各タスクの着手時に、受け入れ条件・検証方法を個別タスクとして確定します。
 
-現状: T1〜T8 はすべて実装済み（done）です。成果物の概要は [README](../README.md) の「現在の位置づけ」、譜面の初期記譜範囲・最小縦切りMVPの残課題は [score-subset](score-subset.md) を参照してください。
+現状: T1〜T8 はすべて実装済み（done）です。さらに T14（譜面編集UX：マウス選択・スクロール・小節追加）と T15（オーケストラ向けマルチパート譜面対応）が実装済みです。成果物の概要は [README](../README.md) の「現在の位置づけ」、譜面の記譜範囲・マルチパート対応・残課題は [score-subset](score-subset.md) を参照してください。
 
 ## 一覧
 
@@ -23,7 +23,7 @@
 
 ### T1 ドキュメント/ADR整備（依存なし）
 
-- README.md、`docs/architecture.md`、`docs/roadmap.md`、`docs/score-subset.md`、ADR-0001〜0006 を整備する。
+- README.md、`docs/architecture.md`、`docs/roadmap.md`、`docs/score-subset.md`、ADR-0001〜0007 を整備する（ADR-0007 は T4 の SFZ/CLAP スパイクで追加され、ドキュメント群に含める）。
 - `code_artifact.md` は不変とする。
 - 記録事項: 薄い Rust コア＋単一 GPUI アプリ、コンパイル時組込コンテナ＋プロファイル（DAW/Score/Retro）遅延初期化、実行時 UI プラグイン保留、重処理のみ外部 Worker、`gpui=0.3.0`＋`gpui-component=1.1.0`（Apache-2.0）、Wayland 必須・WebView 不採用・Linux/Windows・OSS、譜面は一から作成＋MusicXML 記譜整形、純 Rust ヘッドレスレイアウト（GPUI から分離）、Bravura (OFL)、外部エングレーバはテスト用のみ、MuseScore 往復基準、非破壊メディア、時間/テンポ、コマンド Undo。ライセンス方針は [ADR-0006](decisions/0006-licensing.md)。
 
@@ -70,6 +70,14 @@
 - 譜面レイアウト/記譜整形エンジンを、SMuFL/Bravura、純Rustヘッドレスで実装する。GPUI から分離し、GPUI 層は描画のみを担う（[ADR-0004](decisions/0004-score-engraving-from-scratch.md)）。
 - 譜面コンテナを統合し、Score プロファイル（遅延初期化、T5）から利用できるようにする。
 - 外部エングレーバはテスト用のみとし、MuseScore 往復を基準に検証する。製品動作には組み込まない。
+
+### T14 譜面編集UX（マウス選択・スクロール・小節追加）（実装済み）
+
+- Canvas のマウス選択・横ドラッグ／←→移動、コピー／ペースト、スクロール・ズーム、複数ページ送り、再生カーソル追従、小節の追加・挿入・削除を実装しました（詳細は [score-subset §9](score-subset.md)）。
+
+### T15 オーケストラ向けマルチパート譜面対応（実装済み）
+
+- 3 パート以上のスコア作成／編集／表示／再生、パート追加・削除・名称／略称、パート別スタッフ、複数パートの段組み・括弧・スペーシング、複数パート MusicXML 往復、マルチパート再生イベントを実装しました（詳細・残課題は [score-subset §2 / §8 / §9](score-subset.md)）。
 
 ## マイルストーン対応（企画書フェーズとの関係）
 

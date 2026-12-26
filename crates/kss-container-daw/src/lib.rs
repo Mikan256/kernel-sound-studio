@@ -13,13 +13,14 @@ pub mod bitcrusher;
 pub mod piano_roll;
 
 use std::any::Any;
+use std::path::{Path, PathBuf};
 
 use kss_container_api::{Container, ContainerManifest, DAW_EDITOR_MANIFEST, HostContext};
 use kss_core::{
     Clip, ClipId, ClipKind, Command, Document, Editor, MicroBpm, Note, NoteId, SampleRate, TickPos,
     Track,
 };
-use kss_engine::AudioBuffer;
+use kss_engine::{AudioBuffer, Engine, Playback, validate_sfz_path};
 
 pub use bitcrusher::{BitReducer, BitReductionParams, apply_bit_reduction, quantize_sample};
 pub use kss_plugin_host::{
@@ -64,6 +65,8 @@ pub struct DawState {
     plugin_host: PluginHost,
     chain: Vec<PluginId>,
     bit_reduction: Option<BitReducer>,
+    sfz_path: Option<PathBuf>,
+    playback_dirty: bool,
     last_error: Option<String>,
 }
 
@@ -98,6 +101,8 @@ impl DawState {
             plugin_host,
             chain: Vec::new(),
             bit_reduction: None,
+            sfz_path: None,
+            playback_dirty: true,
             last_error: None,
         };
         if let Err(e) = state.create_midi_clip("Piano Roll") {
@@ -109,6 +114,19 @@ impl DawState {
     /// ドキュメント参照。
     pub fn document(&self) -> &Document {
         self.editor.document()
+    }
+
+    /// プロジェクト読込でドキュメントを丸ごと差し替える（履歴は空に戻る）。
+    /// メディアのハッシュ検証に失敗した場合は現在の状態を変更しない。
+    /// プラグインホスト・チェーン・ビット低減設定は保持する。
+    pub fn replace_document(&mut self, document: Document) -> Result<()> {
+        document.media_store().verify_all().map_err(err)?;
+        self.editor.load_document(document);
+        self.selected_clip = self.editor.document().clips().next().map(|c| c.id());
+        self.selected_note = None;
+        self.playback_dirty = true;
+        self.last_error = None;
+        Ok(())
     }
 
     /// サンプルレート（Hz）。
@@ -125,6 +143,7 @@ impl DawState {
         match self.editor.execute(command) {
             Ok(()) => {
                 self.last_error = None;
+                self.playback_dirty = true;
                 Ok(())
             }
             Err(e) => {
@@ -316,6 +335,7 @@ impl DawState {
     /// Undo する。
     pub fn undo(&mut self) -> Result<String> {
         let label = self.editor.undo().map_err(err)?;
+        self.playback_dirty = true;
         self.fix_selection_after_history();
         Ok(label)
     }
@@ -323,8 +343,82 @@ impl DawState {
     /// Redo する。
     pub fn redo(&mut self) -> Result<String> {
         let label = self.editor.redo().map_err(err)?;
+        self.playback_dirty = true;
         self.fix_selection_after_history();
         Ok(label)
+    }
+
+    /// 現在の SFZ 音源パス（未指定なら `None`）。
+    pub fn sfz_path(&self) -> Option<&Path> {
+        self.sfz_path.as_deref()
+    }
+
+    /// SFZ 音源を設定する。未指定・存在しないファイルは明示エラー。
+    pub fn set_sfz_path(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        let result = validate_sfz_path(path.as_ref());
+        match result {
+            Ok(path) => {
+                self.sfz_path = Some(path);
+                self.playback_dirty = true;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    /// SFZ 音源の設定を解除する。
+    pub fn clear_sfz_path(&mut self) {
+        self.sfz_path = None;
+        self.playback_dirty = true;
+    }
+
+    /// 実時間再生用にドキュメントから Playback を構築する（MIDI ノート）。
+    ///
+    /// SFZ 音源が設定されていれば `sfizz_render` でオフラインレンダして取り込む。
+    /// ノートがあるのに SFZ 未指定・未検出なら明示エラーを返す。
+    /// ビット低減 FX が有効な場合は呼び出し側がパラメータを
+    /// [`Self::bit_reduction`] から読み、後段処理として適用する。
+    /// プラグインチェーンの実時間処理はオフライン経路のまま。
+    pub fn build_playback(&mut self) -> Result<Playback> {
+        let engine = match self.build_engine() {
+            Ok(engine) => engine,
+            Err(e) => {
+                self.last_error = Some(e.clone());
+                return Err(e);
+            }
+        };
+        let playback = Playback::new(engine).map_err(err)?;
+        self.playback_dirty = false;
+        Ok(playback)
+    }
+
+    fn build_engine(&self) -> Result<Engine> {
+        let doc = self.editor.document();
+        match &self.sfz_path {
+            Some(path) => Engine::from_document_with_sfz(doc, path).map_err(err),
+            None if doc.note_count() > 0 => Err(err(kss_engine::EngineError::SfzNotSpecified)),
+            None => Engine::from_document(doc).map_err(err),
+        }
+    }
+
+    /// 現在の設定でオフラインプレビュー音声をレンダする（SFZ＋ビット低減込み）。
+    pub fn render_preview_buffer(&self, frames: u64) -> Result<AudioBuffer> {
+        let engine = self.build_engine()?;
+        let rendered = engine.render_offline(frames).map_err(err)?;
+        match self.bit_reduction() {
+            Some(params) => apply_bit_reduction(&rendered, &params).map_err(err),
+            None => Ok(rendered),
+        }
+    }
+
+    /// Playback の再構築が必要か（ノート編集・Undo 等の後）。
+    pub fn playback_dirty(&self) -> bool {
+        self.playback_dirty
     }
 
     /// Undo 可能か。
@@ -489,6 +583,7 @@ impl DawState {
 
     /// ビット低減 FX を設定する（`None` で解除）。
     pub fn set_bit_reduction(&mut self, params: Option<BitReductionParams>) -> Result<()> {
+        self.playback_dirty = true;
         self.bit_reduction = match params {
             Some(p) => Some(BitReducer::new(p, self.sample_rate()).map_err(err)?),
             None => None,

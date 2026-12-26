@@ -1753,6 +1753,10 @@ impl Score {
     pub(crate) fn bump_revision(&mut self) {
         self.revision = self.revision.saturating_add(1);
     }
+    /// プロジェクト復元専用: リビジョンをそのまま設定する。
+    pub(crate) fn set_revision_raw(&mut self, revision: u64) {
+        self.revision = revision;
+    }
     pub(crate) fn set_title_raw(&mut self, t: String) {
         self.title = t;
     }

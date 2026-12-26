@@ -106,3 +106,19 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 - Linux（Wayland を必須の受け入れ・検証環境とし、X11 は feature 対応可）/ Windows
 - WebView 不採用のため、Web 技術に依存するビューは想定しない
 - リアルタイム音声スレッドではロックフリー／無割り当てを基本とし、GUI 操作を直接行わない
+
+## 8. 音声エンジンとプラグインホスト
+
+根拠: [ADR-0007](decisions/0007-audio-engine-sfz-clap.md)、[ADR-0002](decisions/0002-compile-time-container-profiles-external-worker.md)
+
+- 共通エンジン（`kss-engine`）は GPUI 非依存のヘッドレス実装とし、WAV 入出力、非破壊トリム／フェード／ゲイン、決定論的オフラインレンダ、MIDI イベント／テンポ変換、サンプル正確なトランスポートを担います。ヘッドレスレンダ CLI（`kss-cli`）がその実行経路です。
+- SFZ 再生は T4 ではスパイクまででしたが、T13 で **外部 `sfizz_render` を別プロセスワーカーとする決定的オフライン SFZ 合成** をエンジンへ接続しました（[ADR-0008](decisions/0008-sfz-playback-sfizz-render-worker.md)）。`sfizz.clap` を外部 C++ ワーカーでロードする第 1 候補は、C++ ホストのビルド／配布・CLAP ヘッダ同梱・nightly 状態形式の制約から未統合であり、将来の差し替え経路として保持します。`libsfizz` は Rust ワークスペースへ直結しません（ADR-0007）。
+- プラグインホスト（`kss-plugin-host`）は CLAP 優先・プロセス隔離を基本とし、状態保存／復元、クラッシュ復旧、レイテンシ／PDC を担います。VST3 は SDK のライセンス方針が確定するまで製品同梱せず、CI では同じワーカー境界で動く決定的な参照モックで検証します。
+
+## 9. ライセンス方針
+
+根拠: [ADR-0006](decisions/0006-licensing.md)
+
+- 本体は OSS（Apache-2.0）として公開します。`gpui = "0.3.0"` と `gpui-component = "1.1.0"` はいずれも Apache-2.0 です。GPL の Zed 本体 `ui` / `workspace` クレートは流用しません。
+- 音楽フォント Bravura は OFL（SIL Open Font License 1.1）に従って使用します。
+- VST3 SDK（GPLv3 または Steinberg ライセンスのデュアル）、sfizz、CLAP、外部エングレーバ等の条件・配布形態は ADR-0006 に従い、採用／スパイク前に確認し、依存ライセンス一覧で追跡します。外部エングレーバはテスト用のみとし、製品動作には組み込みません。

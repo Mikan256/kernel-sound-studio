@@ -692,6 +692,27 @@ impl Document {
         self.media_store.import_file(path)
     }
 
+    /// 取り込み元パス付きでメディアを取り込む（非破壊・アンドゥ対象外）。
+    /// ファイルダイアログで選んだ WAV をデコード済みメタデータと一緒に取り込む用。
+    pub fn import_media_with_source(
+        &mut self,
+        source_path: Option<String>,
+        original_name: impl Into<String>,
+        bytes: Vec<u8>,
+        sample_rate: Option<u32>,
+        channels: u16,
+        frame_count: Option<u64>,
+    ) -> Result<MediaId> {
+        self.media_store.import_bytes_with_source(
+            source_path,
+            original_name,
+            bytes,
+            sample_rate,
+            channels,
+            frame_count,
+        )
+    }
+
     // ---- ID アロケータ（単調増加、取り消し後も再利用しない） ----
 
     fn alloc(counter: &Cell<u64>) -> u64 {
@@ -846,6 +867,72 @@ impl Document {
     }
 
     // ---- コマンド基盤用（クレート内のみ） ----
+
+    /// プロジェクト復元専用: リビジョンとテンポマップを持つ空ドキュメントを作る。
+    /// エンティティは `insert_*` で詰め、最後に [`Self::reset_allocators_above_max`] を呼ぶ。
+    pub(crate) fn new_restored(title: String, revision: u64, tempo_map: TempoMap) -> Self {
+        Document {
+            title,
+            revision,
+            tempo_map,
+            media_store: MediaStore::new(),
+            tracks: BTreeMap::new(),
+            clips: BTreeMap::new(),
+            regions: BTreeMap::new(),
+            notes: BTreeMap::new(),
+            markers: BTreeMap::new(),
+            lanes: BTreeMap::new(),
+            next_track: Cell::new(1),
+            next_clip: Cell::new(1),
+            next_region: Cell::new(1),
+            next_note: Cell::new(1),
+            next_marker: Cell::new(1),
+            next_lane: Cell::new(1),
+            next_point: Cell::new(1),
+        }
+    }
+
+    pub(crate) fn media_store_mut(&mut self) -> &mut MediaStore {
+        &mut self.media_store
+    }
+
+    /// ID アロケータを既存エンティティの最大値より後ろへ戻す（復元専用）。
+    pub(crate) fn reset_allocators_above_max(&mut self) {
+        fn bump(next: &Cell<u64>, max: u64) {
+            next.set(max.saturating_add(1).max(1));
+        }
+        bump(
+            &self.next_track,
+            self.tracks.keys().map(|k| k.as_u64()).max().unwrap_or(0),
+        );
+        bump(
+            &self.next_clip,
+            self.clips.keys().map(|k| k.as_u64()).max().unwrap_or(0),
+        );
+        bump(
+            &self.next_region,
+            self.regions.keys().map(|k| k.as_u64()).max().unwrap_or(0),
+        );
+        bump(
+            &self.next_note,
+            self.notes.keys().map(|k| k.as_u64()).max().unwrap_or(0),
+        );
+        bump(
+            &self.next_marker,
+            self.markers.keys().map(|k| k.as_u64()).max().unwrap_or(0),
+        );
+        bump(
+            &self.next_lane,
+            self.lanes.keys().map(|k| k.as_u64()).max().unwrap_or(0),
+        );
+        let max_point = self
+            .lanes
+            .values()
+            .flat_map(|l| l.points().iter().map(|p| p.id().as_u64()))
+            .max()
+            .unwrap_or(0);
+        bump(&self.next_point, max_point);
+    }
 
     pub(crate) fn bump_revision(&mut self) {
         self.revision = self.revision.saturating_add(1);

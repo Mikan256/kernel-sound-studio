@@ -124,3 +124,66 @@ fn score_e2e_edit_undo_play_and_musicxml_roundtrip_via_shell() {
         Some(67)
     );
 }
+
+#[test]
+fn score_multipart_commands_layout_playback_and_xml_via_shell() {
+    let mut state = ShellState::new(ProfileId::Score).unwrap();
+    state.execute_command("score.new").unwrap();
+    state.execute_command("score.add_part").unwrap();
+    state.execute_command("score.add_part").unwrap();
+    {
+        let score = state.score_state().unwrap();
+        assert_eq!(score.score().part_count(), 3);
+        let names: Vec<&str> = score.score().parts().map(|p| p.name()).collect();
+        assert!(names.contains(&"Part 2"));
+        assert!(names.contains(&"Part 3"));
+        let layout = score.layout();
+        assert_eq!(layout.systems[0].parts.len(), 3);
+        assert!(
+            layout
+                .lines
+                .iter()
+                .any(|l| format!("{:?}", l.kind) == "Bracket")
+        );
+        assert!(
+            layout
+                .lines
+                .iter()
+                .any(|l| format!("{:?}", l.kind) == "Brace")
+        );
+    }
+    // アクティブパート（Part 3）へ入力し、再生イベントに 3 パート目の音符が出る。
+    let part3_id = state.score_state().unwrap().active_part().unwrap();
+    {
+        let score = state.score_state_mut().unwrap();
+        score.set_input_duration(NoteType::Quarter, 0);
+        score.set_cursor_tick(0);
+        score.insert_pitch(Step::E, 4, None).unwrap();
+    }
+    let events = state.score_state().unwrap().playback_events();
+    assert!(events.iter().any(|e| e.part_id == part3_id));
+    // 次パート切替コマンドは先頭パートへ循環する。
+    state.execute_command("score.next_part").unwrap();
+    let first_part = state
+        .score_state()
+        .unwrap()
+        .score()
+        .parts()
+        .next()
+        .unwrap()
+        .id();
+    assert_eq!(state.score_state().unwrap().active_part(), Some(first_part));
+    // パート削除コマンドは Undo で戻る。
+    state.execute_command("score.remove_part").unwrap();
+    assert_eq!(state.score_state().unwrap().score().part_count(), 2);
+    state.execute_command("score.undo").unwrap();
+    assert_eq!(state.score_state().unwrap().score().part_count(), 3);
+    // MusicXML 往復で 3 パートが保たれる。
+    let xml = state.score_state().unwrap().export_musicxml();
+    assert_eq!(xml.matches("<score-part id=").count(), 3);
+    assert_eq!(xml.matches("<part id=").count(), 3);
+    let mut imported = ScoreEditorState::new_score();
+    let report = imported.import_musicxml(&xml).unwrap();
+    assert!(report.unsupported_elements.is_empty(), "{report:?}");
+    assert_eq!(imported.score().part_count(), 3);
+}

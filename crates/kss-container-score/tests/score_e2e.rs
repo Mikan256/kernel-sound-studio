@@ -2,9 +2,11 @@
 //! 再生イベント・再生カーソル → MusicXML 書出 → 再取込。
 
 use kss_container_api::{Container, SCORE_EDITOR_MANIFEST};
-use kss_container_score::{ScoreEditorContainer, ScoreEditorState};
+use kss_container_score::{
+    CanvasTransform, ScoreEditorContainer, ScoreEditorState, ScoreView, hit_test_note,
+};
 use kss_core::{MicroBpm, PPQ, SamplePos, SampleRate};
-use kss_score_layout::{GlyphRole, LineKind};
+use kss_score_layout::{GlyphRole, LayoutOptions, LineKind};
 use kss_score_model::{Accidental, NoteType, ScoreElementKind, Step};
 
 fn sr() -> SampleRate {
@@ -216,4 +218,404 @@ fn container_initialization_loads_score_assets_only_when_initialized() {
     assert!(c.state().score().notes().next().is_none());
     // モデルの基本的な音符種別が露出していることの確認。
     let _ = ScoreElementKind::Rest;
+}
+
+#[test]
+fn canvas_hit_test_drag_nudge_and_undo() {
+    let mut state = ScoreEditorState::new_score_with("Hit", 4);
+    state.set_input_duration(NoteType::Quarter, 0);
+    let n1 = state.insert_pitch(Step::C, 4, None).unwrap();
+    let n2 = state.insert_pitch(Step::D, 4, None).unwrap();
+
+    // レイアウト上の符頭中心がヒットテストで当たる。
+    let anchor = state
+        .layout()
+        .notes
+        .iter()
+        .find(|n| n.note_id == n1)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        hit_test_note(state.layout(), anchor.page, anchor.x, anchor.y),
+        Some(n1)
+    );
+    assert_eq!(state.note_at_page_point(anchor.x, anchor.y), Some(n1));
+    assert_eq!(state.note_at_page_point(0.0, 0.0), None);
+    assert_eq!(
+        state.select_at_page_point(anchor.x, anchor.y).unwrap(),
+        Some(n1)
+    );
+    assert_eq!(state.selected_note(), Some(n1));
+
+    // Canvas 座標⇔ページ座標の往復（スクロール・ズーム込み）。
+    let view = ScoreView {
+        page: 0,
+        scroll_x: 80.0,
+        scroll_y: 30.0,
+        zoom: 1.5,
+    };
+    let t = view.transform(5.0, 7.0, 800.0, 600.0, state.layout());
+    let (cx, cy) = t.to_canvas(anchor.x, anchor.y);
+    let (bx, by) = t.from_canvas(cx, cy);
+    assert!((bx - anchor.x).abs() < 1e-9 && (by - anchor.y).abs() < 1e-9);
+    assert_eq!(t.page, 0);
+    let _ = CanvasTransform::fit_scale(900.0, 1200.0, 900.0, 1200.0);
+
+    // ドラッグで小節末尾へ横移動（4/4・4分音符なのでオフセット最大は 3拍）。
+    let measure_layout = state
+        .layout()
+        .measures
+        .iter()
+        .find(|m| m.id == state.score().note(n1).unwrap().measure_id())
+        .unwrap()
+        .clone();
+    // n1 の小節は内容量基準で 1 拍ぶん（tick_end=960）なので、末尾へドラッグすると
+    // その小節内のオフセットが 960 になる。
+    assert_eq!(measure_layout.tick_end - measure_layout.tick_start, PPQ);
+    let changed = state
+        .drag_selected_to_page_x(measure_layout.x + measure_layout.width - 1.0)
+        .unwrap();
+    assert!(changed);
+    assert_eq!(state.score().note(n1).unwrap().offset_ticks(), PPQ);
+    state.undo().unwrap();
+    assert_eq!(state.score().note(n1).unwrap().offset_ticks(), 0);
+
+    // 横移動（nudge）と Undo。n2 は内容量基準で次の小節の先頭に入っている。
+    state.select_note(n2).unwrap();
+    assert_eq!(state.score().note(n2).unwrap().offset_ticks(), 0);
+    state.nudge_selected_offset(PPQ / 4).unwrap();
+    assert_eq!(state.score().note(n2).unwrap().offset_ticks(), PPQ / 4);
+    state.undo().unwrap();
+    assert_eq!(state.score().note(n2).unwrap().offset_ticks(), 0);
+
+    // 空クリックは選択を外し、入力カーソルをその小節へ移す。
+    let hit = state
+        .select_at_page_point(measure_layout.x + 2.0, measure_layout.staff_tops[0])
+        .unwrap();
+    assert_eq!(hit, None);
+    assert_eq!(state.selected_note(), None);
+    assert!(state.cursor_tick() <= PPQ);
+}
+
+#[test]
+fn measure_add_insert_remove_and_undo() {
+    let mut state = ScoreEditorState::new_score_with("Measures", 2);
+    assert_eq!(state.score().measure_count(), 2);
+    let part_id = state.score().parts().next().unwrap().id();
+
+    // 末尾追加は Undo 可能。
+    let added = state.add_measure().unwrap();
+    assert_eq!(state.score().measure_count(), 3);
+    assert_eq!(state.layout().measures.len(), 3);
+    state.undo().unwrap();
+    assert_eq!(state.score().measure_count(), 2);
+    assert!(state.score().measure(added).is_none());
+
+    // カーソルの小節の直後へ挿入し、後続を繰り上げる。
+    state.set_cursor_tick(0);
+    let inserted = state.insert_measure_after_current().unwrap();
+    assert_eq!(state.score().measure_count(), 3);
+    let measures = state.score().measures_of_part(part_id);
+    let indices: Vec<u32> = measures.iter().map(|m| m.index()).collect();
+    let numbers: Vec<&str> = measures.iter().map(|m| m.number()).collect();
+    assert_eq!(indices, vec![0, 1, 2]);
+    assert_eq!(numbers, vec!["1", "2", "3"]);
+    assert_eq!(state.score().measure(inserted).unwrap().index(), 1);
+
+    // 小節を削除すると中の音符も消え、後続が繰り下がる。
+    state.set_cursor_tick(PPQ * 4);
+    state.set_input_duration(NoteType::Quarter, 0);
+    let in_inserted = state.insert_pitch(Step::C, 4, None).unwrap();
+    assert_eq!(
+        state.score().note(in_inserted).unwrap().measure_id(),
+        inserted
+    );
+    state.remove_measure(inserted).unwrap();
+    assert_eq!(state.score().measure_count(), 2);
+    assert!(state.score().note(in_inserted).is_none());
+    let indices: Vec<u32> = state
+        .score()
+        .measures_of_part(part_id)
+        .iter()
+        .map(|m| m.index())
+        .collect();
+    assert_eq!(indices, vec![0, 1]);
+
+    // 最後の 1 小節は削除できない。
+    let mut single = ScoreEditorState::new_score_with("Single", 1);
+    let only = single.score().measures().next().unwrap().id();
+    assert!(single.remove_measure(only).is_err());
+    assert_eq!(single.score().measure_count(), 1);
+}
+
+#[test]
+fn copy_paste_at_cursor_and_undo() {
+    let mut state = ScoreEditorState::new_score_with("Copy", 4);
+    state.set_input_duration(NoteType::Quarter, 0);
+    let src = state.insert_pitch(Step::E, 4, None).unwrap();
+    state.select_note(src).unwrap();
+    assert_eq!(state.copy_selected().unwrap(), src);
+    assert!(state.has_clipboard());
+    // カーソルを元の小節内（半拍位置）へ戻してから貼り付ける。
+    state.set_cursor_tick(PPQ / 2);
+    let pasted = state.paste_at_cursor().unwrap();
+    assert_ne!(pasted, src);
+    assert_eq!(state.selected_note(), Some(pasted));
+    let pasted_note = state.score().note(pasted).unwrap();
+    assert_eq!(pasted_note.midi_pitch(), Some(64));
+    assert_eq!(pasted_note.offset_ticks(), PPQ / 2);
+    assert_eq!(
+        pasted_note.measure_id(),
+        state.score().note(src).unwrap().measure_id()
+    );
+    assert_eq!(state.score().note_count(), 2);
+    state.undo().unwrap();
+    assert_eq!(state.score().note_count(), 1);
+    assert!(state.score().note(pasted).is_none());
+
+    // 空のクリップボードからは貼り付けできない。
+    let mut empty = ScoreEditorState::new_score();
+    assert!(empty.paste_at_cursor().is_err());
+}
+
+#[test]
+fn view_pages_scroll_and_playback_follow() {
+    let mut state = ScoreEditorState::new_score_with("Long", 24);
+    state.set_layout_options(LayoutOptions {
+        page_width: 420.0,
+        page_height: 320.0,
+        ..LayoutOptions::default()
+    });
+    assert!(
+        state.layout().pages.len() > 1,
+        "24 measures must paginate at small page size"
+    );
+    assert_eq!(state.view().page, 0);
+    assert_ne!(state.next_page(), 0);
+    state.set_view_page(usize::MAX);
+    assert_eq!(state.view().page, state.layout().pages.len() - 1);
+    assert_eq!(state.prev_page(), state.view().page);
+    state.scroll_view_by(-1000.0, -1000.0);
+    assert_eq!((state.view().scroll_x, state.view().scroll_y), (0.0, 0.0));
+    state.scroll_view_by(120.0, 45.0);
+    assert_eq!(
+        (state.view().scroll_x, state.view().scroll_y),
+        (120.0, 45.0)
+    );
+    state.zoom_view_by(2.0);
+    assert_eq!(state.view().zoom, 2.0);
+
+    // 再生追従: 末尾近くへ再生位置を進めると表示ページも追従する。
+    state.set_view_page(0);
+    state.play();
+    let total = state.total_score_samples();
+    state.set_playback_sample(SamplePos(total - 1));
+    let cursor = state.playback_cursor();
+    assert_eq!(state.view().page, cursor.page);
+    assert!(state.view().page > 0);
+    state.tick_playback(480);
+    assert_eq!(state.view().page, state.playback_cursor().page);
+}
+
+#[test]
+fn new_select_edit_undo_play_e2e_with_canvas_ops() {
+    // 新規（小節数指定）→ クリック選択 → ドラッグ編集 → Undo → 再生カーソル。
+    let mut state = ScoreEditorState::new_score_with("E2E", 8);
+    assert_eq!(state.score().measure_count(), 8);
+    state.set_input_duration(NoteType::Quarter, 0);
+    let n1 = state.insert_pitch(Step::C, 4, None).unwrap();
+    let anchor = state
+        .layout()
+        .notes
+        .iter()
+        .find(|n| n.note_id == n1)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        state.select_at_page_point(anchor.x, anchor.y).unwrap(),
+        Some(n1)
+    );
+    state.set_selected_pitch(Step::D, 4, None).unwrap();
+    assert_eq!(state.score().note(n1).unwrap().midi_pitch(), Some(62));
+    state.nudge_selected_offset(PPQ / 2).unwrap();
+    assert_eq!(state.score().note(n1).unwrap().offset_ticks(), PPQ / 2);
+    state.undo().unwrap();
+    assert_eq!(state.score().note(n1).unwrap().offset_ticks(), 0);
+    state.undo().unwrap();
+    assert_eq!(state.score().note(n1).unwrap().midi_pitch(), Some(60));
+    state.play();
+    state.tick_playback(24_000);
+    assert_eq!(state.playback_tick(), PPQ);
+    assert_eq!(
+        state.view().page,
+        state.playback_cursor().page,
+        "playback must keep the view on the cursor page"
+    );
+}
+
+#[test]
+fn multipart_create_edit_play_and_musicxml_roundtrip() {
+    let mut state = ScoreEditorState::new_score_with("Orchestra", 4);
+    assert_eq!(state.score().part_count(), 1);
+    let piano = state.active_part().unwrap();
+    let violin = state.add_part("Violin", Some("Vln."), 1).unwrap();
+    let cello = state.add_part("Violoncello", Some("Vc."), 1).unwrap();
+    assert_eq!(state.score().part_count(), 3);
+    assert_eq!(state.active_part(), Some(cello));
+    // パート名・略称の編集と Undo/Redo。
+    state.set_part_name(violin, "Violin I").unwrap();
+    assert_eq!(state.score().part(violin).unwrap().name(), "Violin I");
+    state.undo().unwrap();
+    assert_eq!(state.score().part(violin).unwrap().name(), "Violin");
+    state.redo().unwrap();
+    assert_eq!(state.score().part(violin).unwrap().name(), "Violin I");
+    state
+        .rename_part(cello, "Violoncello", Some("Vc.".to_string()))
+        .unwrap();
+    assert_eq!(
+        state.score().part(cello).unwrap().abbreviation(),
+        Some("Vc.")
+    );
+    // 一時パートの追加・削除・Undo（削除は 1 回の Undo で戻る）。
+    let flute = state.add_part("Flute", Some("Fl."), 1).unwrap();
+    assert_eq!(state.score().part_count(), 4);
+    state.remove_part(flute).unwrap();
+    assert_eq!(state.score().part_count(), 3);
+    state.undo().unwrap();
+    assert_eq!(state.score().part_count(), 4);
+    assert!(state.score().part(flute).is_some());
+    state.remove_part(flute).unwrap();
+    assert_eq!(state.score().part_count(), 3);
+
+    // パート別スタッフ: ピアノだけ 2 スタッフ、弦は 1 スタッフ。
+    assert_eq!(state.score().part(piano).unwrap().staff_count(), 2);
+    assert_eq!(state.score().part(violin).unwrap().staff_count(), 1);
+    assert_eq!(state.score().part(cello).unwrap().staff_count(), 1);
+    let layout = state.layout();
+    assert_eq!(layout.measures.len(), 3 * 4);
+    assert_eq!(layout.systems[0].parts.len(), 3);
+    assert!(!layout.lines_of(LineKind::Bracket).is_empty());
+    assert!(!layout.lines_of(LineKind::Brace).is_empty());
+    assert_eq!(
+        layout.texts_of(kss_score_layout::TextRole::PartName).len(),
+        3
+    );
+
+    // 小節追加は全パート同時（1 回の Undo で戻る）。
+    let added_measure = state.add_measure().unwrap();
+    assert_eq!(state.score().measure_count(), 15);
+    assert_eq!(state.layout().measures.len(), 15);
+    state.undo().unwrap();
+    assert_eq!(state.score().measure_count(), 12);
+    assert!(state.score().measure(added_measure).is_none());
+
+    // 各パートへ個別に音符を入力（ピアノはスタッフ 1/2）。
+    state.set_input_duration(NoteType::Quarter, 0);
+    state.set_active_part(piano).unwrap();
+    state.set_cursor_tick(0);
+    state.set_active_staff(1);
+    let piano_rh = state.insert_pitch(Step::C, 4, None).unwrap();
+    state.set_cursor_tick(0);
+    state.set_active_staff(2);
+    let piano_lh = state.insert_pitch(Step::C, 3, None).unwrap();
+    state.set_active_part(violin).unwrap();
+    state.set_cursor_tick(0);
+    state.set_active_staff(1);
+    let violin_note = state.insert_pitch(Step::G, 4, None).unwrap();
+    state.set_active_part(cello).unwrap();
+    state.set_cursor_tick(0);
+    let cello_note = state.insert_pitch(Step::E, 3, None).unwrap();
+    assert_eq!(state.score().note_count(), 4);
+    assert_eq!(state.score().note(piano_rh).unwrap().staff(), 1);
+    assert_eq!(state.score().note(piano_lh).unwrap().staff(), 2);
+    // 選択→編集（音高）と Undo/Redo。
+    state.select_note(violin_note).unwrap();
+    assert_eq!(state.active_part(), Some(violin));
+    state.set_selected_pitch(Step::A, 4, None).unwrap();
+    assert_eq!(
+        state.score().note(violin_note).unwrap().midi_pitch(),
+        Some(69)
+    );
+    state.undo().unwrap();
+    assert_eq!(
+        state.score().note(violin_note).unwrap().midi_pitch(),
+        Some(67)
+    );
+    state.redo().unwrap();
+    assert_eq!(
+        state.score().note(violin_note).unwrap().midi_pitch(),
+        Some(69)
+    );
+
+    // レイアウト: パートごとの小節・音符位置。同時刻でもパート別に縦位置が異なる。
+    let layout = state.layout();
+    let note_part = |note_id: kss_score_model::ScoreNoteId| -> kss_score_model::PartId {
+        let note = state.score().note(note_id).unwrap();
+        state.score().measure(note.measure_id()).unwrap().part_id()
+    };
+    assert_eq!(note_part(piano_rh), piano);
+    assert_eq!(note_part(piano_lh), piano);
+    assert_eq!(note_part(violin_note), violin);
+    assert_eq!(note_part(cello_note), cello);
+    let lh_layout = layout.notes.iter().find(|n| n.note_id == piano_lh).unwrap();
+    let rh_layout = layout.notes.iter().find(|n| n.note_id == piano_rh).unwrap();
+    let vln_layout = layout
+        .notes
+        .iter()
+        .find(|n| n.note_id == violin_note)
+        .unwrap();
+    assert_eq!(lh_layout.staff, 2);
+    assert!((lh_layout.y - rh_layout.y).abs() > layout.options.staff_space);
+    assert!(vln_layout.y > rh_layout.y);
+
+    // マルチパート再生イベント（全パート・全音高が同時刻から鳴る）。
+    let events = state.playback_events();
+    let event_parts: std::collections::BTreeSet<_> = events.iter().map(|e| e.part_id).collect();
+    assert!(event_parts.contains(&piano));
+    assert!(event_parts.contains(&violin));
+    assert!(event_parts.contains(&cello));
+    let on_pitches: std::collections::BTreeSet<u8> = events
+        .iter()
+        .filter_map(|e| match e.kind {
+            kss_score_model::PlaybackEventKind::NoteOn { pitch, .. } => Some(pitch),
+            kss_score_model::PlaybackEventKind::NoteOff { .. } => None,
+        })
+        .collect();
+    assert!(on_pitches.is_superset(&[60u8, 48, 69, 52].into_iter().collect()));
+    state.set_playback_sample(SamplePos(0));
+    let c0 = state.playback_cursor();
+    state.set_playback_sample(SamplePos(24_000));
+    let c1 = state.playback_cursor();
+    assert_eq!(c0.tick, 0);
+    assert_eq!(c1.tick, PPQ);
+    assert!(c1.x > c0.x);
+
+    // MusicXML 書き出し → 再取込で 3 パート・名称・略称・スタッフ数・音符が保たれる。
+    let xml = state.export_musicxml();
+    assert_eq!(xml.matches("<score-part id=").count(), 3);
+    assert_eq!(xml.matches("<part id=").count(), 3);
+    assert!(xml.contains("<part-name>Violin I</part-name>"));
+    assert!(xml.contains("<part-abbreviation>Vc.</part-abbreviation>"));
+    let mut imported = ScoreEditorState::new_score();
+    let report = imported.import_musicxml(&xml).unwrap();
+    assert!(report.unsupported_elements.is_empty(), "{report:?}");
+    assert_eq!(imported.score().part_count(), 3);
+    assert_eq!(imported.score().note_count(), 4);
+    let imported_parts: Vec<_> = imported.score().parts().collect();
+    assert_eq!(imported_parts[0].name(), "Piano");
+    assert_eq!(imported_parts[0].staff_count(), 2);
+    assert_eq!(imported_parts[1].name(), "Violin I");
+    assert_eq!(imported_parts[1].abbreviation(), Some("Vln."));
+    assert_eq!(imported_parts[2].name(), "Violoncello");
+    assert_eq!(imported_parts[2].abbreviation(), Some("Vc."));
+    assert_eq!(imported.score().measure_count(), 12);
+    assert_eq!(imported.layout().measures.len(), 12);
+    assert_eq!(imported.layout().systems[0].parts.len(), 3);
+    assert!(!imported.layout().lines_of(LineKind::Bracket).is_empty());
+    let reexported = imported.export_musicxml();
+    let mut again = ScoreEditorState::new_score();
+    let report2 = again.import_musicxml(&reexported).unwrap();
+    assert!(report2.unsupported_elements.is_empty(), "{report2:?}");
+    assert_eq!(again.score().part_count(), 3);
+    assert_eq!(again.score().note_count(), 4);
 }

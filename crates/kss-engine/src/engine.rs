@@ -1,7 +1,8 @@
 //! ドキュメントとメディアストアからオフライン／バッファ再生を行う共通エンジン。
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::path::Path;
+use std::sync::Arc;
 
 use kss_core::{ClipKind, Document, MediaId, SamplePos};
 
@@ -9,6 +10,7 @@ use crate::audio::AudioBuffer;
 use crate::error::{EngineError, Result};
 use crate::midi::{MidiEvent, MidiSynth, midi_events_from_document};
 use crate::render::fade_gain;
+use crate::sfz::SfzRenderer;
 use crate::transport::Transport;
 use crate::wav::decode_wav;
 
@@ -20,7 +22,7 @@ struct DecodedRegion {
     offset: u64,
     fade_in: u64,
     fade_out: u64,
-    source: Rc<AudioBuffer>,
+    source: Arc<AudioBuffer>,
 }
 
 /// ドキュメントから構築した決定論的な再生シーン。
@@ -34,6 +36,7 @@ pub struct Engine {
     channels: u16,
     regions: Vec<DecodedRegion>,
     midi_events: Vec<MidiEvent>,
+    sfz_audio: Option<Arc<AudioBuffer>>,
 }
 
 impl Engine {
@@ -46,7 +49,7 @@ impl Engine {
             doc.track(track_id)
                 .is_some_and(|t| !t.muted() && (!any_solo || t.solo()))
         };
-        let mut decoded_cache: HashMap<MediaId, Rc<AudioBuffer>> = HashMap::new();
+        let mut decoded_cache: HashMap<MediaId, Arc<AudioBuffer>> = HashMap::new();
         let mut regions = Vec::new();
         for region in doc.regions() {
             if !is_audible(region.track_id()) {
@@ -64,7 +67,7 @@ impl Engine {
                 ClipKind::Midi => continue,
             };
             let source = if let Some(buf) = decoded_cache.get(&media_id) {
-                Rc::clone(buf)
+                Arc::clone(buf)
             } else {
                 let bytes = doc.media_store().bytes(media_id).ok_or_else(|| {
                     EngineError::InvalidInput(format!("missing media bytes for {media_id}"))
@@ -88,8 +91,8 @@ impl Engine {
                         buf.channels()
                     )));
                 }
-                let rc = Rc::new(buf);
-                decoded_cache.insert(media_id, Rc::clone(&rc));
+                let rc = Arc::new(buf);
+                decoded_cache.insert(media_id, Arc::clone(&rc));
                 rc
             };
             regions.push(DecodedRegion {
@@ -107,7 +110,110 @@ impl Engine {
             channels,
             regions,
             midi_events: midi_events_from_document(doc),
+            sfz_audio: None,
         })
+    }
+
+    /// ドキュメントを SFZ 音源で再生するシーンへ変換する。
+    ///
+    /// MIDI ノートを外部 `sfizz_render` でオフラインレンダし、その音声を
+    /// シーンへ取り込む。SFZ 未指定・ファイル不在・レンダラ不在は明示エラー。
+    pub fn from_document_with_sfz(doc: &Document, sfz_path: impl AsRef<Path>) -> Result<Self> {
+        let mut engine = Self::from_document(doc)?;
+        let renderer = SfzRenderer::new(sfz_path)?;
+        engine.attach_sfz_audio(&renderer)?;
+        Ok(engine)
+    }
+
+    /// MIDI イベント列から再生シーンを作る（譜面などドキュメント外の音源用）。
+    ///
+    /// イベントはサンプル順（同位置では NoteOff 先行）へ整列される。
+    /// `channels` は 1 または 2。
+    pub fn from_midi_events(
+        sample_rate: u32,
+        channels: u16,
+        mut events: Vec<MidiEvent>,
+    ) -> Result<Self> {
+        if sample_rate == 0 {
+            return Err(EngineError::InvalidInput(
+                "sample rate must be positive".into(),
+            ));
+        }
+        if channels != 1 && channels != 2 {
+            return Err(EngineError::InvalidInput(format!(
+                "channels {channels} not supported; only mono/stereo are supported"
+            )));
+        }
+        events.sort_by_key(|e| {
+            let order = match e.kind {
+                crate::midi::MidiEventKind::NoteOff { .. } => 0u8,
+                crate::midi::MidiEventKind::NoteOn { .. } => 1u8,
+            };
+            (e.sample.get(), order)
+        });
+        Ok(Self {
+            sample_rate,
+            channels,
+            regions: Vec::new(),
+            midi_events: events,
+            sfz_audio: None,
+        })
+    }
+
+    /// MIDI イベント列を SFZ 音源で再生するシーンへ変換する。
+    pub fn from_midi_events_with_sfz(
+        sample_rate: u32,
+        channels: u16,
+        events: Vec<MidiEvent>,
+        sfz_path: impl AsRef<Path>,
+    ) -> Result<Self> {
+        let mut engine = Self::from_midi_events(sample_rate, channels, events)?;
+        let renderer = SfzRenderer::new(sfz_path)?;
+        engine.attach_sfz_audio(&renderer)?;
+        Ok(engine)
+    }
+
+    fn attach_sfz_audio(&mut self, renderer: &SfzRenderer) -> Result<()> {
+        let total = self.total_samples().max(0) as u64;
+        let frames = usize::try_from(total)
+            .map_err(|_| EngineError::InvalidInput("frame count overflows usize".into()))?;
+        let audio = if total == 0 || self.midi_events.is_empty() {
+            AudioBuffer::new(self.sample_rate, self.channels, frames)?
+        } else {
+            renderer.render_events(self.sample_rate, self.channels, &self.midi_events, total)?
+        };
+        self.sfz_audio = Some(Arc::new(audio));
+        Ok(())
+    }
+
+    /// SFZ 音源が取り込まれているか。
+    pub fn has_sfz_audio(&self) -> bool {
+        self.sfz_audio.is_some()
+    }
+
+    /// 取り込み済み SFZ オーディオ（オフラインレンダ結果）。
+    pub fn sfz_audio(&self) -> Option<&AudioBuffer> {
+        self.sfz_audio.as_deref()
+    }
+
+    /// シーン全体のサンプル長（リージョン終端と MIDI 終端の最大値。無音シーンは 0）。
+    pub fn total_samples(&self) -> i64 {
+        let region_end = self
+            .regions
+            .iter()
+            .map(|r| {
+                r.start_sample
+                    .saturating_add(r.length.min(i64::MAX as u64) as i64)
+            })
+            .max()
+            .unwrap_or(0);
+        let midi_end = self
+            .midi_events
+            .iter()
+            .map(|e| e.sample.get())
+            .max()
+            .unwrap_or(0);
+        region_end.max(midi_end).max(0)
     }
 
     /// 出力サンプルレート。
@@ -187,6 +293,27 @@ impl Engine {
             }
         }
 
+        // SFZ 音源が取り込まれている場合は、そのオフラインレンダ結果を重ねる。
+        // MIDI の簡易シンセは同時に鳴らさず、SFZ 音源を優先する。
+        if let Some(sfz) = &self.sfz_audio {
+            let sfz_channels = sfz.channels() as usize;
+            let sfz_frames = sfz.frames() as i64;
+            let overlap_start = start_i.max(0);
+            let overlap_end = end_i.min(sfz_frames);
+            if overlap_start < overlap_end {
+                let src = sfz.samples();
+                for global in overlap_start..overlap_end {
+                    let out_frame = (global - start_i) as usize * channels;
+                    let src_frame = global as usize * sfz_channels;
+                    for ch in 0..channels {
+                        let src_ch = if sfz_channels == 1 { 0 } else { ch };
+                        out[out_frame + ch] += src[src_frame + src_ch];
+                    }
+                }
+            }
+            return Ok(());
+        }
+
         // MIDI イベントはサンプル単位で適用し、簡易シンセで加算する。
         let events = &self.midi_events;
         let mut cursor = events.partition_point(|e| e.sample.get() < start_i);
@@ -258,6 +385,11 @@ impl Playback {
     /// 現在の再生位置。
     pub fn position(&self) -> SamplePos {
         self.transport.position()
+    }
+
+    /// シーン全体のサンプル長（自動停止判定用。無音シーンは 0）。
+    pub fn total_samples(&self) -> i64 {
+        self.engine.total_samples()
     }
 
     /// 再生を開始する。

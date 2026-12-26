@@ -8,9 +8,18 @@
 //!   初期化時にのみ Bravura / score-layout 資産をロードする（遅延初期化）。
 
 pub mod canvas;
+pub mod font;
 pub mod lyric_input;
 pub mod state;
+pub mod viewport;
 
 pub use canvas::{ScoreCanvasData, paint_score_canvas};
+pub use font::{
+    BRAVURA_FONT_BYTES, BRAVURA_FONT_SHA256, BRAVURA_OFL_SHA256, BRAVURA_OFL_TEXT,
+    bravura_font_registered, ensure_bravura_font, register_bravura_font,
+};
 pub use lyric_input::{lyric_input_value, new_lyric_input};
 pub use state::{LyricImeState, Result, ScoreEditorContainer, ScoreEditorState};
+pub use viewport::{
+    CanvasTransform, ScoreView, hit_test_measure, hit_test_note, snap_tick, tick_at_measure_x,
+};

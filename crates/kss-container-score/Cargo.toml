@@ -9,6 +9,7 @@ kss-container-api = { path = "../kss-container-api" }
 kss-core = { path = "../kss-core" }
 kss-score-layout = { path = "../kss-score-layout" }
 kss-score-model = { path = "../kss-score-model" }
+kss-engine = { path = "../kss-engine" }
 kss-score-xml = { path = "../kss-score-xml" }
 kss-ui = { path = "../kss-ui" }
 gpui = "=0.3.0"

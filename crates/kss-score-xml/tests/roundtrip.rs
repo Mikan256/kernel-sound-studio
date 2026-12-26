@@ -253,6 +253,63 @@ fn playback_timing_triplet_tie_chord_repeat_and_dynamics() {
 }
 
 #[test]
+fn multipart_fixture_roundtrip_preserves_all_parts() {
+    let xml = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/musescore_multipart.musicxml"
+    ))
+    .unwrap();
+    let (score, report) = import_str(&xml, sr(), bpm(120.0)).unwrap();
+    assert!(report.unsupported_elements.is_empty(), "{report:?}");
+    assert_eq!(score.part_count(), 3);
+    assert_eq!(score.measure_count(), 6);
+    let parts: Vec<_> = score.parts().collect();
+    assert_eq!(parts[0].name(), "Piano");
+    assert_eq!(parts[0].abbreviation(), Some("Pno."));
+    assert_eq!(parts[0].staff_count(), 2);
+    assert_eq!(parts[1].name(), "Violin");
+    assert_eq!(parts[1].abbreviation(), Some("Vln."));
+    assert_eq!(parts[1].staff_count(), 1);
+    assert_eq!(parts[2].name(), "Violoncello");
+    assert_eq!(parts[2].abbreviation(), Some("Vc."));
+    assert_eq!(parts[2].staff_count(), 1);
+    // 3 パートすべてが再生イベントへ出る（同一小節の同時発音も含む）。
+    let events = score.playback_events();
+    let event_parts: std::collections::BTreeSet<u64> =
+        events.iter().map(|e| e.part_id.as_u64()).collect();
+    assert_eq!(event_parts.len(), 3, "{events:?}");
+    let notes = score.playback_notes();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.part_id == parts[0].id() && n.pitch == 72)
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.part_id == parts[1].id() && n.pitch == 67)
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.part_id == parts[2].id() && n.pitch == 48)
+    );
+
+    let exported = to_musicxml(&score);
+    assert_eq!(exported.matches("<score-part id=").count(), 3);
+    assert_eq!(exported.matches("<part id=").count(), 3);
+    assert!(exported.contains("<part-name>Violin</part-name>"));
+    assert!(exported.contains("<part-abbreviation>Vc.</part-abbreviation>"));
+    let (score2, report2) = import_str(&exported, sr(), bpm(120.0)).unwrap();
+    assert!(report2.unsupported_elements.is_empty(), "{report2:?}");
+    assert_eq!(summarize(&score), summarize(&score2));
+    let exported2 = to_musicxml(&score2);
+    let (score3, report3) = import_str(&exported2, sr(), bpm(120.0)).unwrap();
+    assert!(report3.unsupported_elements.is_empty(), "{report3:?}");
+    assert_eq!(summarize(&score2), summarize(&score3));
+}
+
+#[test]
 fn unsupported_elements_are_reported() {
     let xml = r#"<?xml version="1.0"?>
 <score-partwise version="3.1">

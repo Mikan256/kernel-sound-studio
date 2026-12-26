@@ -311,3 +311,126 @@ fn tempo_direction_updates_tempo_map_and_undo() {
         120.0
     );
 }
+
+#[test]
+fn multi_part_commands_cascade_and_playback_events() {
+    let score = Score::new("Orchestra", sr(), bpm(120.0));
+    let mut ed = ScoreEditor::new(score);
+    let mut part_ids = Vec::new();
+    for (name, abbr, staves) in [
+        ("Piano", Some("Pno."), 2u32),
+        ("Violin", Some("Vln."), 1),
+        ("Violoncello", Some("Vc."), 1),
+    ] {
+        let pid = ed.score().alloc_part_id();
+        ed.execute(ScoreCommand::AddPart(
+            Part::new(
+                pid,
+                format!("P{}", part_ids.len() + 1),
+                name,
+                abbr.map(str::to_string),
+                Some(name.to_string()),
+                staves,
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+        for index in 0..2u32 {
+            let mid = ed.score().alloc_measure_id();
+            ed.execute(ScoreCommand::AddMeasure(Measure::new(
+                mid,
+                pid,
+                index,
+                (index + 1).to_string(),
+                None,
+                None,
+            )))
+            .unwrap();
+        }
+        part_ids.push(pid);
+    }
+    assert_eq!(ed.score().part_count(), 3);
+    // 各パートの最初の小節に別音高の四分音符を 1 つずつ置く。
+    for (pid, (step, octave)) in part_ids
+        .iter()
+        .zip([(Step::C, 4), (Step::G, 4), (Step::E, 3)])
+    {
+        let pid = *pid;
+        let mid = ed
+            .score()
+            .measures_of_part(pid)
+            .into_iter()
+            .find(|m| m.index() == 0)
+            .unwrap()
+            .id();
+        let nid = ed.score().alloc_note_id();
+        ed.execute(ScoreCommand::AddNote(
+            ScoreNote::new(
+                nid,
+                ScoreNoteInit {
+                    measure_id: Some(mid),
+                    staff: 1,
+                    voice: 1,
+                    offset_ticks: 0,
+                    duration_ticks: PPQ,
+                    kind: Some(note_kind(step, octave)),
+                    note_type: Some(NoteType::Quarter),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+    }
+    let events = ed.score().playback_events();
+    let seen_parts: std::collections::BTreeSet<PartId> = events.iter().map(|e| e.part_id).collect();
+    assert_eq!(seen_parts.len(), 3);
+    let on_pitches: std::collections::BTreeSet<u8> = events
+        .iter()
+        .filter_map(|e| match e.kind {
+            PlaybackEventKind::NoteOn { pitch, .. } => Some(pitch),
+            PlaybackEventKind::NoteOff { .. } => None,
+        })
+        .collect();
+    assert_eq!(on_pitches, [60u8, 67, 52].into_iter().collect());
+    // 同時刻の 3 パートがすべてサンプル 0 から鳴る。
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.sample.get() == 0 && matches!(e.kind, PlaybackEventKind::NoteOn { .. }))
+            .count(),
+        3
+    );
+
+    // パート削除はそのパートの小節・音符だけを級聯削除し、Undo で戻る。
+    ed.execute(ScoreCommand::RemovePart(part_ids[1])).unwrap();
+    assert_eq!(ed.score().part_count(), 2);
+    assert_eq!(ed.score().measure_count(), 4);
+    assert_eq!(ed.score().note_count(), 2);
+    let remaining: std::collections::BTreeSet<PartId> = ed
+        .score()
+        .playback_events()
+        .iter()
+        .map(|e| e.part_id)
+        .collect();
+    assert!(!remaining.contains(&part_ids[1]));
+    ed.undo().unwrap();
+    assert_eq!(ed.score().part_count(), 3);
+    assert_eq!(ed.score().measure_count(), 6);
+    assert_eq!(ed.score().note_count(), 3);
+    // パート名・略称の更新も Undo 可能。
+    let old = ed.score().part(part_ids[2]).unwrap().clone();
+    let renamed = Part::new(
+        old.id(),
+        old.xml_id().to_string(),
+        "Cello",
+        Some("Vc.".to_string()),
+        old.instrument_name().map(str::to_string),
+        old.staff_count(),
+    )
+    .unwrap();
+    ed.execute(ScoreCommand::UpdatePart(renamed)).unwrap();
+    assert_eq!(ed.score().part(part_ids[2]).unwrap().name(), "Cello");
+    ed.undo().unwrap();
+    assert_eq!(ed.score().part(part_ids[2]).unwrap().name(), "Violoncello");
+}

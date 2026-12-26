@@ -6,6 +6,10 @@ license.workspace = true
 
 [dependencies]
 kss-core = { path = "../kss-core" }
+serde_json = "=1.0.157"
+
+[dev-dependencies]
+serde_json = "=1.0.157"
 
 [lints]
 workspace = true

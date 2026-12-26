@@ -111,6 +111,14 @@ fn run_smoke(profile: ProfileId) -> i32 {
                 eprintln!("[kss-smoke] score failed ({e})");
                 return 1;
             }
+            if let Err(e) = run_score_project_smoke(&mut state) {
+                eprintln!("[kss-smoke] score project round-trip failed ({e})");
+                return 1;
+            }
+            if let Err(e) = run_realtime_smoke(&mut state) {
+                eprintln!("[kss-smoke] realtime output failed ({e})");
+                return 1;
+            }
         } else {
             println!("[kss-smoke] audio editor not in profile; skipping audio steps");
         }
@@ -162,10 +170,24 @@ fn run_smoke(profile: ProfileId) -> i32 {
             p.offset_samples, p.length_samples, p.fade_in_samples, p.fade_out_samples
         );
     }
+    if let Err(e) = run_project_smoke(&mut state) {
+        eprintln!("[kss-smoke] project round-trip failed ({e})");
+        return 1;
+    }
     if state.daw_state().is_some()
         && let Err(e) = run_daw_smoke(&mut state)
     {
         eprintln!("[kss-smoke] daw failed ({e})");
+        return 1;
+    }
+    if state.retro_state().is_some()
+        && let Err(e) = run_retro_smoke(&mut state)
+    {
+        eprintln!("[kss-smoke] retro failed ({e})");
+        return 1;
+    }
+    if let Err(e) = run_realtime_smoke(&mut state) {
+        eprintln!("[kss-smoke] realtime output failed ({e})");
         return 1;
     }
     let elapsed = started.elapsed();
@@ -174,6 +196,44 @@ fn run_smoke(profile: ProfileId) -> i32 {
         None => println!("[kss-smoke] startup+smoke elapsed={elapsed:?} peak_rss=n/a"),
     }
     0
+}
+
+/// 実時間出力（cpal 既定デバイス、無ければ Null）のスモーク:
+/// 接続 → 再生 → 位置進行を確認 → 停止 → 切断。
+/// 再生コンテナの無いプロファイルではスキップする。
+fn run_realtime_smoke(state: &mut ShellState) -> Result<(), String> {
+    if state.audio_state().is_none() && state.score_state().is_none() && state.daw_state().is_none()
+    {
+        println!("[kss-smoke] realtime output: no playback container; skipping");
+        return Ok(());
+    }
+    state.attach_audio_output(kss_audio_output::RealTimeOutput::try_new_default());
+    let kind = state
+        .audio_output_kind()
+        .map(|k| k.label())
+        .unwrap_or_else(|| "none".to_string());
+    state.seek_playback(SamplePos::ZERO)?;
+    state.execute_command("transport.play")?;
+    let start = Instant::now();
+    let mut advanced;
+    loop {
+        state.tick_preview(0)?;
+        advanced = state.host().transport().position.get() > 0;
+        if advanced {
+            break;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(5) {
+            state.execute_command("transport.stop")?;
+            state.detach_audio_output();
+            return Err("realtime position did not advance".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    state.execute_command("transport.stop")?;
+    let end_position = state.host().transport().position.get();
+    state.detach_audio_output();
+    println!("[kss-smoke] realtime output kind={kind} position={end_position} advanced={advanced}");
+    Ok(())
 }
 
 /// DAW プロファイルのヘッドレス・スモーク:
@@ -239,6 +299,164 @@ fn run_daw_smoke(state: &mut ShellState) -> Result<(), String> {
             .unwrap_or(0),
         latency
     );
+    // 後続の実時間スモークが音声編集のデモ音源へフォールバックできるようノートを片付ける。
+    while let Some(first) = state
+        .daw_state()
+        .and_then(|d| d.notes().first().map(|n| n.id))
+    {
+        if let Some(daw) = state.daw_state_mut() {
+            let _ = daw.select_note(Some(first));
+            daw.delete_selected_note()?;
+        } else {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Retro プロファイルのヘッドレス・スモーク:
+/// ピアノロール MIDI 編集（Undo/Redo）、SFZ 未指定エラー、ビット低減切替、
+/// 実 sfizz_render がある環境では非無音オフラインレンダ＋Null 出力再生まで確認する。
+fn run_retro_smoke(state: &mut ShellState) -> Result<(), String> {
+    println!(
+        "[kss-smoke] retro: note add/delete/undo/redo -> sfz missing error -> bit reduction -> sfz render"
+    );
+    state.execute_command("retro.add_note")?;
+    if state.retro_state().map(|r| r.notes().len()) != Some(1) {
+        return Err("retro.add_note did not create exactly one note".into());
+    }
+    state.execute_command("retro.delete_note")?;
+    if state.retro_state().map(|r| r.notes().len()) != Some(0) {
+        return Err("retro.delete_note did not remove the selected note".into());
+    }
+    state.execute_command("retro.undo")?;
+    if state.retro_state().map(|r| r.notes().len()) != Some(1) {
+        return Err("retro.undo did not restore the deleted note".into());
+    }
+    state.execute_command("retro.redo")?;
+    if state.retro_state().map(|r| r.notes().len()) != Some(0) {
+        return Err("retro.redo did not re-delete the note".into());
+    }
+    state.execute_command("retro.add_note")?;
+
+    // SFZ 未指定時はノート再生が明示エラーになる。
+    let missing_err = state
+        .retro_state_mut()
+        .ok_or_else(|| "retro container not initialized".to_string())?
+        .build_playback()
+        .err()
+        .ok_or_else(|| "retro playback without SFZ unexpectedly succeeded".to_string())?;
+    if !missing_err.contains("SFZ") {
+        return Err(format!("unexpected SFZ missing error: {missing_err}"));
+    }
+    println!("[kss-smoke] retro sfz missing error: {missing_err}");
+
+    // 既定はビット低減 ON。OFF→ON を往復確認。
+    if state
+        .retro_state()
+        .and_then(|r| r.bit_reduction())
+        .is_none()
+    {
+        return Err("retro default bit reduction should be enabled".into());
+    }
+    state.execute_command("retro.toggle_bit_reduction")?;
+    if state
+        .retro_state()
+        .and_then(|r| r.bit_reduction())
+        .is_some()
+    {
+        return Err("retro.toggle_bit_reduction did not disable FX".into());
+    }
+    state.execute_command("retro.toggle_bit_reduction")?;
+    let bit_on = state
+        .retro_state()
+        .and_then(|r| r.bit_reduction())
+        .ok_or_else(|| "retro.toggle_bit_reduction did not enable FX".to_string())?;
+
+    match kss_engine::resolve_sfizz_render() {
+        Ok(exe) => {
+            let dir = std::env::temp_dir().join(format!(
+                "kss-retro-smoke-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e}"))?;
+            let sample = kss_engine::reference_tone(48_000, 1, 24_000, 440.0)
+                .map_err(|e| format!("reference tone: {e}"))?;
+            std::fs::write(dir.join("smoke.wav"), kss_engine::encode_wav_pcm16(&sample))
+                .map_err(|e| format!("write sample: {e}"))?;
+            let sfz = dir.join("smoke.sfz");
+            std::fs::write(
+                &sfz,
+                "<region> sample=smoke.wav lokey=0 hikey=127 pitch_keycenter=60\n",
+            )
+            .map_err(|e| format!("write sfz: {e}"))?;
+
+            state.set_retro_sfz_file(&sfz)?;
+            let buf = state
+                .retro_state()
+                .ok_or_else(|| "retro container not initialized".to_string())?
+                .render_preview_buffer(48_000)?;
+            if buf.is_silent() || buf.peak() <= 0.001 {
+                return Err(format!(
+                    "retro sfizz render was silent (peak={})",
+                    buf.peak()
+                ));
+            }
+            println!(
+                "[kss-smoke] retro sfizz render ok: frames={} peak={:.6} rms={:.6} exe={}",
+                buf.frames(),
+                buf.peak(),
+                buf.rms(),
+                exe.display()
+            );
+
+            // Null 出力経由の再生で位置が進むことまで確認。
+            state.attach_audio_output(kss_audio_output::RealTimeOutput::new_null());
+            state.execute_command("transport.play")?;
+            let start = Instant::now();
+            loop {
+                state.tick_preview(0)?;
+                if state.host().transport().position.get() > 0 {
+                    break;
+                }
+                if start.elapsed() > std::time::Duration::from_secs(5) {
+                    state.execute_command("transport.stop")?;
+                    state.detach_audio_output();
+                    return Err("retro playback position did not advance".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            state.execute_command("transport.stop")?;
+            state.detach_audio_output();
+            state.clear_retro_sfz()?;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        Err(e) => {
+            println!("[kss-smoke] retro sfizz render skipped (environment-dependent): {e}");
+        }
+    }
+
+    // 後続の実時間スモークが音声編集のデモ音源へフォールバックできるようノートを片付ける。
+    while let Some(first) = state
+        .retro_state()
+        .and_then(|r| r.notes().first().map(|n| n.id))
+    {
+        if let Some(retro) = state.retro_state_mut() {
+            let _ = retro.select_note(Some(first));
+            retro.delete_selected_note()?;
+        } else {
+            break;
+        }
+    }
+    println!(
+        "[kss-smoke] retro ok notes_cleaned={} bit_reduction={:?}",
+        state.retro_state().map(|r| r.notes().len()).unwrap_or(0),
+        bit_on
+    );
     Ok(())
 }
 
@@ -294,6 +512,83 @@ fn run_score_smoke(state: &mut ShellState) -> Result<(), String> {
     Ok(())
 }
 
+/// プロジェクト JSON 往復（DAW プロファイル）: 保存 → 新しいシェルへ読込 →
+/// 意味保持を確認し、読込後に新規編集＋Undo が効くことまで一巡させる。
+/// （実ファイルの WAV/MusicXML/プロジェクト往復は各クレートの統合テストで検証する。）
+fn run_project_smoke(state: &mut ShellState) -> Result<(), String> {
+    state.execute_command("audio.trim_end")?;
+    state.execute_command("audio.apply_fade")?;
+    let before = state
+        .audio_state()
+        .and_then(|a| a.selected_region_params())
+        .ok_or_else(|| "no selected region for project smoke".to_string())?;
+    let saved_profile = state.profile().unwrap_or(ProfileId::Daw);
+    let text = kss_app::project::project_to_json_string(state)?;
+    let mut fresh = ShellState::new(saved_profile)?;
+    let report = fresh.load_project_str(&text, None)?;
+    let after = fresh
+        .audio_state()
+        .and_then(|a| a.selected_region_params())
+        .ok_or_else(|| "no selected region after project load".to_string())?;
+    if before != after {
+        return Err(format!(
+            "project round-trip changed region params: {before:?} -> {after:?}"
+        ));
+    }
+    fresh.execute_command("audio.trim_end")?;
+    fresh.execute_command("audio.undo")?;
+    let undone = fresh
+        .audio_state()
+        .and_then(|a| a.selected_region_params())
+        .ok_or_else(|| "no selected region after undo".to_string())?;
+    if undone != after {
+        return Err("undo after project load did not restore region params".into());
+    }
+
+    println!(
+        "[kss-smoke] project round-trip ok ({}) media={} region_length={}",
+        report.summary(),
+        report.media_count,
+        after.length_samples
+    );
+    Ok(())
+}
+
+/// プロジェクト JSON 往復（Score プロファイル）: 保存 → 読込 → 音符数保持と
+/// 読込後の編集＋Undo を確認する。
+fn run_score_project_smoke(state: &mut ShellState) -> Result<(), String> {
+    let notes_before = state
+        .score_state()
+        .map(|s| s.score().note_count())
+        .ok_or_else(|| "score editor not initialized".to_string())?;
+    let text = kss_app::project::project_to_json_string(state)?;
+    let mut fresh = ShellState::new(ProfileId::Score)?;
+    let report = fresh.load_project_str(&text, None)?;
+    let notes_after = fresh
+        .score_state()
+        .map(|s| s.score().note_count())
+        .ok_or_else(|| "score editor missing after project load".to_string())?;
+    if notes_before != notes_after {
+        return Err(format!(
+            "score project round-trip changed note count: {notes_before} -> {notes_after}"
+        ));
+    }
+    let score = fresh
+        .score_state_mut()
+        .ok_or_else(|| "score editor not initialized".to_string())?;
+    score.set_input_duration(NoteType::Quarter, 0);
+    score.insert_pitch(Step::C, 4, None)?;
+    score.undo()?;
+    if fresh.score_state().map(|s| s.score().note_count()) != Some(notes_after) {
+        return Err("undo after score project load did not restore note count".into());
+    }
+    println!(
+        "[kss-smoke] score project round-trip ok ({}) notes={notes_after}",
+        report.summary()
+    );
+    Ok(())
+}
+
 fn main() {
     let cli = match parse_cli() {
         Ok(cli) => cli,
@@ -340,17 +635,42 @@ fn main() {
 
     app.run(move |cx| {
         gpui_component::init(cx);
+        // Bravura (OFL) フォントを GPUI テキストシステムへ登録する。
+        // 譜面資産は Score プロファイルの初期化時にのみロードする原則に合わせ、
+        // Score プロファイルでのみ登録する。失敗しても起動は続行し、
+        // Canvas は矩形フォールバックで描く（panic しない）。
+        if profile == ProfileId::Score {
+            match kss_container_score::register_bravura_font(cx) {
+                Ok(true) => eprintln!("[kss] Bravura font registered"),
+                Ok(false) => {
+                    eprintln!("[kss] Bravura font not registered; notehead fallback enabled")
+                }
+                Err(e) => eprintln!(
+                    "[kss] Bravura font registration failed ({e}); notehead fallback enabled"
+                ),
+            }
+        }
         kss_app::ui::bind_shortcuts(cx);
         cx.activate(true);
 
-        let state: SharedState = Rc::new(RefCell::new(match ShellState::new(profile) {
+        let mut shell_state = match ShellState::new(profile) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("[kss] failed to initialize shell state: {e}");
                 cx.quit();
                 return;
             }
-        }));
+        };
+        // 実時間オーディオ出力（cpal 既定デバイス、無ければ Null）。
+        // KSS_AUDIO_OUTPUT=off の場合は接続せずバッファプレビューで動く。
+        let output_env = std::env::var("KSS_AUDIO_OUTPUT").unwrap_or_default();
+        if !output_env.eq_ignore_ascii_case("off") {
+            shell_state.attach_audio_output(kss_audio_output::RealTimeOutput::try_new_default());
+            if let Some(kind) = shell_state.audio_output_kind() {
+                eprintln!("[kss] audio output: {}", kind.label());
+            }
+        }
+        let state: SharedState = Rc::new(RefCell::new(shell_state));
 
         let mut window_size = size(px(1200.0), px(800.0));
         if let Some(display) = cx.primary_display() {

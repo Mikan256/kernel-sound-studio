@@ -9,8 +9,18 @@
 //! - 歌詞・テンポ・小節番号をシステムフォントで、
 //! - 選択音符のハイライトと再生カーソルを重ねる。
 //!
-//! フォント資産 `Bravura` が無い環境ではシェーピングがフォールバックになるが、
-//! レイアウト／編集／再生／MusicXML はすべてヘッドレスで成立する。
+//! Bravura フォント本体は `assets/fonts/Bravura.otf`（OFL 1.1）から
+//! [`crate::font`] が埋め込み、起動時（および本 Canvas の初回描画時に
+//! 未登録なら）に GPUI テキストシステムへ登録する。登録済みなら
+//! SMuFL グリフを実フォントでシェーピング描画し、符頭の矩形オーバーレイは
+//! 描かない。未登録・登録失敗時も panic せず、符頭だけ矩形で代替する
+//! フォールバックになり、レイアウト／編集／再生／MusicXML はすべて
+//! ヘッドレスで成立する。
+//!
+//! グリフのフォントサイズはレイアウト計測表と整合させる:
+//! `PlacedGlyph.em_px`（= staff space × 4、1 em = 4 staff spaces / SMuFL）を
+//! そのままエミュサイズとしてシェーピングし、原点は配置済みグリフの
+//! 左端・ベースライン（`x` / `y`）に置く。
 
 use gpui::{
     App, Bounds, DecorationRun, Font, Hsla, Pixels, TextAlign, TextRun, Window, fill, font, point,
@@ -21,6 +31,7 @@ use kss_score_model::ScoreNoteId;
 use kss_ui::ThemeTokens;
 
 use crate::state::ScoreEditorState;
+use crate::viewport::ScoreView;
 
 /// Canvas へ渡す描画データ（状態からスナップショットを取る）。
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +41,8 @@ pub struct ScoreCanvasData {
     pub cursor: Option<LayoutCursor>,
     pub lyric_preview: Option<(ScoreNoteId, String)>,
     pub page: usize,
+    /// 表示ページ・スクロール・ズーム（[`ScoreEditorState::view`] の写像）。
+    pub view: ScoreView,
 }
 
 impl ScoreCanvasData {
@@ -38,18 +51,21 @@ impl ScoreCanvasData {
         let lyric_preview = state
             .lyric_input()
             .map(|l| (l.note_id, format!("{}{}", l.committed, l.composition)));
+        let view = state.view().clone();
         Self {
             layout: state.layout().clone(),
             selected_note: state.selected_note(),
             cursor: Some(state.playback_cursor()),
             lyric_preview,
-            page: 0,
+            page: view.page,
+            view,
         }
     }
 
     /// 表示ページを指定する。
     pub fn with_page(mut self, page: usize) -> Self {
         self.page = page;
+        self.view.page = page;
         self
     }
 }
@@ -177,9 +193,20 @@ pub fn paint_score_canvas(
     let page_h = layout.options.page_height as f32;
     let bw = bounds.size.width / px(1.0);
     let bh = bounds.size.height / px(1.0);
-    let scale = (bw / page_w).min(bh / page_h).max(0.05);
-    let page_x = bounds.origin.x / px(1.0) + (bw - page_w * scale) * 0.5;
-    let page_y = bounds.origin.y / px(1.0) + (bh - page_h * scale) * 0.5;
+    // 座標写像は viewport と共有する（マウスヒットテストと同一変換）。
+    // ページは data.page を正とし、ズーム／スクロールは data.view から取る。
+    let mut view = data.view.clone();
+    view.page = data.page;
+    let transform = view.transform(
+        (bounds.origin.x / px(1.0)) as f64,
+        (bounds.origin.y / px(1.0)) as f64,
+        bw as f64,
+        bh as f64,
+        layout,
+    );
+    let scale = transform.scale as f32;
+    let page_x = transform.origin_x as f32;
+    let page_y = transform.origin_y as f32;
 
     let paper = if tokens.background == 0x11131a {
         0xf7f3e8
@@ -269,7 +296,9 @@ pub fn paint_score_canvas(
         }
     }
 
-    // SMuFL グリフ。
+    // SMuFL グリフ。Bravura 未登録なら登録を試み（失敗しても panic しない）、
+    // 結果で実グリフ描画と矩形フォールバックを切り替える。
+    let bravura_registered = crate::font::ensure_bravura_font(cx);
     for g in &layout.glyphs {
         if g.page != data.page {
             continue;
@@ -278,17 +307,22 @@ pub fn paint_score_canvas(
             GlyphRole::Dynamic => tokens.accent,
             _ => ink,
         };
-        paint_glyph(
-            window,
-            cx,
-            g,
-            tx(g.x),
-            ty(g.y),
-            scale,
-            color_u32_to_hsla(color),
-        );
-        // 符頭はフォント不在でも最低限の形が見えるようベクタの補助を重ねる。
-        if g.role == GlyphRole::Notehead {
+        // 未登録時は SMuFL コードポイントを代替フォントでシェーピングしない
+        // （豆腐文字を避け、符頭だけ矩形で代替する）。
+        if bravura_registered {
+            paint_glyph(
+                window,
+                cx,
+                g,
+                tx(g.x),
+                ty(g.y),
+                scale,
+                color_u32_to_hsla(color),
+            );
+        }
+        // 符頭の矩形代替はフォント未登録時のみ。登録済みなら実 Bravura グリフを
+        // そのまま見せる（矩形で覆わない）。
+        if !bravura_registered && g.role == GlyphRole::Notehead {
             let sp = layout.options.staff_space as f32 * scale;
             let cx_g = tx(g.x) + g.advance_px as f32 * scale * 0.5;
             let cy_g = ty(g.y);

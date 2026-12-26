@@ -19,7 +19,7 @@ pub use engrave::{
 pub use layout::{
     CurveKind, GlyphRole, LayoutCursor, LayoutOptions, LayoutResult, LineKind, MeasureLayout,
     NoteLayout, PageLayout, PlacedCurve, PlacedGlyph, PlacedLine, PlacedText, SystemLayout,
-    TextRole, layout_score,
+    SystemPartLayout, TextRole, layout_score,
 };
 pub use smuel::{
     BRAVURA_FONT_NAME, BRAVURA_GLYPHS, BRAVURA_METRICS_VERSION, BRAVURA_OFL_NOTICE, GlyphMetrics,

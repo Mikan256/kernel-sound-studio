@@ -30,7 +30,7 @@ pub const DAW_EDITOR: ContainerId = ContainerId("daw-editor");
 pub const DAW_CONTAINER: ContainerId = DAW_EDITOR;
 /// 譜面コンテナ（T8 で実装。T5 時点は遅延初期化の対象マニフェストのみ）。
 pub const SCORE_EDITOR: ContainerId = ContainerId("score-editor");
-/// レトロコンテナ（後続タスクで実装。T5 時点はマニフェストのみ）。
+/// レトロコンテナ（T13 実装。ピアノロールMIDI＋SFZ音源＋ビット低減）。
 pub const RETRO_EDITOR: ContainerId = ContainerId("retro-editor");
 
 /// パネルの寄与先スロット（シェル側の Dock 配置への写像はアプリ層の責務）。
@@ -211,6 +211,11 @@ const DAW_COMMANDS: &[CommandContribution] = &[
         title: "クラッシュしたプラグインを復旧",
         shortcut: None,
     },
+    CommandContribution {
+        id: "daw.clear_sfz",
+        title: "SFZ 音源を解除",
+        shortcut: None,
+    },
 ];
 
 /// DAW 拡張コンテナのマニフェスト（T6 実装）。
@@ -237,6 +242,21 @@ const SCORE_COMMANDS: &[CommandContribution] = &[
     CommandContribution {
         id: "score.new",
         title: "新しい譜面",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "score.add_part",
+        title: "パートを追加",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "score.remove_part",
+        title: "選択パートを削除",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "score.next_part",
+        title: "次のパートへ切替",
         shortcut: None,
     },
     CommandContribution {
@@ -274,6 +294,51 @@ const SCORE_COMMANDS: &[CommandContribution] = &[
         title: "譜面のやり直し",
         shortcut: Some("ctrl+shift+z"),
     },
+    CommandContribution {
+        id: "score.copy_note",
+        title: "選択音符をコピー",
+        shortcut: Some("ctrl+c"),
+    },
+    CommandContribution {
+        id: "score.paste_note",
+        title: "コピーした音符を貼付け",
+        shortcut: Some("ctrl+v"),
+    },
+    CommandContribution {
+        id: "score.add_measure",
+        title: "小節を追加",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "score.remove_measure",
+        title: "現在の小節を削除",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "score.prev_page",
+        title: "前のページ",
+        shortcut: Some("pageup"),
+    },
+    CommandContribution {
+        id: "score.next_page",
+        title: "次のページ",
+        shortcut: Some("pagedown"),
+    },
+    CommandContribution {
+        id: "score.follow_playback",
+        title: "再生カーソルへ追従",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "score.nudge_left",
+        title: "選択音符を左へ移動",
+        shortcut: Some("alt+left"),
+    },
+    CommandContribution {
+        id: "score.nudge_right",
+        title: "選択音符を右へ移動",
+        shortcut: Some("alt+right"),
+    },
 ];
 
 /// 譜面コンテナのマニフェスト（T8 実装）。
@@ -295,13 +360,45 @@ const RETRO_PANELS: &[PanelContribution] = &[PanelContribution {
     slot: PanelSlot::Center,
 }];
 
-const RETRO_COMMANDS: &[CommandContribution] = &[CommandContribution {
-    id: "retro.open",
-    title: "Retro を開く",
-    shortcut: None,
-}];
+const RETRO_COMMANDS: &[CommandContribution] = &[
+    CommandContribution {
+        id: "retro.open",
+        title: "Retro を開く",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.add_note",
+        title: "ノート追加",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.delete_note",
+        title: "ノート削除",
+        shortcut: Some("delete"),
+    },
+    CommandContribution {
+        id: "retro.undo",
+        title: "Retro 元に戻す",
+        shortcut: Some("ctrl+z"),
+    },
+    CommandContribution {
+        id: "retro.redo",
+        title: "Retro やり直し",
+        shortcut: Some("ctrl+shift+z"),
+    },
+    CommandContribution {
+        id: "retro.toggle_bit_reduction",
+        title: "ビット低減 FX を切替",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.clear_sfz",
+        title: "SFZ 音源を解除",
+        shortcut: None,
+    },
+];
 
-/// レトロコンテナのマニフェスト（後続実装予定）。
+/// レトロコンテナのマニフェスト（T13 実装）。
 pub const RETRO_EDITOR_MANIFEST: ContainerManifest = ContainerManifest {
     id: RETRO_EDITOR,
     name: "Retro",
@@ -325,7 +422,7 @@ pub enum ProfileId {
     Daw,
     /// 譜面（採譜・記譜中心。音声編集UIは出さない）。
     Score,
-    /// レトロ（実験・低ビット系。後続で拡張）。
+    /// レトロ（低ビット MIDI＋SFZ 音源）。
     Retro,
 }
 

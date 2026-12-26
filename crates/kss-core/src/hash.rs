@@ -86,6 +86,84 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// バイト列を標準 Base64（パディング付き）にする。プロジェクト JSON への
+/// メディア埋め込み用。
+pub fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = |i: usize| -> u32 {
+            if i < chunk.len() {
+                u32::from(chunk[i])
+            } else {
+                0
+            }
+        };
+        let n = (b(0) << 16) | (b(1) << 8) | b(2);
+        out.push(B64_ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(B64_ALPHABET[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            B64_ALPHABET[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64_ALPHABET[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn b64_val(b: u8) -> Option<u32> {
+    match b {
+        b'A'..=b'Z' => Some(u32::from(b - b'A')),
+        b'a'..=b'z' => Some(u32::from(b - b'a') + 26),
+        b'0'..=b'9' => Some(u32::from(b - b'0') + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Base64 をデコードする。パディング・文字種・再符号化一致を厳密に検証する
+/// （改ざんされたプロジェクト JSON を黙って受け入れないため）。
+pub fn base64_decode(s: &str) -> crate::error::Result<Vec<u8>> {
+    let bytes = s.as_bytes();
+    let invalid = |m: &str| crate::error::CoreError::InvalidInput(format!("invalid base64: {m}"));
+    if bytes.len() % 4 != 0 {
+        return Err(invalid("length is not a multiple of 4"));
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (i, chunk) in bytes.chunks(4).enumerate() {
+        let last = (i + 1) * 4 == bytes.len();
+        let pad = chunk.iter().filter(|&&c| c == b'=').count();
+        if pad > 0 && (!last || pad > 2 || chunk[4 - pad..].iter().any(|&c| c != b'=')) {
+            return Err(invalid("misplaced padding"));
+        }
+        let mut vals = [0u32; 4];
+        for (j, &c) in chunk.iter().enumerate() {
+            if c != b'=' {
+                vals[j] = b64_val(c).ok_or_else(|| invalid("invalid character"))?;
+            }
+        }
+        let n = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
+        out.push(((n >> 16) & 0xff) as u8);
+        if pad < 2 {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if pad < 1 {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    if base64_encode(&out) != s {
+        return Err(invalid("non-canonical encoding"));
+    }
+    Ok(out)
+}
+
 /// バイト列を小文字 16 進文字列にする。
 pub fn to_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";

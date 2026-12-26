@@ -21,6 +21,14 @@ pub enum EngineError {
     },
     /// コア側の検証エラー。
     Core(CoreError),
+    /// SFZ ファイルが指定されていない。
+    SfzNotSpecified,
+    /// 指定された SFZ ファイルが見つからない。
+    SfzNotFound(PathBuf),
+    /// 外部 SFZ レンダラ（sfizz_render）が見つからない／利用できない。
+    SfzRendererUnavailable(String),
+    /// 外部 SFZ レンダラの実行・出力読み取りに失敗した。
+    SfzRenderFailed(String),
 }
 
 impl fmt::Display for EngineError {
@@ -32,6 +40,17 @@ impl fmt::Display for EngineError {
                 write!(f, "I/O error on {}: {source}", path.display())
             }
             EngineError::Core(e) => write!(f, "core error: {e}"),
+            EngineError::SfzNotSpecified => write!(
+                f,
+                "SFZ file is not specified; select an .sfz instrument before SFZ playback"
+            ),
+            EngineError::SfzNotFound(path) => {
+                write!(f, "SFZ file not found: {}", path.display())
+            }
+            EngineError::SfzRendererUnavailable(m) => {
+                write!(f, "sfizz_render is unavailable: {m}")
+            }
+            EngineError::SfzRenderFailed(m) => write!(f, "SFZ render failed: {m}"),
         }
     }
 }

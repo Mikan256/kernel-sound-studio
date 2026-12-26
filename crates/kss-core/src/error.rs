@@ -56,6 +56,13 @@ pub enum CoreError {
         /// 失敗した I/O エラー。
         source: std::io::Error,
     },
+    /// ファイル書き込みに失敗した（書き込み先は破壊しない）。
+    WriteIo {
+        /// 書き込もうとしたパス。
+        path: PathBuf,
+        /// 失敗した I/O エラー。
+        source: std::io::Error,
+    },
 }
 
 impl fmt::Display for CoreError {
@@ -94,6 +101,9 @@ impl fmt::Display for CoreError {
             CoreError::Io { path, source } => {
                 write!(f, "failed to read {}: {source}", path.display())
             }
+            CoreError::WriteIo { path, source } => {
+                write!(f, "failed to write {}: {source}", path.display())
+            }
         }
     }
 }
@@ -101,7 +111,7 @@ impl fmt::Display for CoreError {
 impl std::error::Error for CoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            CoreError::Io { source, .. } => Some(source),
+            CoreError::Io { source, .. } | CoreError::WriteIo { source, .. } => Some(source),
             _ => None,
         }
     }

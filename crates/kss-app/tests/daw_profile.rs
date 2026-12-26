@@ -110,17 +110,19 @@ fn score_and_retro_profiles_keep_existing_panel_behavior() {
     assert!(retro.host().is_initialized(RETRO_EDITOR));
     assert!(retro.host().is_initialized(AUDIO_EDITOR));
     assert!(!retro.host().is_initialized(DAW_EDITOR));
+    assert!(retro.retro_state().is_some());
     let retro_panels = retro.host().panels_for_active_profile();
     assert!(
         retro_panels
             .iter()
             .all(|(_, p)| !p.panel_id.starts_with("daw-"))
     );
-    // Retro は従来どおりプレースホルダのまま（変更しない）。
+    // Retro は実体コンテナ＋ネイティブパネル（プレースホルダではない）。
     assert!(
         retro_panels
             .iter()
-            .any(|(_, p)| panel_kind(p.panel_id) == PanelKind::Placeholder)
+            .all(|(_, p)| panel_kind(p.panel_id) != PanelKind::Placeholder)
     );
+    assert_eq!(panel_kind("retro-view"), PanelKind::RetroView);
     assert!(retro.daw_state().is_none());
 }

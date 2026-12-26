@@ -18,6 +18,18 @@ fn bpm(v: f64) -> MicroBpm {
     MicroBpm::from_bpm_f64(v).unwrap()
 }
 
+fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n")
+}
+
+#[test]
+fn normalize_newlines_handles_crlf_and_lf() {
+    let lf = "a\nb\n";
+    let crlf = "a\r\nb\r\n";
+    assert_eq!(normalize_newlines(lf), normalize_newlines(crlf));
+    assert_eq!(normalize_newlines(crlf), "a\nb\n");
+}
+
 fn fixture_score() -> Score {
     let xml = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -43,8 +55,11 @@ fn golden_subset_fixture_snapshot_is_deterministic() {
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::write(golden_path, a.snapshot()).unwrap();
     }
-    let expected = std::fs::read_to_string(golden_path).unwrap_or_default();
-    if a.snapshot() != expected {
+    let actual = a.snapshot();
+    let expected_raw = std::fs::read_to_string(golden_path).unwrap_or_default();
+    let expected = normalize_newlines(&expected_raw);
+    let actual_norm = normalize_newlines(&actual);
+    if actual_norm != expected {
         // 差分の先頭だけ表示する（ enorme な golden diff を避ける）。
         let actual = a.snapshot();
         for (i, (x, y)) in actual.lines().zip(expected.lines()).enumerate() {
@@ -351,4 +366,129 @@ fn optional_musescore_oracle_is_never_required() {
     // オラクルがあってもなくても、レイアウトはヘッドレスで完結する。
     let layout = layout_score(&fixture_score(), &LayoutOptions::default());
     assert!(!layout.glyphs.is_empty());
+}
+
+fn multipart_fixture_score() -> Score {
+    let xml = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kss-score-xml/tests/fixtures/musescore_multipart.musicxml"
+    ))
+    .unwrap();
+    let (score, report) = import_str(&xml, sr(), bpm(120.0)).unwrap();
+    assert!(report.unsupported_elements.is_empty(), "{report:?}");
+    score
+}
+
+#[test]
+fn golden_multipart_fixture_snapshot_is_deterministic() {
+    let score = multipart_fixture_score();
+    let options = LayoutOptions::default();
+    let a = layout_score(&score, &options);
+    let b = layout_score(&score, &options);
+    assert_eq!(a.snapshot(), b.snapshot(), "layout must be deterministic");
+    let golden_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/multipart_layout.golden"
+    );
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(golden_path, a.snapshot()).unwrap();
+    }
+    let actual = normalize_newlines(&a.snapshot());
+    let expected = normalize_newlines(&std::fs::read_to_string(golden_path).unwrap_or_default());
+    if actual != expected {
+        for (i, (x, y)) in actual.lines().zip(expected.lines()).enumerate() {
+            if x != y {
+                panic!(
+                    "multipart golden mismatch at line {}:\n actual: {x}\n expect: {y}",
+                    i + 1
+                );
+            }
+        }
+        panic!(
+            "multipart golden length mismatch: actual {} lines, expect {} lines",
+            actual.lines().count(),
+            expected.lines().count()
+        );
+    }
+}
+
+#[test]
+fn multipart_layout_groups_staves_brackets_spacing_and_labels() {
+    let score = multipart_fixture_score();
+    let layout = layout_score(&score, &LayoutOptions::default());
+    assert_eq!(score.part_count(), 3);
+    assert_eq!(score.measure_count(), 6);
+    assert_eq!(layout.measures.len(), 6, "3 parts x 2 measures");
+    assert!(
+        !layout.lines_of(LineKind::Bracket).is_empty(),
+        "system bracket"
+    );
+    assert!(
+        !layout.lines_of(LineKind::Brace).is_empty(),
+        "multi-staff brace"
+    );
+    let system = &layout.systems[0];
+    assert_eq!(system.parts.len(), 3);
+    assert_eq!(system.parts[0].name, "Piano");
+    assert_eq!(system.parts[0].abbreviation.as_deref(), Some("Pno."));
+    assert_eq!(system.parts[0].staff_count, 2);
+    assert_eq!(system.parts[1].name, "Violin");
+    assert_eq!(system.parts[1].staff_count, 1);
+    assert_eq!(system.parts[2].name, "Violoncello");
+    assert!(system.parts[0].bracket && system.parts[1].bracket && system.parts[2].bracket);
+    assert!(system.parts[0].brace);
+    assert!(!system.parts[1].brace);
+    // 全スタッフ（2 + 1 + 1）がパート順に縦に並び、パート間は追加余白ぶん離れる。
+    assert_eq!(system.staff_tops.len(), 4);
+    let sp = layout.options.staff_space;
+    assert!(system.parts[0].staff_tops[1] > system.parts[0].staff_tops[0]);
+    assert!(system.parts[1].staff_tops[0] > system.parts[0].staff_tops[0]);
+    assert!(system.parts[2].staff_tops[0] > system.parts[1].staff_tops[0]);
+    // 同じ小節 index の各パート小節は同じ x/幅で整列する。
+    let first_idx: Vec<_> = layout.measures.iter().filter(|m| m.index == 0).collect();
+    assert_eq!(first_idx.len(), 3);
+    assert!(
+        first_idx
+            .windows(2)
+            .all(|w| w[0].x == w[1].x && w[0].width == w[1].width)
+    );
+    let first_part_id = system.parts[0].part_id;
+    let second_part_id = system.parts[1].part_id;
+    assert!(first_idx.iter().any(|m| m.part_id == first_part_id));
+    assert!(first_idx.iter().any(|m| m.part_id == second_part_id));
+    // パート名が表示され、曲が 2 段になると省略名が使われる。
+    assert_eq!(layout.texts_of(TextRole::PartName).len(), 3);
+    let narrow = layout_score(
+        &score,
+        &LayoutOptions {
+            max_measures_per_system: Some(1),
+            ..LayoutOptions::default()
+        },
+    );
+    assert!(narrow.systems.len() >= 2);
+    assert!(!narrow.texts_of(TextRole::PartAbbreviation).is_empty());
+    assert!(
+        narrow
+            .texts_of(TextRole::PartAbbreviation)
+            .iter()
+            .any(|t| t.text == "Vc.")
+    );
+    // パート間スペーシングを広げるとパート間距離だけが増える。
+    let wide = layout_score(
+        &score,
+        &LayoutOptions {
+            part_gap_spaces: 10.0,
+            ..LayoutOptions::default()
+        },
+    );
+    let base_delta =
+        layout.systems[0].parts[1].staff_tops[0] - layout.systems[0].parts[0].staff_tops[0];
+    let wide_delta =
+        wide.systems[0].parts[1].staff_tops[0] - wide.systems[0].parts[0].staff_tops[0];
+    assert!((wide_delta - base_delta - 6.0 * sp).abs() < 1e-6);
+    // 全パート分の音符配置が存在し、再生カーソルも動く。
+    assert_eq!(layout.notes.len(), 19);
+    let c0 = layout.cursor_at_tick(0);
+    let c1 = layout.cursor_at_tick(PPQ);
+    assert!(c1.x > c0.x);
 }

@@ -36,6 +36,8 @@ pub enum ScoreCommand {
     RemoveAttributes(StaffAttributesId),
     /// スタッフ属性を置き換える（同一 ID）。
     UpdateAttributes(StaffAttributes),
+    /// 複数コマンドを 1 回の Undo/Redo 単位としてまとめて適用する。
+    Batch(Vec<ScoreCommand>),
 }
 
 impl ScoreCommand {
@@ -62,6 +64,13 @@ impl ScoreCommand {
             }
             ScoreCommand::UpdateAttributes(a) => {
                 format!("update staff attributes {}", a.id().as_u64())
+            }
+            ScoreCommand::Batch(cmds) => {
+                if cmds.is_empty() {
+                    "batch edit".into()
+                } else {
+                    format!("{} ({} edits)", cmds[0].label(), cmds.len())
+                }
             }
         }
     }
@@ -421,6 +430,24 @@ fn plan(score: &Score, cmd: &ScoreCommand) -> Result<(Vec<Primitive>, Vec<Primit
                 vec![Primitive::DeleteAttributes(*id)],
                 vec![Primitive::UpsertAttributes(old)],
             ))
+        }
+        ScoreCommand::Batch(cmds) => {
+            let mut work = score.clone();
+            let mut forward: Vec<Primitive> = Vec::new();
+            let mut inverse_groups: Vec<Vec<Primitive>> = Vec::new();
+            for cmd in cmds {
+                let (f, inv) = plan(&work, cmd)?;
+                for p in &f {
+                    apply_primitive(&mut work, p);
+                }
+                forward.extend(f);
+                inverse_groups.push(inv);
+            }
+            let mut inverse: Vec<Primitive> = Vec::new();
+            for group in inverse_groups.into_iter().rev() {
+                inverse.extend(group);
+            }
+            Ok((forward, inverse))
         }
     }
 }

@@ -72,6 +72,9 @@ impl fmt::Display for MediaId {
 pub struct MediaRecord {
     id: MediaId,
     original_name: String,
+    /// 取り込み元のパス表示（ファイルから取り込んだ場合のみ）。
+    /// プロジェクト保存時の外部ファイル解決の手がかりに使う。
+    source_path: Option<String>,
     sample_rate: Option<u32>,
     channels: u16,
     frame_count: Option<u64>,
@@ -102,6 +105,10 @@ impl MediaRecord {
     /// 原本バイト列の長さ。
     pub fn byte_len(&self) -> u64 {
         self.byte_len
+    }
+    /// 取り込み元パス（ファイル取り込み時のみ）。バイト列から取り込んだ場合は `None`。
+    pub fn source_path(&self) -> Option<&str> {
+        self.source_path.as_deref()
     }
 }
 
@@ -184,6 +191,26 @@ impl MediaStore {
         channels: u16,
         frame_count: Option<u64>,
     ) -> Result<MediaId> {
+        self.import_bytes_with_source(
+            None,
+            original_name,
+            bytes,
+            sample_rate,
+            channels,
+            frame_count,
+        )
+    }
+
+    /// 取り込み元パス付きでバイト列を取り込む（[`Self::import_bytes`] と同じ規則）。
+    pub fn import_bytes_with_source(
+        &mut self,
+        source_path: Option<String>,
+        original_name: impl Into<String>,
+        bytes: Vec<u8>,
+        sample_rate: Option<u32>,
+        channels: u16,
+        frame_count: Option<u64>,
+    ) -> Result<MediaId> {
         if sample_rate == Some(0) {
             return Err(CoreError::InvalidInput(
                 "sample_rate must be positive or None".into(),
@@ -196,6 +223,7 @@ impl MediaStore {
         let record = MediaRecord {
             id,
             original_name: original_name.into(),
+            source_path,
             sample_rate,
             channels,
             frame_count,
@@ -203,6 +231,51 @@ impl MediaStore {
         };
         self.entries.insert(id, StoredMedia { record, bytes });
         Ok(id)
+    }
+
+    /// プロジェクト復元専用: 宣言された ID（ハッシュ）とバイト列の一致を検証して登録する。
+    /// ハッシュ不一致は [`CoreError::HashMismatch`]、同一 ID の重複登録は `DuplicateId`。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn restore_entry(
+        &mut self,
+        expected: MediaId,
+        source_path: Option<String>,
+        original_name: impl Into<String>,
+        sample_rate: Option<u32>,
+        channels: u16,
+        frame_count: Option<u64>,
+        bytes: Vec<u8>,
+    ) -> Result<MediaId> {
+        if sample_rate == Some(0) {
+            return Err(CoreError::InvalidInput(
+                "sample_rate must be positive or None".into(),
+            ));
+        }
+        if self.entries.contains_key(&expected) {
+            return Err(CoreError::DuplicateId(format!(
+                "media {} duplicated in project",
+                expected.to_hex()
+            )));
+        }
+        let actual = MediaId::from_digest(sha256(&bytes));
+        if actual != expected {
+            return Err(CoreError::HashMismatch {
+                media_id: expected,
+                expected_hex: expected.to_hex(),
+                actual_hex: actual.to_hex(),
+            });
+        }
+        let record = MediaRecord {
+            id: expected,
+            original_name: original_name.into(),
+            source_path,
+            sample_rate,
+            channels,
+            frame_count,
+            byte_len: bytes.len() as u64,
+        };
+        self.entries.insert(expected, StoredMedia { record, bytes });
+        Ok(expected)
     }
 
     /// ファイルを取り込む。原本ファイル自体は変更されない（読み取りのみ）。
@@ -216,7 +289,14 @@ impl MediaStore {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.import_bytes(name, bytes, None, 0, None)
+        self.import_bytes_with_source(
+            Some(path.to_string_lossy().into_owned()),
+            name,
+            bytes,
+            None,
+            0,
+            None,
+        )
     }
 
     /// 対象メディアについてハッシュを再計算し、記録値と照合する。

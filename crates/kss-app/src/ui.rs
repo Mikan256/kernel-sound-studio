@@ -39,6 +39,22 @@ gpui::actions!(
     ]
 );
 
+gpui::actions!(
+    kss_score,
+    [
+        ScoreCopyNote,
+        ScorePasteNote,
+        ScoreDeleteNote,
+        ScoreAddMeasure,
+        ScoreRemoveMeasure,
+        ScorePrevPage,
+        ScoreNextPage,
+        ScoreFollowPlayback,
+        ScoreNudgeLeft,
+        ScoreNudgeRight
+    ]
+);
+
 /// コンテナマニフェストのコマンド／ショートカットを GPUI へ束ねる。
 /// キー文字列の対応はコントラクト側（例: `"ctrl+z"`）、
 /// 実際の割当はここで行う。
@@ -48,11 +64,21 @@ pub fn bind_shortcuts(cx: &mut App) {
         gpui::KeyBinding::new("ctrl-space", StopPlayback, None),
         gpui::KeyBinding::new("ctrl-z", UndoEdit, None),
         gpui::KeyBinding::new("ctrl-shift-z", RedoEdit, None),
+        gpui::KeyBinding::new("ctrl-c", ScoreCopyNote, None),
+        gpui::KeyBinding::new("ctrl-v", ScorePasteNote, None),
+        gpui::KeyBinding::new("delete", ScoreDeleteNote, None),
+        gpui::KeyBinding::new("pageup", ScorePrevPage, None),
+        gpui::KeyBinding::new("pagedown", ScoreNextPage, None),
+        gpui::KeyBinding::new("alt-left", ScoreNudgeLeft, None),
+        gpui::KeyBinding::new("alt-right", ScoreNudgeRight, None),
     ]);
 }
 
 /// シェル状態の共有ハンドル（パネルとシェルで共有）。
 pub type SharedState = Rc<RefCell<ShellState>>;
+
+/// 譜面 Canvas の直近描画領域（x, y, w, h）の共有ハンドル。
+type CanvasBounds = Rc<RefCell<Option<(f64, f64, f64, f64)>>>;
 
 /// 実行結果ラベルを出す共通のクリック処理ヘルパーは各パネルで
 /// `weak.update` を使う（パネル自身の再描画のため）。
@@ -84,9 +110,133 @@ macro_rules! score_click {
     }};
 }
 
+/// 譜面パネルのキーボードアクション用（歌詞 IME 中は編集アクションを無効化する）。
+macro_rules! score_action {
+    ($state:expr, $weak:expr, $act:ty, |$score:ident| $body:expr) => {{
+        let state = $state.clone();
+        let weak = $weak.clone();
+        move |_: &$act, _window: &mut Window, cx: &mut App| {
+            {
+                let mut guard = state.borrow_mut();
+                if let Some($score) = guard.score_state_mut()
+                    && $score.lyric_input().is_none()
+                {
+                    let _ = $body;
+                }
+            }
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        }
+    }};
+}
+
+/// Canvas の直近描画領域（prepaint で更新）とウィンドウ座標からページ座標を求める。
+fn score_page_point(
+    state: &SharedState,
+    canvas_bounds: &CanvasBounds,
+    window_x: f64,
+    window_y: f64,
+) -> Option<(f64, f64)> {
+    let (bx, by, bw, bh) = (*canvas_bounds.borrow())?;
+    let guard = state.borrow();
+    let score = guard.score_state()?;
+    let transform = score.view().transform(bx, by, bw, bh, score.layout());
+    Some(transform.from_canvas(window_x, window_y))
+}
+
+/// ダイアログの初期ディレクトリ（作業ディレクトリ）。
+fn dialog_dir() -> std::path::PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+/// OS ファイル選択ダイアログ（GPUI プラットフォーム標準: Linux は portal、
+/// Windows はネイティブ）を開き、選ばれたファイルへ適用するクリック処理。
+/// キャンセル・ダイアログ失敗・適用失敗はすべてメッセージに残し、
+/// 現在の編集状態は変更しない（適用側の検証が失敗時は無変更であること）。
+macro_rules! open_file_click {
+    ($state:expr, $weak:expr, $message:expr, $prompt:expr, $apply:expr) => {{
+        let state = $state.clone();
+        let weak = $weak.clone();
+        let message = $message.clone();
+        let apply: std::rc::Rc<
+            dyn Fn(&mut ShellState, &std::path::Path) -> Result<String, String>,
+        > = std::rc::Rc::new($apply);
+        move |_event: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+            let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some($prompt.into()),
+            });
+            let state = state.clone();
+            let message = message.clone();
+            let weak = weak.clone();
+            let apply = apply.clone();
+            cx.spawn(async move |cx| {
+                let msg = match rx.await {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                        let path = paths[0].clone();
+                        let mut guard = state.borrow_mut();
+                        match apply(&mut guard, &path) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                format!("開けませんでした（現在の編集は保持されています）: {e}")
+                            }
+                        }
+                    }
+                    Ok(Ok(_)) => "キャンセルしました".into(),
+                    Ok(Err(e)) => format!("ファイルダイアログを開けませんでした: {e}"),
+                    Err(_) => "ファイルダイアログが閉じられました".into(),
+                };
+                *message.borrow_mut() = msg;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+    }};
+}
+
+/// OS 保存ダイアログを開き、選ばれた保存先へ適用するクリック処理。
+macro_rules! save_file_click {
+    ($state:expr, $weak:expr, $message:expr, $suggested:expr, $apply:expr) => {{
+        let state = $state.clone();
+        let weak = $weak.clone();
+        let message = $message.clone();
+        let apply: std::rc::Rc<
+            dyn Fn(&mut ShellState, &std::path::Path) -> Result<String, String>,
+        > = std::rc::Rc::new($apply);
+        move |_event: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+            let rx = cx.prompt_for_new_path(&dialog_dir(), Some($suggested));
+            let state = state.clone();
+            let message = message.clone();
+            let weak = weak.clone();
+            let apply = apply.clone();
+            cx.spawn(async move |cx| {
+                let msg = match rx.await {
+                    Ok(Ok(Some(path))) => {
+                        let mut guard = state.borrow_mut();
+                        match apply(&mut guard, &path) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                format!("保存できませんでした（既存ファイルは保持されています）: {e}")
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => "キャンセルしました".into(),
+                    Ok(Err(e)) => format!("ファイルダイアログを開けませんでした: {e}"),
+                    Err(_) => "ファイルダイアログが閉じられました".into(),
+                };
+                *message.borrow_mut() = msg;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+    }};
+}
+
 /// 波形パネル。
 pub struct AudioWaveformPanel {
     state: SharedState,
+    message: Rc<RefCell<String>>,
     focus_handle: FocusHandle,
 }
 
@@ -94,6 +244,7 @@ impl AudioWaveformPanel {
     fn new(state: SharedState, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             state,
+            message: Rc::new(RefCell::new(String::new())),
             focus_handle: cx.focus_handle(),
         }
     }
@@ -291,10 +442,83 @@ impl Render for AudioWaveformPanel {
             .child(
                 div()
                     .px_4()
+                    .pb_2()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(tool_button(
+                        "audio-open-wav",
+                        "WAVを開く",
+                        &tokens,
+                        false,
+                        open_file_click!(
+                            state,
+                            weak,
+                            self.message.clone(),
+                            "WAVファイルを開く",
+                            |s: &mut ShellState, p: &std::path::Path| s.open_wav_file(p)
+                        ),
+                    ))
+                    .child(tool_button(
+                        "audio-export-wav",
+                        "WAVを書出",
+                        &tokens,
+                        false,
+                        save_file_click!(
+                            state,
+                            weak,
+                            self.message.clone(),
+                            "output.wav",
+                            |s: &mut ShellState, p: &std::path::Path| s.export_wav_file(p)
+                        ),
+                    ))
+                    .child(tool_button(
+                        "project-save",
+                        "プロジェクト保存",
+                        &tokens,
+                        false,
+                        save_file_click!(
+                            state,
+                            weak,
+                            self.message.clone(),
+                            "untitled.kssproj",
+                            |s: &mut ShellState, p: &std::path::Path| s
+                                .save_project_file(p)
+                                .map(|_| format!(
+                                    "プロジェクトを保存しました: {}",
+                                    p.display()
+                                ))
+                        ),
+                    ))
+                    .child(tool_button(
+                        "project-open",
+                        "プロジェクトを開く",
+                        &tokens,
+                        false,
+                        open_file_click!(
+                            state,
+                            weak,
+                            self.message.clone(),
+                            "プロジェクトファイルを開く",
+                            |s: &mut ShellState, p: &std::path::Path| s
+                                .load_project_file(p)
+                                .map(|r| r.summary())
+                        ),
+                    )),
+            )
+            .child(
+                div()
+                    .px_4()
                     .child(text_label(status, &tokens, TextKind::Muted)),
             )
             .child(div().px_4().child(text_label(
-                "波形は選択リージョンのピーク表示。再生はエンジンのバッファ再生で位置が進みます。",
+                if self.message.borrow().is_empty() {
+                    "波形は選択リージョンのピーク表示。再生はエンジンのバッファ再生で位置が進みます。"
+                        .to_string()
+                } else {
+                    self.message.borrow().clone()
+                },
                 &tokens,
                 TextKind::Muted,
             )))
@@ -350,6 +574,9 @@ impl Render for AudioInspectorPanel {
                 format!("再生位置: {} samples", transport.position.get()),
                 format!("再生中: {}", transport.playing),
             ];
+            if let Some(kind) = guard.audio_output_kind() {
+                lines.push(format!("音声出力: {}", kind.label()));
+            }
             if let Some(range) = selection.range {
                 lines.push(format!(
                     "選択: {}..{} samples",
@@ -431,6 +658,10 @@ pub struct ScoreViewPanel {
     lyric_input: Entity<InputState>,
     message: Rc<RefCell<String>>,
     focus_handle: FocusHandle,
+    /// Canvas の直近描画領域（x, y, w, h）。マウス座標変換に使う。
+    canvas_bounds: CanvasBounds,
+    /// 音符ドラッグ中か。
+    dragging: Rc<RefCell<bool>>,
 }
 
 impl ScoreViewPanel {
@@ -480,6 +711,8 @@ impl ScoreViewPanel {
             lyric_input,
             message: Rc::new(RefCell::new(String::new())),
             focus_handle: cx.focus_handle(),
+            canvas_bounds: Rc::new(RefCell::new(None)),
+            dragging: Rc::new(RefCell::new(false)),
         }
     }
 }
@@ -525,6 +758,20 @@ impl Render for ScoreViewPanel {
                         .unwrap_or_else(|| "なし".into())
                 ));
                 let (nt, dots) = score.input_duration();
+                let active_part = score
+                    .active_part()
+                    .and_then(|id| score.score().part(id))
+                    .map(|p| format!("{} ({} スタッフ)", p.name(), p.staff_count()))
+                    .unwrap_or_else(|| "なし".into());
+                lines.push(format!(
+                    "パート {} / 入力対象 {} / アクティブパート {}",
+                    score.score().part_count(),
+                    score
+                        .active_part()
+                        .map(|id| id.as_u64().to_string())
+                        .unwrap_or_else(|| "なし".into()),
+                    active_part
+                ));
                 lines.push(format!(
                     "入力 {:?}{} / 休符 {} / スタッフ {} / カーソル tick {}",
                     nt,
@@ -541,6 +788,19 @@ impl Render for ScoreViewPanel {
                     cursor.page,
                     cursor.system,
                     cursor.x
+                ));
+                lines.push(format!(
+                    "表示ページ {}/{} / scroll {:.0},{:.0} / zoom {:.2} / コピー {}",
+                    score.view().page + 1,
+                    score.layout().pages.len().max(1),
+                    score.view().scroll_x,
+                    score.view().scroll_y,
+                    score.view().zoom,
+                    if score.has_clipboard() {
+                        "あり"
+                    } else {
+                        "なし"
+                    }
                 ));
                 lines.push(format!(
                     "Undo可 {} / Redo可 {}",
@@ -564,8 +824,17 @@ impl Render for ScoreViewPanel {
         let state = self.state.clone();
         let canvas_data = data;
         let canvas_tokens = tokens;
+        let canvas_bounds_for_paint = self.canvas_bounds.clone();
         let score_canvas = canvas(
-            move |_bounds, _window, _cx| (canvas_data.clone(), canvas_tokens),
+            move |bounds, _window, _cx| {
+                *canvas_bounds_for_paint.borrow_mut() = Some((
+                    (bounds.origin.x / px(1.0)) as f64,
+                    (bounds.origin.y / px(1.0)) as f64,
+                    (bounds.size.width / px(1.0)) as f64,
+                    (bounds.size.height / px(1.0)) as f64,
+                ));
+                (canvas_data.clone(), canvas_tokens)
+            },
             move |bounds, (data, tokens), window, cx| {
                 if let Some(data) = &data {
                     paint_score_canvas(window, cx, bounds, data, &tokens);
@@ -583,10 +852,24 @@ impl Render for ScoreViewPanel {
         let row1 = row(vec![
             tool_button(
                 "score-new",
-                "新規",
+                "新規(4小節)",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.reset_new_score()),
+            ),
+            tool_button(
+                "score-new8",
+                "新規8小節",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.reset_new_score_with_measures(8)),
+            ),
+            tool_button(
+                "score-new16",
+                "新規16小節",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.reset_new_score_with_measures(16)),
             ),
             tool_button(
                 "score-add-note",
@@ -685,6 +968,27 @@ impl Render for ScoreViewPanel {
                     .set_input_duration(NoteType::Sixteenth, 0)),
             ),
             tool_button(
+                "part-add",
+                "パート追加",
+                &tokens,
+                false,
+                command_click!(state, weak, "score.add_part"),
+            ),
+            tool_button(
+                "part-remove",
+                "パート削除",
+                &tokens,
+                false,
+                command_click!(state, weak, "score.remove_part"),
+            ),
+            tool_button(
+                "part-next",
+                "次パート",
+                &tokens,
+                false,
+                command_click!(state, weak, "score.next_part"),
+            ),
+            tool_button(
                 "staff-1",
                 "上段",
                 &tokens,
@@ -779,56 +1083,167 @@ impl Render for ScoreViewPanel {
                 false,
                 score_click!(state, weak, |score| score.begin_lyric_input(None)),
             ),
-            tool_button("xml-export", "MusicXML書出", &tokens, false, {
-                let state = state.clone();
-                let weak = weak.clone();
-                let message = self.message.clone();
-                move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
-                    let path = std::env::temp_dir().join("kernel-sound-studio-score.musicxml");
-                    let msg = {
-                        let mut guard = state.borrow_mut();
-                        if let Some(score) = guard.score_state_mut() {
-                            match score.export_musicxml_file(&path) {
-                                Ok(()) => format!(
-                                    "MusicXML 書出 OK ({} bytes): {}",
-                                    score.export_musicxml().len(),
-                                    path.display()
-                                ),
-                                Err(e) => format!("書出失敗: {e}"),
-                            }
-                        } else {
-                            "譜面コンテナ未初期化".into()
-                        }
-                    };
-                    *message.borrow_mut() = msg;
-                    let _ = weak.update(cx, |_, cx| cx.notify());
-                }
-            }),
-            tool_button("xml-import", "MusicXML再取込", &tokens, false, {
-                let state = state.clone();
-                let weak = weak.clone();
-                let message = self.message.clone();
-                move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
-                    let path = std::env::temp_dir().join("kernel-sound-studio-score.musicxml");
-                    let msg = {
-                        let mut guard = state.borrow_mut();
-                        if let Some(score) = guard.score_state_mut() {
-                            match score.import_musicxml_file(&path) {
-                                Ok(r) => format!(
-                                    "MusicXML 再取込 OK ({} 音符, 未対応 {} 件)",
-                                    score.score().note_count(),
-                                    r.unsupported_elements.len()
-                                ),
-                                Err(e) => format!("取込失敗: {e}"),
-                            }
-                        } else {
-                            "譜面コンテナ未初期化".into()
-                        }
-                    };
-                    *message.borrow_mut() = msg;
-                    let _ = weak.update(cx, |_, cx| cx.notify());
-                }
-            }),
+            tool_button(
+                "xml-export",
+                "MusicXMLを保存",
+                &tokens,
+                false,
+                save_file_click!(
+                    state,
+                    weak,
+                    self.message.clone(),
+                    "score.musicxml",
+                    |s: &mut ShellState, p: &std::path::Path| {
+                        let score = s
+                            .score_state_mut()
+                            .ok_or_else(|| "譜面コンテナ未初期化".to_string())?;
+                        let bytes = score.export_musicxml().len();
+                        score.export_musicxml_file(p)?;
+                        Ok(format!(
+                            "MusicXMLを保存しました ({bytes} bytes): {}",
+                            p.display()
+                        ))
+                    }
+                ),
+            ),
+            tool_button(
+                "xml-import",
+                "MusicXMLを開く",
+                &tokens,
+                false,
+                open_file_click!(
+                    state,
+                    weak,
+                    self.message.clone(),
+                    "MusicXMLファイルを開く",
+                    |s: &mut ShellState, p: &std::path::Path| {
+                        let score = s
+                            .score_state_mut()
+                            .ok_or_else(|| "譜面コンテナ未初期化".to_string())?;
+                        let report = score.import_musicxml_file(p)?;
+                        let notes = score.score().note_count();
+                        Ok(format!(
+                            "MusicXMLを開きました: {}（{} 音符、未対応 {} 件）",
+                            p.display(),
+                            notes,
+                            report.unsupported_elements.len()
+                        ))
+                    }
+                ),
+            ),
+            tool_button(
+                "score-project-save",
+                "プロジェクト保存",
+                &tokens,
+                false,
+                save_file_click!(
+                    state,
+                    weak,
+                    self.message.clone(),
+                    "untitled.kssproj",
+                    |s: &mut ShellState, p: &std::path::Path| s
+                        .save_project_file(p)
+                        .map(|_| format!("プロジェクトを保存しました: {}", p.display()))
+                ),
+            ),
+            tool_button(
+                "score-project-open",
+                "プロジェクトを開く",
+                &tokens,
+                false,
+                open_file_click!(
+                    state,
+                    weak,
+                    self.message.clone(),
+                    "プロジェクトファイルを開く",
+                    |s: &mut ShellState, p: &std::path::Path| s
+                        .load_project_file(p)
+                        .map(|r| r.summary())
+                ),
+            ),
+        ]);
+        let row5 = row(vec![
+            tool_button(
+                "score-prev-page",
+                "前ページ",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.prev_page()),
+            ),
+            tool_button(
+                "score-next-page",
+                "次ページ",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.next_page()),
+            ),
+            tool_button(
+                "score-follow",
+                "再生追従",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.follow_playback_cursor()),
+            ),
+            tool_button(
+                "score-add-measure",
+                "小節追加",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.add_measure()),
+            ),
+            tool_button(
+                "score-remove-measure",
+                "小節削除",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.remove_selected_measure()),
+            ),
+            tool_button(
+                "score-copy",
+                "コピー",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.copy_selected()),
+            ),
+            tool_button(
+                "score-paste",
+                "貼付け",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.paste_at_cursor()),
+            ),
+            tool_button(
+                "score-nudge-left",
+                "←移動",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| {
+                    score.nudge_selected_offset(-(kss_core::PPQ / 4))
+                }),
+            ),
+            tool_button(
+                "score-nudge-right",
+                "→移動",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| {
+                    score.nudge_selected_offset(kss_core::PPQ / 4)
+                }),
+            ),
+            tool_button(
+                "score-zoom-in",
+                "拡大",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.zoom_view_by(1.25)),
+            ),
+            tool_button(
+                "score-zoom-out",
+                "縮小",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.zoom_view_by(0.8)),
+            ),
         ]);
         let mut body = div().px_4().py_2().flex().flex_col().gap_1();
         for line in lines {
@@ -844,6 +1259,23 @@ impl Render for ScoreViewPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
+            .on_action(score_action!(state, weak, ScoreCopyNote, |score| score.copy_selected()))
+            .on_action(score_action!(state, weak, ScorePasteNote, |score| score.paste_at_cursor()))
+            .on_action(score_action!(state, weak, ScoreDeleteNote, |score| score
+                .delete_selected()))
+            .on_action(score_action!(state, weak, ScoreAddMeasure, |score| score.add_measure()))
+            .on_action(score_action!(state, weak, ScoreRemoveMeasure, |score| {
+                score.remove_selected_measure()
+            }))
+            .on_action(score_action!(state, weak, ScorePrevPage, |score| score.prev_page()))
+            .on_action(score_action!(state, weak, ScoreNextPage, |score| score.next_page()))
+            .on_action(score_action!(state, weak, ScoreFollowPlayback, |score| {
+                score.follow_playback_cursor()
+            }))
+            .on_action(score_action!(state, weak, ScoreNudgeLeft, |score| score
+                .nudge_selected_offset(-(kss_core::PPQ / 4))))
+            .on_action(score_action!(state, weak, ScoreNudgeRight, |score| score
+                .nudge_selected_offset(kss_core::PPQ / 4)))
             .child(panel_header("譜面", &tokens, None))
             .child(
                 div()
@@ -856,10 +1288,98 @@ impl Render for ScoreViewPanel {
                     .child(row2)
                     .child(row3)
                     .child(row4)
+                    .child(row5)
                     .child(div().flex().flex_row().items_center().gap_2().child(input)),
             )
             .child(body)
-            .child(div().flex_1().min_h(px(280.0)).child(score_canvas))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(280.0))
+                    .on_mouse_down(gpui::MouseButton::Left, {
+                        let state = state.clone();
+                        let weak = weak.clone();
+                        let bounds = self.canvas_bounds.clone();
+                        let dragging = self.dragging.clone();
+                        move |event: &gpui::MouseDownEvent, _window: &mut Window, cx: &mut App| {
+                            let wx = (event.position.x / px(1.0)) as f64;
+                            let wy = (event.position.y / px(1.0)) as f64;
+                            if let Some((x, y)) = score_page_point(&state, &bounds, wx, wy) {
+                                let hit = {
+                                    let mut guard = state.borrow_mut();
+                                    guard
+                                        .score_state_mut()
+                                        .and_then(|s| s.select_at_page_point(x, y).ok())
+                                        .flatten()
+                                };
+                                *dragging.borrow_mut() = hit.is_some();
+                            }
+                            let _ = weak.update(cx, |_, cx| cx.notify());
+                        }
+                    })
+                    .on_mouse_move({
+                        let state = state.clone();
+                        let weak = weak.clone();
+                        let bounds = self.canvas_bounds.clone();
+                        let dragging = self.dragging.clone();
+                        move |event: &gpui::MouseMoveEvent, _window: &mut Window, cx: &mut App| {
+                            if !*dragging.borrow() || !event.dragging() {
+                                return;
+                            }
+                            let wx = (event.position.x / px(1.0)) as f64;
+                            let wy = (event.position.y / px(1.0)) as f64;
+                            if let Some((x, _)) = score_page_point(&state, &bounds, wx, wy) {
+                                let mut guard = state.borrow_mut();
+                                if let Some(score) = guard.score_state_mut() {
+                                    let _ = score.drag_selected_to_page_x(x);
+                                }
+                            }
+                            let _ = weak.update(cx, |_, cx| cx.notify());
+                        }
+                    })
+                    .on_mouse_up(gpui::MouseButton::Left, {
+                        let dragging = self.dragging.clone();
+                        move |_: &gpui::MouseUpEvent, _: &mut Window, _: &mut App| {
+                            *dragging.borrow_mut() = false;
+                        }
+                    })
+                    .on_mouse_up_out(gpui::MouseButton::Left, {
+                        let dragging = self.dragging.clone();
+                        move |_: &gpui::MouseUpEvent, _: &mut Window, _: &mut App| {
+                            *dragging.borrow_mut() = false;
+                        }
+                    })
+                    .on_scroll({
+                        let state = state.clone();
+                        let weak = weak.clone();
+                        move |event: &gpui::ScrollEvent, _window: &mut Window, cx: &mut App| {
+                            let (dx, dy) = match event.delta {
+                                gpui::ScrollDelta::Lines(p) => {
+                                    (p.x as f64 * 48.0, p.y as f64 * 48.0)
+                                }
+                                gpui::ScrollDelta::Pixels(p) => {
+                                    ((p.x / px(1.0)) as f64, (p.y / px(1.0)) as f64)
+                                }
+                            };
+                            let (dx, dy) = if event.modifiers.shift {
+                                (dy, 0.0)
+                            } else {
+                                (dx, dy)
+                            };
+                            if dx == 0.0 && dy == 0.0 {
+                                return;
+                            }
+                            {
+                                let mut guard = state.borrow_mut();
+                                if let Some(score) = guard.score_state_mut() {
+                                    score.scroll_view_by(dx, dy);
+                                }
+                            }
+                            let _ = weak.update(cx, |_, cx| cx.notify());
+                        }
+                    })
+                    .child(score_canvas),
+            )
     }
 }
 
@@ -878,6 +1398,8 @@ pub enum PanelKind {
     DawPluginRack,
     /// DAW ビット低減 FX。
     DawBitReduction,
+    /// Retro パネル（ピアノロール＋SFZ＋ビット低減）。
+    RetroView,
     /// 後続タスク／未実装のプレースホルダ。
     Placeholder,
 }
@@ -893,6 +1415,7 @@ pub fn panel_kind(panel_id: &str) -> PanelKind {
         "daw-piano-roll" => PanelKind::DawPianoRoll,
         "daw-plugin-rack" => PanelKind::DawPluginRack,
         "daw-bit-reduction" => PanelKind::DawBitReduction,
+        "retro-view" => PanelKind::RetroView,
         _ => PanelKind::Placeholder,
     }
 }
@@ -1120,6 +1643,7 @@ impl Render for DawPianoRollPanel {
 /// プラグインラックパネル（Inspector）。
 pub struct DawPluginRackPanel {
     state: SharedState,
+    message: Rc<RefCell<String>>,
     focus_handle: FocusHandle,
 }
 
@@ -1127,6 +1651,7 @@ impl DawPluginRackPanel {
     fn new(state: SharedState, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             state,
+            message: Rc::new(RefCell::new(String::new())),
             focus_handle: cx.focus_handle(),
         }
     }
@@ -1185,6 +1710,11 @@ impl Render for DawPluginRackPanel {
                     )),
                     Err(e) => lines.push(format!("レイテンシ取得失敗: {e}")),
                 }
+                match daw.sfz_path() {
+                    Some(path) => lines.push(format!("SFZ 音源: {}", path.display())),
+                    None => lines
+                        .push("SFZ 音源: 未指定（ノート再生には .sfz の設定が必要です）".into()),
+                }
                 if let Some(err) = daw.last_error() {
                     lines.push(format!("エラー: {err}"));
                 }
@@ -1228,7 +1758,28 @@ impl Render for DawPluginRackPanel {
                 &tokens,
                 false,
                 command_click!(state, weak, "daw.recover_plugin"),
+            ))
+            .child(tool_button(
+                "daw-open-sfz",
+                "SFZを開く",
+                &tokens,
+                false,
+                open_file_click!(
+                    state,
+                    weak,
+                    self.message.clone(),
+                    "SFZ 音源を開く",
+                    |s: &mut ShellState, p: &std::path::Path| s.set_daw_sfz_file(p)
+                ),
+            ))
+            .child(tool_button(
+                "daw-clear-sfz",
+                "SFZ解除",
+                &tokens,
+                false,
+                command_click!(state, weak, "daw.clear_sfz"),
             ));
+        let message = self.message.borrow().clone();
         div()
             .id("daw-plugin-rack-panel")
             .track_focus(&self.focus_handle)
@@ -1239,11 +1790,18 @@ impl Render for DawPluginRackPanel {
             .child(panel_header("プラグイン", &tokens, None))
             .child(body)
             .child(div().px_4().pb_2().child(buttons))
-            .child(div().px_4().child(text_label(
-                "CLAP 優先の隔離ホスト。状態保存／復旧はコマンド経由です。",
-                &tokens,
-                TextKind::Muted,
-            )))
+            .child(if message.is_empty() {
+                div().px_4().child(text_label(
+                    "CLAP 優先の隔離ホスト。SFZ 再生は外部 sfizz_render 経由です。",
+                    &tokens,
+                    TextKind::Muted,
+                ))
+            } else {
+                div()
+                    .px_4()
+                    .pb_2()
+                    .child(text_label(message, &tokens, TextKind::Muted))
+            })
     }
 }
 
@@ -1349,6 +1907,284 @@ impl Render for DawBitReductionPanel {
     }
 }
 
+/// Retro パネル（Center）: ピアノロール MIDI＋SFZ 音源＋ビット低減。
+pub struct RetroViewPanel {
+    state: SharedState,
+    message: Rc<RefCell<String>>,
+    focus_handle: FocusHandle,
+}
+
+impl RetroViewPanel {
+    fn new(state: SharedState, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            state,
+            message: Rc::new(RefCell::new(String::new())),
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl EventEmitter<PanelEvent> for RetroViewPanel {}
+
+impl Focusable for RetroViewPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl BasePanel for RetroViewPanel {
+    fn panel_name(&self) -> &'static str {
+        "RetroViewPanel"
+    }
+}
+
+impl Panel for RetroViewPanel {
+    fn tab_name(&self, _cx: &App) -> Option<gpui::SharedString> {
+        Some("Retro".into())
+    }
+    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        "Retro"
+    }
+}
+
+impl Render for RetroViewPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (tokens, lines, rects, selected_note, max_tick, bit_on) = {
+            let guard = self.state.borrow();
+            let tokens = ThemeTokens::for_theme(guard.theme());
+            let mut lines = Vec::new();
+            let mut rects = Vec::new();
+            let mut selected_note = None;
+            let mut max_tick = 1_920_i64;
+            let mut bit_on = false;
+            if let Some(retro) = guard.retro_state() {
+                let notes = retro.notes();
+                selected_note = retro.selected_note();
+                let max_end = notes.iter().map(|n| n.end_tick().get()).max().unwrap_or(0);
+                max_tick = ((max_end + 480).max(1_920) + 479) / 480 * 480;
+                let viewport = PianoRollViewport {
+                    min_tick: 0,
+                    max_tick,
+                    min_pitch: PIANO_ROLL_MIN_PITCH,
+                    max_pitch: PIANO_ROLL_MAX_PITCH,
+                    width: PIANO_ROLL_VIEW_WIDTH,
+                    height: PIANO_ROLL_VIEW_HEIGHT,
+                };
+                rects = layout_notes(&notes, &viewport);
+                lines.push(format!(
+                    "ノート {} / 選択 {} / 表示 {}",
+                    notes.len(),
+                    selected_note
+                        .map(|id| id.as_u64().to_string())
+                        .unwrap_or_else(|| "なし".into()),
+                    rects.len()
+                ));
+                lines.push(format!(
+                    "Undo可 {} / Redo可 {}",
+                    retro.can_undo(),
+                    retro.can_redo()
+                ));
+                match retro.sfz_path() {
+                    Some(path) => lines.push(format!("SFZ 音源: {}", path.display())),
+                    None => lines
+                        .push("SFZ 音源: 未指定（ノート再生には .sfz の設定が必要です）".into()),
+                }
+                match retro.bit_reduction() {
+                    Some(p) => {
+                        bit_on = true;
+                        lines.push(format!(
+                            "ビット低減: ON ({} bit / {} Hz)",
+                            p.bit_depth, p.target_sample_rate
+                        ));
+                    }
+                    None => lines.push("ビット低減: OFF".into()),
+                }
+                if let Some(err) = retro.last_error() {
+                    lines.push(format!("エラー: {err}"));
+                }
+            } else {
+                lines.push("Retro コンテナ未初期化".into());
+            }
+            (tokens, lines, rects, selected_note, max_tick, bit_on)
+        };
+        let weak = cx.weak_entity();
+        let state = self.state.clone();
+        let canvas_tokens = tokens;
+        let canvas_rects = rects;
+        let canvas_selected = selected_note;
+        let canvas_max_tick = max_tick;
+        let piano_canvas = canvas(
+            move |_bounds, _window, _cx| {
+                (
+                    canvas_rects,
+                    canvas_selected,
+                    canvas_max_tick,
+                    canvas_tokens,
+                )
+            },
+            move |bounds, (rects, selected, max_tick, tokens), window, _cx| {
+                window.paint_quad(fill(bounds, rgb(tokens.background)));
+                let rows = (PIANO_ROLL_MAX_PITCH - PIANO_ROLL_MIN_PITCH + 1) as f32;
+                for pitch in PIANO_ROLL_MIN_PITCH..=PIANO_ROLL_MAX_PITCH {
+                    if matches!(pitch % 12, 1 | 3 | 6 | 8 | 10) {
+                        let row_from_top = (PIANO_ROLL_MAX_PITCH - pitch) as f32;
+                        let y = bounds.top() + bounds.size.height * (row_from_top / rows);
+                        let height = bounds.size.height * (1.0 / rows);
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(bounds.left(), y),
+                                size: size(bounds.size.width, height),
+                            },
+                            rgb(tokens.surface_alt),
+                        ));
+                    }
+                }
+                let span = max_tick.max(1) as f32;
+                let mut tick = 0_i64;
+                while tick <= max_tick {
+                    let x = bounds.left() + bounds.size.width * (tick as f32 / span);
+                    let thickness = if tick % 1_920 == 0 { px(2.0) } else { px(1.0) };
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: point(x, bounds.top()),
+                            size: size(thickness, bounds.size.height),
+                        },
+                        rgb(tokens.border),
+                    ));
+                    tick += 480;
+                }
+                for rect in rects.iter() {
+                    let x = bounds.left()
+                        + bounds.size.width * ((rect.x / PIANO_ROLL_VIEW_WIDTH) as f32);
+                    let y = bounds.top()
+                        + bounds.size.height * ((rect.y / PIANO_ROLL_VIEW_HEIGHT) as f32);
+                    let width = (bounds.size.width * ((rect.width / PIANO_ROLL_VIEW_WIDTH) as f32))
+                        .max(px(2.0));
+                    let height = (bounds.size.height
+                        * ((rect.height / PIANO_ROLL_VIEW_HEIGHT) as f32))
+                        .max(px(2.0));
+                    let color = if selected == Some(rect.id) {
+                        tokens.accent
+                    } else {
+                        tokens.playhead
+                    };
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: point(x, y),
+                            size: size(width, height),
+                        },
+                        rgb(color),
+                    ));
+                }
+            },
+        );
+        let mut body = div().px_4().py_2().flex().flex_col().gap_1();
+        for line in lines {
+            body = body.child(text_label(line, &tokens, TextKind::Body));
+        }
+        let buttons = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .child(tool_button(
+                "retro-add-note",
+                "ノート追加",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "retro.add_note"),
+            ))
+            .child(tool_button(
+                "retro-delete-note",
+                "ノート削除",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "retro.delete_note"),
+            ))
+            .child(tool_button(
+                "retro-undo",
+                "元に戻す",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "retro.undo"),
+            ))
+            .child(tool_button(
+                "retro-redo",
+                "やり直し",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "retro.redo"),
+            ))
+            .child(tool_button(
+                "retro-play",
+                "再生",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "transport.play"),
+            ))
+            .child(tool_button(
+                "retro-stop",
+                "停止",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "transport.stop"),
+            ))
+            .child(tool_button(
+                "retro-open-sfz",
+                "SFZを開く",
+                &tokens,
+                false,
+                open_file_click!(
+                    state.clone(),
+                    weak.clone(),
+                    self.message.clone(),
+                    "SFZ 音源を開く",
+                    |s: &mut ShellState, p: &std::path::Path| s.set_retro_sfz_file(p)
+                ),
+            ))
+            .child(tool_button(
+                "retro-clear-sfz",
+                "SFZ解除",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "retro.clear_sfz"),
+            ))
+            .child(tool_button(
+                "retro-toggle-bit-reduction",
+                if bit_on {
+                    "ビット低減 OFF"
+                } else {
+                    "ビット低減 ON"
+                },
+                &tokens,
+                bit_on,
+                command_click!(state, weak, "retro.toggle_bit_reduction"),
+            ));
+        let message = self.message.borrow().clone();
+        div()
+            .id("retro-view-panel")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(tokens.background))
+            .child(panel_header("Retro", &tokens, None))
+            .child(div().px_4().pt_2().child(buttons))
+            .child(body)
+            .child(div().flex_1().min_h(px(280.0)).child(piano_canvas))
+            .child(div().px_4().pb_2().child(text_label(
+                if message.is_empty() {
+                    "ピアノロール MIDI＋SFZ 音源（外部 sfizz_render）＋ビット低減。ノート再生には SFZ の設定が必要です。"
+                        .to_string()
+                } else {
+                    message
+                },
+                &tokens,
+                TextKind::Muted,
+            )))
+    }
+}
+
 /// 後続タスクで実装されるコンテナのプレースホルダパネル。
 pub struct PlaceholderPanel {
     name: &'static str,
@@ -1433,6 +2269,7 @@ struct PanelWeaks {
     daw_piano_roll: Option<WeakEntity<DawPianoRollPanel>>,
     daw_plugin_rack: Option<WeakEntity<DawPluginRackPanel>>,
     daw_bit_reduction: Option<WeakEntity<DawBitReductionPanel>>,
+    retro_view: Option<WeakEntity<RetroViewPanel>>,
 }
 
 /// DockArea シェル。
@@ -1498,6 +2335,11 @@ impl ShellView {
             PanelKind::DawBitReduction => {
                 let panel = cx.new(|cx| DawBitReductionPanel::new(state.clone(), window, cx));
                 weaks.daw_bit_reduction = Some(panel.downgrade());
+                panel_handle(panel)
+            }
+            PanelKind::RetroView => {
+                let panel = cx.new(|cx| RetroViewPanel::new(state.clone(), window, cx));
+                weaks.retro_view = Some(panel.downgrade());
                 panel_handle(panel)
             }
             PanelKind::Placeholder => {
@@ -1622,10 +2464,14 @@ impl ShellView {
         if let Some(w) = &self.panel_weaks.daw_bit_reduction {
             let _ = w.update(cx, |_, cx| cx.notify());
         }
+        if let Some(w) = &self.panel_weaks.retro_view {
+            let _ = w.update(cx, |_, cx| cx.notify());
+        }
     }
 
-    /// 再生位置を進めるポンプ（音声はエンジンのバッファ再生で処理し、
-    /// 実デバイス出力は行わない。位置・波形表示の進行確認用）。
+    /// 再生位置を進めるポンプ。実時間出力接続時は位置同期のみ行い
+    /// （レンダとデバイス出力はポンプスレッド／cpal コールバック）、
+    /// 未接続時はエンジンのバッファ再生で位置を進める。
     fn start_pump(&mut self, cx: &mut Context<Self>) {
         if self.pump_running {
             return;
@@ -1658,6 +2504,9 @@ impl ShellView {
                         let _ = w.update(cx, |_, cx| cx.notify());
                     }
                     if let Some(w) = &weaks.daw_bit_reduction {
+                        let _ = w.update(cx, |_, cx| cx.notify());
+                    }
+                    if let Some(w) = &weaks.retro_view {
                         let _ = w.update(cx, |_, cx| cx.notify());
                     }
                     if !playing {

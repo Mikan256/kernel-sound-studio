@@ -856,6 +856,14 @@ impl Editor {
         &self.history
     }
 
+    /// ドキュメントを丸ごと差し替える（プロジェクト読込専用。履歴は空に戻る）。
+    /// 呼び出し側は事前に参照整合性・ハッシュ検証を通したドキュメントを渡すこと。
+    pub fn load_document(&mut self, document: Document) {
+        let capacity = self.history.capacity();
+        self.document = document;
+        self.history = History::with_capacity(capacity);
+    }
+
     /// コマンドを実行する。
     pub fn execute(&mut self, cmd: Command) -> Result<()> {
         self.history.execute(&mut self.document, cmd)

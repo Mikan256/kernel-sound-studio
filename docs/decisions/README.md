@@ -13,3 +13,4 @@
 | [ADR-0005](0005-non-destructive-media-time-tempo-command-undo.md) | 非破壊メディア、時間/テンポ、コマンド Undo | Accepted |
 | [ADR-0006](0006-licensing.md) | ライセンス方針（依存・フォント・プラグイン SDK・外部エングレーバ） | Accepted |
 | [ADR-0007](0007-audio-engine-sfz-clap.md) | 音声エンジンと SFZ/CLAP 統合（sfizz スパイク結果） | Accepted |
+| [ADR-0008](0008-sfz-playback-sfizz-render-worker.md) | SFZ 再生統合（外部 sfizz_render ワーカー）と Retro ワークフロー | Accepted |

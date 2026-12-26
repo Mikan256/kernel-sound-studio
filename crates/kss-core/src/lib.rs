@@ -9,9 +9,11 @@
 
 pub mod command;
 pub mod error;
+pub mod fileio;
 pub mod hash;
 pub mod media;
 pub mod model;
+pub mod project;
 pub mod time;
 
 pub use command::{Command, Editor, History};

@@ -158,10 +158,10 @@ pub fn read_wav_file(path: &std::path::Path) -> Result<AudioBuffer> {
     decode_wav(&bytes)
 }
 
-/// バッファを WAV ファイルへ書き出す。
+/// バッファを WAV ファイルへ書き出す（既存ファイルを壊さない原子的書き込み）。
 pub fn write_wav_file_pcm16(path: &std::path::Path, buffer: &AudioBuffer) -> Result<()> {
-    std::fs::write(path, encode_wav_pcm16(buffer)).map_err(|source| EngineError::Io {
-        path: path.to_path_buf(),
-        source,
+    kss_core::fileio::atomic_write(path, &encode_wav_pcm16(buffer)).map_err(|e| match e {
+        kss_core::CoreError::WriteIo { path, source } => EngineError::Io { path, source },
+        other => EngineError::Core(other),
     })
 }

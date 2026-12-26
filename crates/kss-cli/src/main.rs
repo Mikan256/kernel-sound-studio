@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use kss_core::hash::{sha256, to_hex};
 use kss_engine::error::{EngineError, Result};
 use kss_engine::{
-    ProcessParams, encode_wav_pcm16, read_wav_file, reference_tone, render_processed,
+    MidiEvent, MidiEventKind, ProcessParams, SfzRenderer, encode_wav_pcm16, read_wav_file,
+    reference_tone, render_processed,
 };
 
 const USAGE: &str = "\
@@ -17,6 +18,7 @@ kss-cli — Kernel Sound Studio headless renderer
 
 USAGE:
   kss-cli render [OPTIONS]
+  kss-cli sfz-render --sfz <sfz> [OPTIONS]
   kss-cli --version
 
 OPTIONS for render:
@@ -32,6 +34,15 @@ OPTIONS for render:
   --channels <n>         Channels, 1 or 2 (default: 2)
   --duration <frames>    Tone length in frames (default: 48000)
   --frequency <hz>       Tone frequency in Hz (default: 440)
+
+OPTIONS for sfz-render (external sfizz_render; set KSS_SFIZZ_RENDER or PATH):
+  --sfz <sfz>            SFZ instrument file (required)
+  --output <wav>         Output WAV path (default: kss-sfz.wav)
+  --frames <n>           Output length in frames (default: 48000)
+  --sample-rate <hz>     Output sample rate (default: 48000)
+  --note <0..127>        MIDI note number (default: 60)
+  --velocity <1..127>    MIDI velocity (default: 100)
+  --note-length <frames> Note-on duration in frames (default: frames/2)
   -h, --help             Show this help
 ";
 
@@ -138,6 +149,117 @@ fn parse_render(mut args: impl Iterator<Item = String>) -> Result<Option<RenderA
     Ok(Some(out))
 }
 
+#[derive(Debug, Clone)]
+struct SfzRenderArgs {
+    sfz: PathBuf,
+    output: PathBuf,
+    frames: u64,
+    sample_rate: u32,
+    note: u8,
+    velocity: u8,
+    note_length: Option<u64>,
+}
+
+impl Default for SfzRenderArgs {
+    fn default() -> Self {
+        Self {
+            sfz: PathBuf::new(),
+            output: PathBuf::from("kss-sfz.wav"),
+            frames: 48_000,
+            sample_rate: 48_000,
+            note: 60,
+            velocity: 100,
+            note_length: None,
+        }
+    }
+}
+
+fn parse_sfz_render(mut args: impl Iterator<Item = String>) -> Result<Option<SfzRenderArgs>> {
+    let mut out = SfzRenderArgs::default();
+    while let Some(arg) = args.next() {
+        if arg == "-h" || arg == "--help" {
+            print!("{USAGE}");
+            return Ok(None);
+        }
+        let (flag, inline_value) = match arg.split_once('=') {
+            Some((f, v)) => (f.to_string(), Some(v.to_string())),
+            None => (arg.clone(), None),
+        };
+        let mut value = || -> Result<String> {
+            if let Some(v) = inline_value.clone() {
+                return Ok(v);
+            }
+            args.next()
+                .ok_or_else(|| invalid(format!("{flag} requires a value")))
+        };
+        match flag.as_str() {
+            "--sfz" => out.sfz = PathBuf::from(value()?),
+            "--output" => out.output = PathBuf::from(value()?),
+            "--frames" => out.frames = parse_u64(&flag, &value()?)?,
+            "--sample-rate" => {
+                let v = parse_u64(&flag, &value()?)?;
+                out.sample_rate = u32::try_from(v)
+                    .map_err(|_| invalid("--sample-rate out of range".to_string()))?;
+            }
+            "--note" => {
+                let v = parse_u64(&flag, &value()?)?;
+                out.note = u8::try_from(v)
+                    .map_err(|_| invalid("--note must be in 0..=127".to_string()))?;
+                if out.note > 127 {
+                    return Err(invalid("--note must be in 0..=127".to_string()));
+                }
+            }
+            "--velocity" => {
+                let v = parse_u64(&flag, &value()?)?;
+                out.velocity = u8::try_from(v)
+                    .map_err(|_| invalid("--velocity must be in 1..=127".to_string()))?;
+                if out.velocity == 0 || out.velocity > 127 {
+                    return Err(invalid("--velocity must be in 1..=127".to_string()));
+                }
+            }
+            "--note-length" => out.note_length = Some(parse_u64(&flag, &value()?)?),
+            other => return Err(invalid(format!("unknown option {other}"))),
+        }
+    }
+    Ok(Some(out))
+}
+
+fn render_sfz(args: SfzRenderArgs) -> Result<()> {
+    let renderer = SfzRenderer::new(&args.sfz)?;
+    let note_off = args.note_length.unwrap_or(args.frames / 2);
+    let events = vec![
+        MidiEvent {
+            sample: kss_core::SamplePos(0),
+            kind: MidiEventKind::NoteOn {
+                note: args.note,
+                velocity: args.velocity,
+            },
+        },
+        MidiEvent {
+            sample: kss_core::SamplePos(note_off.min(i64::MAX as u64) as i64),
+            kind: MidiEventKind::NoteOff { note: args.note },
+        },
+    ];
+    let rendered = renderer.render_events(args.sample_rate, 2, &events, args.frames)?;
+    let bytes = encode_wav_pcm16(&rendered);
+    std::fs::write(&args.output, &bytes).map_err(|source| EngineError::Io {
+        path: args.output.clone(),
+        source,
+    })?;
+    println!(
+        "output={} frames={} sample_rate={} channels={} peak={:.6} rms={:.6} bytes={} sha256={}",
+        args.output.display(),
+        rendered.frames(),
+        rendered.sample_rate(),
+        rendered.channels(),
+        rendered.peak(),
+        rendered.rms(),
+        bytes.len(),
+        to_hex(&sha256(&bytes)),
+    );
+    Ok(())
+}
+
 fn render(args: RenderArgs) -> Result<()> {
     let source = if let Some(input) = &args.input {
         read_wav_file(input)?
@@ -201,8 +323,14 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        "sfz-render" => {
+            if let Some(parsed) = parse_sfz_render(args)? {
+                render_sfz(parsed)?;
+            }
+            Ok(())
+        }
         other => Err(invalid(format!(
-            "unknown command {other:?} (expected `render`)"
+            "unknown command {other:?} (expected `render` or `sfz-render`)"
         ))),
     }
 }
