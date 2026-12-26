@@ -79,6 +79,76 @@ fn golden_subset_fixture_snapshot_is_deterministic() {
 }
 
 #[test]
+fn justify_systems_fills_content_width_and_keeps_new_golden() {
+    let score = fixture_score();
+    let legacy = LayoutOptions::default();
+    let justified = LayoutOptions {
+        justify_systems: true,
+        ..LayoutOptions::default()
+    };
+    let a = layout_score(&score, &legacy);
+    let b = layout_score(&score, &justified);
+    assert_eq!(b.snapshot(), layout_score(&score, &justified).snapshot());
+    let content_right = justified.page_width - justified.margin_right;
+    let first_part = b.measures[0].part_id;
+    for sys in &b.systems {
+        let mut measures: Vec<_> = b
+            .measures
+            .iter()
+            .filter(|m| m.system == sys.index && m.part_id == first_part)
+            .collect();
+        measures.sort_by_key(|m| m.index);
+        assert!(!measures.is_empty());
+        let last = measures.last().unwrap();
+        assert!(
+            (last.x + last.width - content_right).abs() < 0.01,
+            "system {} justified right edge {} != {}",
+            sys.index,
+            last.x + last.width,
+            content_right
+        );
+        let justified_width: f64 = measures.iter().map(|m| m.width).sum();
+        let legacy_width: f64 = a
+            .measures
+            .iter()
+            .filter(|m| m.system == sys.index && m.part_id == first_part)
+            .map(|m| m.width)
+            .sum();
+        assert!(justified_width > legacy_width, "extra width distributed");
+    }
+    // 既存フラグ false の snapshot は変化しない。
+    assert_eq!(
+        a.snapshot(),
+        layout_score(&score, &LayoutOptions::default()).snapshot()
+    );
+
+    let golden_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/justified_layout.golden"
+    );
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(golden_path, b.snapshot()).unwrap();
+    }
+    let actual = normalize_newlines(&b.snapshot());
+    let expected = normalize_newlines(&std::fs::read_to_string(golden_path).unwrap_or_default());
+    if actual != expected {
+        for (i, (x, y)) in actual.lines().zip(expected.lines()).enumerate() {
+            if x != y {
+                panic!(
+                    "justified golden mismatch at line {}:\n actual: {x}\n expect: {y}",
+                    i + 1
+                );
+            }
+        }
+        panic!(
+            "justified golden length mismatch: actual {} lines, expect {} lines",
+            actual.lines().count(),
+            expected.lines().count()
+        );
+    }
+}
+
+#[test]
 fn engraving_features_are_present_in_fixture_layout() {
     let score = fixture_score();
     let layout = layout_score(&score, &LayoutOptions::default());

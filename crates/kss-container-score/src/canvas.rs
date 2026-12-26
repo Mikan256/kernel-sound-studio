@@ -22,13 +22,16 @@
 //! そのままエミュサイズとしてシェーピングし、原点は配置済みグリフの
 //! 左端・ベースライン（`x` / `y`）に置く。
 
+use std::cell::RefCell;
+
 use gpui::{
-    App, Bounds, DecorationRun, Font, Hsla, Pixels, TextAlign, TextRun, Window, fill, font, point,
-    px, rgb, size,
+    App, Bounds, DecorationRun, Font, Hsla, PathBuilder, Pixels, TextAlign, TextRun, Window, fill,
+    font, point, px, rgb, size,
 };
 use kss_score_layout::{GlyphRole, LayoutCursor, LayoutResult, LineKind, PlacedGlyph, TextRole};
 use kss_score_model::ScoreNoteId;
-use kss_ui::ThemeTokens;
+use kss_ui::{FONT_UI, ThemeTokens};
+use ttf_parser::{Face, OutlineBuilder};
 
 use crate::state::ScoreEditorState;
 use crate::viewport::ScoreView;
@@ -167,28 +170,89 @@ fn paint_text(
     );
 }
 
+thread_local! {
+    /// 同梱 Bravura (OFL) のパース結果。SMuFL グリフは GPUI のテキスト
+    /// フォールバック（Latin 'm' を持つフォントのみを主書体に許可する）を
+    /// 経由せず、OTF アウトラインを直接 Canvas の Path として塗る。
+    static BRAVURA_FACE: RefCell<Option<Face<'static>>> =
+        RefCell::new(Face::parse(crate::font::BRAVURA_FONT_BYTES, 0).ok());
+}
+
+struct GpuiOutline<'a> {
+    path: &'a mut PathBuilder,
+    x: f32,
+    baseline_y: f32,
+    unit_scale: f32,
+}
+
+impl GpuiOutline<'_> {
+    fn map(&self, gx: f32, gy: f32) -> gpui::Point<Pixels> {
+        point(
+            px(self.x + gx * self.unit_scale),
+            px(self.baseline_y - gy * self.unit_scale),
+        )
+    }
+}
+
+impl OutlineBuilder for GpuiOutline<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.path.move_to(self.map(x, y));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.path.line_to(self.map(x, y));
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.path.curve_to(self.map(x, y), self.map(x1, y1));
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.path
+            .cubic_bezier_to(self.map(x, y), self.map(x1, y1), self.map(x2, y2));
+    }
+    fn close(&mut self) {
+        self.path.close();
+    }
+}
+
+/// Bravura OTF のグリフアウトラインを直接 Path として塗る。
+/// 成功したら true、フェイス/グリフ不在なら false（符頭は矩形代替）。
 fn paint_glyph(
     window: &mut Window,
-    cx: &mut App,
     glyph: &PlacedGlyph,
     x: f32,
     baseline_y: f32,
     scale: f32,
     color: Hsla,
-) {
-    let mut buf = [0u8; 4];
-    let text = glyph.code.encode_utf8(&mut buf);
-    paint_text(
-        window,
-        cx,
-        text,
-        x,
-        baseline_y,
-        (glyph.em_px as f32 * scale).max(1.0),
-        kss_score_layout::BRAVURA_FONT_NAME,
-        false,
-        color,
-    );
+) -> bool {
+    BRAVURA_FACE.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(face) = borrow.as_ref() else {
+            return false;
+        };
+        let Some(glyph_id) = face.glyph_index(glyph.code) else {
+            return false;
+        };
+        let units_per_em = face.units_per_em() as f32;
+        if units_per_em <= 0.0 {
+            return false;
+        }
+        let font_size = (glyph.em_px as f32 * scale).max(1.0);
+        let mut builder = PathBuilder::fill();
+        let mut outline = GpuiOutline {
+            path: &mut builder,
+            x,
+            baseline_y,
+            unit_scale: font_size / units_per_em,
+        };
+        if face.outline_glyph(glyph_id, &mut outline).is_none() {
+            return false;
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+            true
+        } else {
+            false
+        }
+    })
 }
 
 /// Canvas に 1 ページを描く。`bounds` は描画可能領域。
@@ -219,17 +283,10 @@ pub fn paint_score_canvas(
     let page_x = transform.origin_x as f32;
     let page_y = transform.origin_y as f32;
 
-    let paper = if tokens.background == 0x11131a {
-        0xf7f3e8
-    } else {
-        0xffffff
-    };
-    let ink = if paper == 0xf7f3e8 {
-        0x1a1a1a
-    } else {
-        0x1c2030
-    };
-    let ledger_ink = 0x5a5a5a;
+    // A Console: 譜面ページはテーマの `--raised` 面、罫線・本文はトークンに従う。
+    let paper = tokens.surface_alt;
+    let ink = tokens.text;
+    let ledger_ink = tokens.text_muted;
 
     let tx = |x: f64| page_x + x as f32 * scale;
     let ty = |y: f64| page_y + y as f32 * scale;
@@ -312,9 +369,9 @@ pub fn paint_score_canvas(
         }
     }
 
-    // SMuFL グリフ。Bravura 未登録なら登録を試み（失敗しても panic しない）、
-    // 結果で実グリフ描画と矩形フォールバックを切り替える。
-    let bravura_registered = crate::font::ensure_bravura_font(cx);
+    // SMuFL グリフ: 同梱 Bravura の OTF アウトラインを Canvas Path へ直接描く。
+    // GPUI のテキストシェーピングは Latin 'm' を持たない SMuFL フォントを
+    // 主書体として採用しないため、字形は OTF から自前で取り出す。
     for g in &layout.glyphs {
         if g.page != data.page {
             continue;
@@ -323,22 +380,9 @@ pub fn paint_score_canvas(
             GlyphRole::Dynamic => tokens.accent,
             _ => ink,
         };
-        // 未登録時は SMuFL コードポイントを代替フォントでシェーピングしない
-        // （豆腐文字を避け、符頭だけ矩形で代替する）。
-        if bravura_registered {
-            paint_glyph(
-                window,
-                cx,
-                g,
-                tx(g.x),
-                ty(g.y),
-                scale,
-                color_u32_to_hsla(color),
-            );
-        }
-        // 符頭の矩形代替はフォント未登録時のみ。登録済みなら実 Bravura グリフを
-        // そのまま見せる（矩形で覆わない）。
-        if !bravura_registered && g.role == GlyphRole::Notehead {
+        let painted = paint_glyph(window, g, tx(g.x), ty(g.y), scale, color_u32_to_hsla(color));
+        // フォント／アウトライン不在時のみ符頭を矩形で代替する。
+        if !painted && g.role == GlyphRole::Notehead {
             let sp = layout.options.staff_space as f32 * scale;
             let cx_g = tx(g.x) + g.advance_px as f32 * scale * 0.5;
             let cy_g = ty(g.y);
@@ -358,16 +402,7 @@ pub fn paint_score_canvas(
         if t.page != data.page {
             continue;
         }
-        let paper_text = if paper == 0xffffff {
-            0x1c2030
-        } else {
-            0x222222
-        };
-        let col = if matches!(t.role, TextRole::Title) {
-            tokens.text
-        } else {
-            paper_text
-        };
+        let col = ink;
         paint_text(
             window,
             cx,
@@ -375,7 +410,7 @@ pub fn paint_score_canvas(
             tx(t.x),
             ty(t.y),
             (t.size_px as f32 * scale).max(6.0),
-            ".SystemUIFont",
+            FONT_UI,
             matches!(t.role, TextRole::Title),
             color_u32_to_hsla(col),
         );
@@ -393,7 +428,7 @@ pub fn paint_score_canvas(
             tx(n.x) - sp * 1.5,
             ty(n.y) + sp * 9.0,
             12.0_f32.max(sp * 1.2),
-            ".SystemUIFont",
+            FONT_UI,
             false,
             color_u32_to_hsla(tokens.accent),
         );
@@ -408,6 +443,56 @@ pub fn paint_score_canvas(
             let top = ty(sys.y) - 8.0 * scale;
             let bottom = ty(sys.y + sys.height) + 8.0 * scale;
             paint_quad(window, x - 1.5, top, 3.0, bottom - top, tokens.playhead);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ttf_parser::GlyphId;
+
+    #[derive(Default)]
+    struct CountingOutline {
+        segments: usize,
+    }
+
+    impl OutlineBuilder for CountingOutline {
+        fn move_to(&mut self, _: f32, _: f32) {
+            self.segments += 1;
+        }
+        fn line_to(&mut self, _: f32, _: f32) {
+            self.segments += 1;
+        }
+        fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+            self.segments += 1;
+        }
+        fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+            self.segments += 1;
+        }
+        fn close(&mut self) {
+            self.segments += 1;
+        }
+    }
+
+    #[test]
+    fn bundled_bravura_outlines_smuel_glyphs_directly() {
+        let face = Face::parse(crate::font::BRAVURA_FONT_BYTES, 0).expect("parse Bravura OTF");
+        assert_eq!(face.units_per_em(), 1000);
+        for ch in [
+            kss_score_layout::smuel::cp::G_CLEF,
+            kss_score_layout::smuel::cp::F_CLEF,
+            kss_score_layout::smuel::cp::TIME_SIG_4,
+            kss_score_layout::smuel::cp::NOTEHEAD_BLACK,
+        ] {
+            let gid: GlyphId = face.glyph_index(ch).expect("SMuFL glyph in cmap");
+            let mut outline = CountingOutline::default();
+            assert!(face.outline_glyph(gid, &mut outline).is_some());
+            assert!(
+                outline.segments > 2,
+                "{ch:?} outline has {} segments",
+                outline.segments
+            );
         }
     }
 }

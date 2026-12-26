@@ -14,6 +14,7 @@ kss-score-xml = { path = "../kss-score-xml" }
 kss-ui = { path = "../kss-ui" }
 gpui = "=0.3.0"
 gpui-component = "=1.1.0"
+ttf-parser = "0.25"
 
 [lints]
 workspace = true

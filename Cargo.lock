@@ -3254,6 +3254,7 @@ dependencies = [
  "kss-score-model",
  "kss-score-xml",
  "kss-ui",
+ "ttf-parser",
 ]
 
 [[package]]

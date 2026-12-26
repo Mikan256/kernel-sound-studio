@@ -186,6 +186,33 @@ impl ShellState {
         Ok(state)
     }
 
+    /// GUI の DAW 初期表示用: タイムラインが空ならデモ音源（2 秒の基準トーン）を
+    /// 1 リージョンとして追加し、波形が見える初期状態を作る。
+    ///
+    /// ヘッドレスの `ShellState::new`／スモーク／テストは呼ばないため、
+    /// 既存のトラック数・リージョン数・ミックス期待値を変えない。
+    /// 追加後は保存済み基準指紋を更新し、起動直後を「保存済み」にする。
+    pub fn seed_daw_demo_timeline(&mut self) -> Result<()> {
+        if self.profile() != Some(ProfileId::Daw) {
+            return Ok(());
+        }
+        let has_regions = self
+            .daw_state()
+            .is_some_and(|d| !d.timeline_regions().is_empty());
+        if has_regions {
+            return Ok(());
+        }
+        let buffer = kss_engine::reference_tone(48_000, 2, 48_000, 330.0)
+            .map_err(|e| format!("demo tone generation failed: {e}"))?;
+        let bytes = kss_engine::encode_wav_pcm16(&buffer);
+        let daw = self
+            .daw_state_mut()
+            .ok_or_else(|| "DAW container not initialized".to_string())?;
+        daw.import_wav_new_track("Demo Tone.wav", bytes, SamplePos::ZERO)?;
+        self.saved_fingerprint = Some(self.content_fingerprint());
+        Ok(())
+    }
+
     /// コンテナホストへの参照。
     pub fn host(&self) -> &ContainerHost {
         &self.host
@@ -1530,6 +1557,43 @@ impl fmt::Display for ShellState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seed_daw_demo_timeline_adds_visible_audio_region_and_stays_clean() {
+        let mut state = ShellState::new(ProfileId::Daw).unwrap();
+        let tracks_before = state.daw_state().unwrap().timeline_tracks().len();
+        let regions_before = state.daw_state().unwrap().timeline_regions().len();
+        state.seed_daw_demo_timeline().unwrap();
+        let daw = state.daw_state().unwrap();
+        assert_eq!(daw.timeline_regions().len(), regions_before + 1);
+        assert_eq!(daw.timeline_tracks().len(), tracks_before + 1);
+        let demo = daw
+            .timeline_regions()
+            .into_iter()
+            .find(|r| r.name == "Demo Tone.wav")
+            .expect("demo audio region");
+        assert!(!demo.is_midi);
+        assert_eq!(demo.length_samples, 48_000);
+        assert!(
+            !state.has_unsaved_hint(),
+            "demo seed updates saved baseline"
+        );
+        // 2 回目は既にリージョンがあるため追加しない。
+        state.seed_daw_demo_timeline().unwrap();
+        assert_eq!(
+            state.daw_state().unwrap().timeline_regions().len(),
+            regions_before + 1
+        );
+    }
+
+    #[test]
+    fn seed_daw_demo_timeline_is_noop_outside_daw() {
+        let mut score = ShellState::new(ProfileId::Score).unwrap();
+        score.seed_daw_demo_timeline().unwrap();
+        assert!(score.daw_state().is_none());
+        let mut retro = ShellState::new(ProfileId::Retro).unwrap();
+        retro.seed_daw_demo_timeline().unwrap();
+    }
 
     #[test]
     fn daw_profile_does_not_load_score_assets() {

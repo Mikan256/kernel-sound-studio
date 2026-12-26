@@ -15,6 +15,7 @@
 - **T24：リアルタイム音声＋MIDI／画面鍵盤の検証確定**として、cpal 実機テスト（再生位置進行・再生中シーク／ループ／音源差し替えのフェード経路・MIDI バイト列→試聴・停止位置固定・エラー無し）と画面鍵盤→実機 cpal の結合テストを `#[ignore]` 付きで確定し、スモークは `KSS_AUDIO_OUTPUT=cpal` 明示時に Null フォールバックや `has_error` を失敗として扱うようにしました（未設定時は従来どおり Null 継続）。自動確認の範囲と手順は [manual-checklist](docs/manual-checklist.md) の T24 節にまとめ、聴感と物理 MIDI キーボードでの発音は手動項目として残します。
 - **T25：実 SFZ CLAP ワーカー＋Retro パターンの検証確定**として、実 `sfizz.clap` × `kss-clap-worker` の非無音レンダ・状態保存→復元（初回と復元レンダの波形一致）・`sfizz_render` へのフォールバック・ワーカー異常終了/abort 時の隔離と明示エラー・不正 SFZ 後のホスト生存を自動テストで確定しました。Retro 16 ステップパターンの編集／Undo/Redo／プロジェクト v2 保存／CLAP 優先のパターン試聴（非無音）もテストとスモークで確認し、`KSS_SFIZZ_CLAP`／`KSS_CLAP_WORKER`／`KSS_SFIZZ_RENDER` を明示した検証実行では未解決や非 CLAP フォールバックを失敗として扱います。手順は [manual-checklist](docs/manual-checklist.md) の T25 節にまとめ、実機での聴感確認は手動項目として残します。
 - **T26：譜面入力・パート編集UXの検証確定**として、キーボード音符入力モード／画面パレット、パート名・略称と並べ替え、複数選択の一括削除／コピー／ペースト／nudge・縦ドラッグ音高変更、MusicXML 取込警告表示を、`kss-container-score` の E2E、`kss-app` の Score プロファイル E2E、Score スモーク、Verovio オラクル、全ワークスペーステストで確定しました。Wayland 実機でのキー入力・Shift クリック・矩形／縦ドラッグ・OS IME は [manual-checklist](docs/manual-checklist.md) の T26 節／手動項目に残します。
+- **T29：UI デザイン刷新（A Console / oxide-amber）**として、`kss-ui` のテーマトークン（Dark/Light/Retro 全 hex、型・余白・角丸・寸法・モーション、コントラスト単体テスト）、プリミティブ（状態付きボタン/タブ/バナー/空状態/エラーカード/fader/鍵盤）、同梱 UI 書体（IBM Plex Sans JP / Barlow Condensed / JetBrains Mono、OFL 1.1、起動時登録＋フォールバック）を実装しました。`kss-app` のトップバー／Dock 寸法／タイムライン／ミキサー／画面鍵盤／Score／Retro／プラグインエラー表示と、Score Canvas のトークン追従へ適用しています。T30 の実アプリ Wayland スクリーンショットレビューを反映し、Score の水平 justify/幅フィット/Bravura グリフ描画、DAW のデモ波形リージョン/構造化インスペクタ、Retro の SFZ バー/16 ステップパッド、画面鍵盤の連続形状と高コントラストラベル、トップバーのレスポンシブ化を行いました。詳細・フォント SHA-256・残課題は [docs/design-system.md](docs/design-system.md) を参照してください。T28 の `design/` 成果物はローカルのみ（`.gitignore` 済み）です。
 - **T27：配布・回帰検証・性能ベースラインの検証確定**として、Release ワークフロー（`workflow_dispatch`）で Linux tar.gz／Windows ZIP が生成・アップロードされ、両成果物の SHA-256 とアーカイブ内容（実行ファイル・`licenses/`、Linux は `kss-clap-worker`／sfizz バイナリ同梱）を確認しました。CI は全ジョブ（Linux/Windows の fmt／clippy／test、Wayland feature、ヘッドレス Wayland スクリーンショット、性能ベースライン）が成功し、Wayland スクリーンショット PNG（190603 bytes）の生成、性能ベースラインの `--mode check` 成功、全ワークスペーステスト（217 passed／0 failed／2 ignored）を確定しました。実機 Wayland／Windows／実オーディオの手動確認は [manual-checklist](docs/manual-checklist.md) の T27 節／手動項目に残します。
 - ロードマップは [docs/roadmap.md](docs/roadmap.md) を参照してください。
 - **T13：実 SFZ 再生統合＋Retro ワークフロー**として、`sfizz_render` を外部プロセスワーカーとして呼ぶ決定的オフライン SFZ 合成を `kss-engine` に接続し、DAW のノート再生と Retro プロファイル（実体コンテナ: ピアノロール MIDI＋SFZ 音源＋ビット低減）から SFZ を設定・再生できるようにしました。`sfizz.clap` の実ロードは現行ワークスペースの制約により未統合で、判断と検証制約は [ADR-0008](docs/decisions/0008-sfz-playback-sfizz-render-worker.md) に記録しています。SFZ 未指定・ファイル不在・`sfizz_render` 不在はそれぞれ明示エラーになります。`KSS_SFIZZ_RENDER` または `PATH` に `sfizz_render` がある環境では実 SFZ の非無音レンダをテスト／スモークで検証し、無い環境では理由付きでスキップします。実 `sfizz.clap` の製品ワーカー検証・実機聴取は未検証の制約として残ります。
@@ -33,6 +34,7 @@
 | ライセンス | OSS |
 | 譜面 | 一から作成＋MusicXML 記譜整形。レイアウトは純 Rust ヘッドレスで GPUI から分離 |
 | 音楽フォント | Bravura 1.392（OFL = SIL Open Font License 1.1、本体を `assets/fonts/` に同梱し Score プロファイル起動時に登録。出典・ハッシュは [docs/score-subset.md §10](docs/score-subset.md)） |
+| UI デザイン | A Console（oxide-amber）。トークン/プリミティブは `kss-ui`、UI 書体は IBM Plex Sans JP / Barlow Condensed / JetBrains Mono（OFL 1.1、`assets/fonts/` 同梱、全プロファイル登録。詳細は [docs/design-system.md](docs/design-system.md)） |
 | 外部エングレーバ | テスト用のみ（製品動作には組み込まない） |
 | 互換性基準 | MuseScore 往復（MusicXML のインポート／エクスポート往復） |
 | コアモデル | 非破壊メディア、時間／テンポモデル、コマンド方式 Undo |
@@ -98,6 +100,7 @@
 - [ADR-0010 配布形態と sfizz 同梱方針](docs/decisions/0010-distribution-and-sfizz-bundling.md)
 - [配布（distribution）](docs/distribution.md)
 - [パフォーマンスベースライン（performance）](docs/performance.md)
+- [デザインシステム（A Console / oxide-amber）](docs/design-system.md)
 - [手動検証チェックリスト（manual-checklist）](docs/manual-checklist.md)
 - [企画書（原文）](code_artifact.md)
 

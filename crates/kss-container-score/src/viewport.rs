@@ -142,11 +142,16 @@ pub struct CanvasTransform {
 
 impl CanvasTransform {
     /// 領域へページ全体をフィットさせる倍率（従来描画と同一）。
-    pub fn fit_scale(bounds_w: f64, bounds_h: f64, page_w: f64, page_h: f64) -> f64 {
-        if page_w <= 0.0 || page_h <= 0.0 || bounds_w <= 0.0 || bounds_h <= 0.0 {
+    /// 画面幅に合わせたフィット倍率（A Console Score）。
+    ///
+    /// ページ高さが表示領域を超える場合は幅フィットを優先し、縦はスクロール／
+    /// ページ切替で読む。ページ全体が収まる場合は従来どおり高さにも収まる。
+    /// 引数 `bounds_h` / `page_h` は互換のため保持する。
+    pub fn fit_scale(bounds_w: f64, _bounds_h: f64, page_w: f64, _page_h: f64) -> f64 {
+        if page_w <= 0.0 || bounds_w <= 0.0 {
             return 1.0;
         }
-        (bounds_w / page_w).min(bounds_h / page_h).max(0.05)
+        (bounds_w / page_w).max(0.05)
     }
 
     /// ビュー（ページ・スクロール・ズーム）から写像を作る。
@@ -163,8 +168,13 @@ impl CanvasTransform {
         let page_h = layout.options.page_height.max(1.0);
         let fit = Self::fit_scale(bounds_w, bounds_h, page_w, page_h);
         let scale = (fit * view.zoom.max(0.05)).max(0.05);
-        let base_x = bounds_x + (bounds_w - page_w * scale) * 0.5;
-        let base_y = bounds_y + (bounds_h - page_h * scale) * 0.5;
+        let base_x = bounds_x + (bounds_w - page_w * scale).max(0.0) * 0.5;
+        // 縦に収まらないときは中央寄せで上下を切らず、ページ上端から表示する。
+        let base_y = if page_h * scale > bounds_h {
+            bounds_y + (bounds_h - page_h * scale).min(0.0) * 0.0
+        } else {
+            bounds_y + (bounds_h - page_h * scale) * 0.5
+        };
         Self {
             origin_x: base_x - view.scroll_x * scale,
             origin_y: base_y - view.scroll_y * scale,
@@ -344,6 +354,24 @@ mod tests {
         let t0 = ScoreView::default().transform(0.0, 0.0, 900.0, 1200.0, &layout);
         assert_eq!(t0.to_canvas(0.0, 0.0), (0.0, 0.0));
         assert_eq!(t0.to_canvas(900.0, 1200.0), (900.0, 1200.0));
+    }
+
+    #[test]
+    fn fit_scale_prefers_width_and_tall_page_tops_out() {
+        let layout = empty_layout();
+        // 900x1200 のページを 700x500 の領域へ: 幅フィット = 700/900。
+        assert!(
+            (CanvasTransform::fit_scale(700.0, 500.0, 900.0, 1200.0) - 700.0 / 900.0).abs() < 1e-9
+        );
+        let t = ScoreView::default().transform(0.0, 0.0, 700.0, 500.0, &layout);
+        assert!((t.scale - 700.0 / 900.0).abs() < 1e-9);
+        assert_eq!(t.to_canvas(0.0, 0.0), (0.0, 0.0));
+        // ページ全体が収まる場合は中央寄せを維持する。
+        let centered = ScoreView::default().transform(0.0, 0.0, 900.0, 1200.0, &layout);
+        assert_eq!(centered.to_canvas(900.0, 1200.0), (900.0, 1200.0));
+        let wide = ScoreView::default().transform(0.0, 0.0, 1800.0, 1200.0, &layout);
+        assert!((wide.scale - 2.0).abs() < 1e-9);
+        assert!((wide.to_canvas(0.0, 0.0).0 - 0.0).abs() < 1e-9);
     }
 
     #[test]

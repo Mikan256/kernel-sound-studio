@@ -3,3 +3,5 @@
 /native/clap-worker/kss-clap-worker
 # T22 distribution outputs (scripts/package.sh, fetch-sfizz.sh, perf/screenshot)
 /dist/
+
+/design/

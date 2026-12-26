@@ -71,6 +71,14 @@ pub struct ScoreEditorState {
     import_report: Option<ImportReport>,
 }
 
+/// 表示用レイアウト設定: 各段を利用可能幅へ水平 justify する（A Console）。
+fn display_layout_options() -> LayoutOptions {
+    LayoutOptions {
+        justify_systems: true,
+        ..LayoutOptions::default()
+    }
+}
+
 impl Default for ScoreEditorState {
     fn default() -> Self {
         Self::new_score()
@@ -81,7 +89,7 @@ impl ScoreEditorState {
     /// 空のピアノ譜（1 パート・2 スタッフ・4 小節・4/4・ハ長調）を一から作る。
     pub fn new_score() -> Self {
         let editor = ScoreEditor::new(build_piano_score("Untitled Score", 4));
-        let layout_options = LayoutOptions::default();
+        let layout_options = display_layout_options();
         let layout = layout_score(editor.score(), &layout_options);
         let active_part = editor.score().parts().next().map(|p| p.id());
         Self {
@@ -116,7 +124,7 @@ impl ScoreEditorState {
     pub fn new_score_with(title: impl Into<String>, measures: usize) -> Self {
         let title: String = title.into();
         let editor = ScoreEditor::new(build_piano_score(&title, measures.max(1)));
-        let layout_options = LayoutOptions::default();
+        let layout_options = display_layout_options();
         let layout = layout_score(editor.score(), &layout_options);
         let active_part = editor.score().parts().next().map(|p| p.id());
         Self {

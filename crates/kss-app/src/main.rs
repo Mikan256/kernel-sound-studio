@@ -17,7 +17,7 @@ use std::time::Instant;
 use gpui::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 use kss_app::ShellState;
 use kss_app::ui::{SharedState, ShellView};
-use kss_container_api::ProfileId;
+use kss_container_api::{ProfileId, ThemeRef};
 use kss_container_score::ScoreEditorState;
 use kss_core::SamplePos;
 use kss_score_model::{NoteType, Step};
@@ -890,6 +890,15 @@ fn main() {
 
     app.run(move |cx| {
         gpui_component::init(cx);
+        // UI 書体（OFL: IBM Plex Sans JP / Barlow Condensed / JetBrains Mono）を
+        // 全プロファイルで登録する。失敗しても起動は続行し、primitives 側の
+        // フォールバック（Noto Sans CJK JP 等）で描画する（panic しない）。
+        match kss_ui::register_ui_fonts(cx) {
+            Ok(true) => eprintln!("[kss] UI fonts registered"),
+            Ok(false) => eprintln!("[kss] UI fonts not fully registered; fallback fonts enabled"),
+            Err(e) => eprintln!("[kss] UI font registration failed ({e}); fallback fonts enabled"),
+        }
+        kss_app::ui::apply_component_theme(cx, ThemeRef::DARK);
         // Bravura (OFL) フォントを GPUI テキストシステムへ登録する。
         // 譜面資産は Score プロファイルの初期化時にのみロードする原則に合わせ、
         // Score プロファイルでのみ登録する。失敗しても起動は続行し、

@@ -12,20 +12,25 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, canvas, div, fill, point,
-    prelude::FluentBuilder as _, px, rgb, size,
+    prelude::FluentBuilder as _, px, relative, rgb, size,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::dock::{
     BasePanel, DockArea, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent, panel_handle,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use kss_container_api::{PanelSlot, ProfileId};
+use kss_container_api::{PanelSlot, ProfileId, ThemeRef};
 use kss_container_daw::{PianoRollViewport, layout_notes, layout_timeline};
 use kss_container_score::{
     KeyModifiers, ScoreCanvasData, lyric_input_value, new_lyric_input, paint_score_canvas,
 };
 use kss_score_model::{Accidental, NoteType, Step};
-use kss_ui::{TextKind, ThemeTokens, badge, panel_header, text_label, tool_button};
+use kss_ui::{
+    BannerKind, DEFAULT_SAMPLE_RATE, FONT_MONO, FONT_UI, IconKind, TextKind, ThemeTokens, badge,
+    banner, compact_icon_tool_button, compact_tool_button, dimensions, display_font, empty_state,
+    error_card, fader, icon_tool_button, key_colors, mix_color, mono_font,
+    primary_icon_tool_button, text_label, tool_button, ui_font, ui_font_weight,
+};
 
 use crate::ShellState;
 
@@ -74,6 +79,84 @@ pub fn bind_shortcuts(cx: &mut App) {
         gpui::KeyBinding::new("alt-left", ScoreNudgeLeft, None),
         gpui::KeyBinding::new("alt-right", ScoreNudgeRight, None),
     ]);
+}
+
+/// サンプル位置を `mm:ss.cc`（48,000Hz 基準、小数 2 桁）へ整形する。
+pub fn format_timecode(position: i64, sample_rate: u32) -> String {
+    let sr = sample_rate.max(1) as f64;
+    let cents = ((position.max(0) as f64 / sr) * 100.0).round() as i64;
+    let minutes = cents / 6000;
+    let seconds = (cents % 6000) / 100;
+    let frac = cents % 100;
+    format!("{minutes:02}:{seconds:02}.{frac:02}")
+}
+
+/// サンプル数を 3 桁区切りで表す（例: 512,400 samples）。
+pub fn format_samples(samples: i64) -> String {
+    let negative = samples < 0;
+    let digits = samples.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if negative { format!("-{out}") } else { out }
+}
+
+/// A Console のトークンを gpui-component の DockArea 配色へ反映する。
+/// フォント登録に失敗した環境では `.SystemUIFont` を維持しフォールバックする。
+pub fn apply_component_theme(cx: &mut App, theme: ThemeRef) {
+    let tokens = ThemeTokens::for_theme(theme);
+    let mode = if theme == ThemeRef::LIGHT {
+        gpui_component::ThemeMode::Light
+    } else {
+        gpui_component::ThemeMode::Dark
+    };
+    gpui_component::Theme::change(mode, None, cx);
+    let fonts_ok = {
+        let names = cx.text_system().all_font_names();
+        names.iter().any(|n| n == FONT_UI)
+    };
+    gpui_component::Theme::update(cx, |t| {
+        t.background = rgb(tokens.background).into();
+        t.foreground = rgb(tokens.text).into();
+        t.border = rgb(tokens.border).into();
+        t.muted = rgb(tokens.surface_alt).into();
+        t.muted_foreground = rgb(tokens.text_muted).into();
+        t.accent = rgb(tokens.accent_soft).into();
+        t.accent_foreground = rgb(tokens.accent).into();
+        t.primary = rgb(tokens.accent).into();
+        t.primary_foreground = rgb(tokens.on_accent).into();
+        t.primary_hover = rgb(tokens.accent).into();
+        t.primary_active = rgb(tokens.accent).into();
+        t.tab = rgb(tokens.surface).into();
+        t.tab_active = rgb(tokens.accent_soft).into();
+        t.tab_active_foreground = rgb(tokens.accent).into();
+        t.tab_bar = rgb(tokens.surface).into();
+        t.tab_foreground = rgb(tokens.text_muted).into();
+        t.selection = rgb(tokens.accent_soft).into();
+        t.ring = rgb(tokens.accent).into();
+        t.danger = rgb(tokens.danger).into();
+        t.warning = rgb(tokens.warn).into();
+        t.success = rgb(tokens.success).into();
+        t.info = rgb(tokens.info).into();
+        t.colors.list = rgb(tokens.surface).into();
+        t.list_hover = rgb(tokens.surface_alt).into();
+        t.list_active = rgb(tokens.accent_soft).into();
+        t.list_active_border = rgb(tokens.accent).into();
+        t.button = rgb(tokens.surface_alt).into();
+        t.button_hover = rgb(tokens.surface).into();
+        t.button_active = rgb(tokens.accent_soft).into();
+        t.button_foreground = rgb(tokens.text).into();
+        t.radius = px(tokens.radius);
+        t.radius_lg = px(tokens.radius_panel);
+        if fonts_ok {
+            t.font_family = FONT_UI.into();
+            t.mono_font_family = FONT_MONO.into();
+        }
+    });
 }
 
 /// シェル状態の共有ハンドル（パネルとシェルで共有）。
@@ -317,56 +400,59 @@ impl AudioWaveformPanel {
             tokens.playhead,
             tokens.surface_alt,
         );
-        div().w_full().h(px(220.0)).child(canvas(
-            move |_bounds, _window, _cx| {
-                (
-                    peaks,
-                    playhead_frac,
-                    sel_range,
-                    accent,
-                    muted,
-                    playhead_color,
-                    surface,
-                )
-            },
-            move |bounds, state, window, _cx| {
-                let (peaks, playhead_frac, sel_range, accent, muted, playhead_color, surface) =
-                    state.clone();
-                window.paint_quad(fill(bounds, rgb(surface)));
-                let mid = bounds.center().y;
-                let amp = bounds.size.height * 0.42;
-                let n = peaks.len().max(1);
-                let col_w = (bounds.size.width / n as f32).max(px(1.0));
-                for (i, peak) in peaks.iter().enumerate() {
-                    let frac = i as f32 / n as f32;
-                    let in_sel = sel_range
-                        .map(|(s, e)| frac >= s && frac <= e)
-                        .unwrap_or(true);
-                    let color = if in_sel { accent } else { muted };
-                    let x = bounds.left() + col_w * i as f32;
-                    let top = mid - peak.max * amp;
-                    let bottom = mid - peak.min * amp;
-                    let height = (bottom - top).max(px(1.0));
+        div().w_full().h(px(220.0)).child(
+            canvas(
+                move |_bounds, _window, _cx| {
+                    (
+                        peaks,
+                        playhead_frac,
+                        sel_range,
+                        accent,
+                        muted,
+                        playhead_color,
+                        surface,
+                    )
+                },
+                move |bounds, state, window, _cx| {
+                    let (peaks, playhead_frac, sel_range, accent, muted, playhead_color, surface) =
+                        state.clone();
+                    window.paint_quad(fill(bounds, rgb(surface)));
+                    let mid = bounds.center().y;
+                    let amp = bounds.size.height * 0.42;
+                    let n = peaks.len().max(1);
+                    let col_w = (bounds.size.width / n as f32).max(px(1.0));
+                    for (i, peak) in peaks.iter().enumerate() {
+                        let frac = i as f32 / n as f32;
+                        let in_sel = sel_range
+                            .map(|(s, e)| frac >= s && frac <= e)
+                            .unwrap_or(true);
+                        let color = if in_sel { accent } else { muted };
+                        let x = bounds.left() + col_w * i as f32;
+                        let top = mid - peak.max * amp;
+                        let bottom = mid - peak.min * amp;
+                        let height = (bottom - top).max(px(1.0));
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(x, top),
+                                size: size(col_w * 0.7, height),
+                            },
+                            rgb(color),
+                        ));
+                    }
+                    // 再生位置の縦線。
+                    let x = bounds.left() + bounds.size.width * playhead_frac;
                     window.paint_quad(fill(
                         Bounds {
-                            origin: point(x, top),
-                            size: size(col_w * 0.7, height),
+                            origin: point(x, bounds.top()),
+                            size: size(px(2.0), bounds.size.height),
                         },
-                        rgb(color),
+                        rgb(playhead_color),
                     ));
-                }
-                // 再生位置の縦線。
-                let x = bounds.left() + bounds.size.width * playhead_frac;
-                window.paint_quad(fill(
-                    Bounds {
-                        origin: point(x, bounds.top()),
-                        size: size(px(2.0), bounds.size.height),
-                    },
-                    rgb(playhead_color),
-                ));
-                let _ = mid;
-            },
-        ))
+                    let _ = mid;
+                },
+            )
+            .size_full(),
+        )
     }
 }
 
@@ -419,19 +505,20 @@ impl Render for AudioWaveformPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header("音声編集", &tokens, None))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
             .child(
                 div()
-                    .p_4()
+                    .p(px(tokens.spacing_md))
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap(px(tokens.spacing_md))
                     .child(self.waveform(&tokens))
                     .child(
                         div()
                             .flex()
                             .flex_row()
-                            .gap_2()
+                            .gap(px(tokens.spacing_sm))
                             .child(tool_button(
                                 "audio-play",
                                 "再生",
@@ -478,12 +565,12 @@ impl Render for AudioWaveformPanel {
             )
             .child(
                 div()
-                    .px_4()
+                    .px(px(tokens.spacing_md))
                     .pb_2()
                     .flex()
                     .flex_row()
                     .flex_wrap()
-                    .gap_2()
+                    .gap(px(tokens.spacing_sm))
                     .child(tool_button(
                         "audio-open-wav",
                         "WAVを開く",
@@ -546,10 +633,10 @@ impl Render for AudioWaveformPanel {
             )
             .child(
                 div()
-                    .px_4()
+                    .px(px(tokens.spacing_md))
                     .child(text_label(status, &tokens, TextKind::Muted)),
             )
-            .child(div().px_4().child(text_label(
+            .child(div().px(px(tokens.spacing_md)).child(text_label(
                 if self.message.borrow().is_empty() {
                     "波形は選択リージョンのピーク表示。再生はエンジンのバッファ再生で位置が進みます。"
                         .to_string()
@@ -602,52 +689,181 @@ impl Panel for AudioInspectorPanel {
 
 impl Render for AudioInspectorPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tokens, lines) = {
+        let (tokens, region, selection, error, playing) = {
             let guard = self.state.borrow();
             let tokens = ThemeTokens::for_theme(guard.theme());
             let transport = guard.host().transport();
-            let selection = guard.host().selection();
-            let mut lines = vec![
-                format!("再生位置: {} samples", transport.position.get()),
-                format!("再生中: {}", transport.playing),
-            ];
-            if let Some(kind) = guard.audio_output_kind() {
-                lines.push(format!("音声出力: {}", kind.label()));
-            }
-            if let Some(range) = selection.range {
-                lines.push(format!(
-                    "選択: {}..{} samples",
-                    range.0.get(),
-                    range.1.get()
-                ));
-            }
-            if let Some(audio) = guard.audio_state() {
-                if let Some(p) = audio.selected_region_params() {
-                    lines.push(format!("開始: {} samples", p.start_sample));
-                    lines.push(format!("オフセット: {} samples", p.offset_samples));
-                    lines.push(format!("長さ: {} samples", p.length_samples));
-                    lines.push(format!(
-                        "フェード: {} / {} samples",
-                        p.fade_in_samples, p.fade_out_samples
-                    ));
-                }
-                lines.push(format!(
-                    "Undo可: {} / Redo可: {}",
-                    audio.can_undo(),
-                    audio.can_redo()
-                ));
-                if let Some(err) = audio.last_error() {
-                    lines.push(format!("エラー: {err}"));
-                }
-            }
-            (tokens, lines)
+            let selection = guard.host().selection().range;
+            let region = guard
+                .audio_state()
+                .and_then(|audio| audio.selected_region_params())
+                .map(|p| {
+                    (
+                        p.start_sample,
+                        p.offset_samples,
+                        p.length_samples,
+                        p.fade_in_samples,
+                        p.fade_out_samples,
+                    )
+                });
+            let error = guard
+                .audio_state()
+                .and_then(|audio| audio.last_error().map(str::to_string));
+            (tokens, region, selection, error, transport.playing)
         };
         let weak = cx.weak_entity();
         let state = self.state.clone();
-        let mut body = div().flex().flex_col().gap_2().p_4();
-        for line in lines {
-            body = body.child(text_label(line, &tokens, TextKind::Body));
-        }
+        let info_row = |label: &'static str, value: String| {
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(tokens.spacing_sm))
+                .child(text_label(label, &tokens, TextKind::Muted))
+                .child(
+                    div()
+                        .flex_none()
+                        .font(mono_font())
+                        .text_size(px(tokens.font_size_sm))
+                        .text_color(rgb(tokens.text))
+                        .child(value),
+                )
+        };
+        let body = if let Some((start, offset, length, fade_in, fade_out)) = region {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(tokens.spacing_md))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(tokens.spacing_sm))
+                        .p(px(tokens.spacing_md))
+                        .rounded(px(tokens.radius_panel))
+                        .bg(rgb(tokens.surface))
+                        .border_1()
+                        .border_color(rgb(tokens.border))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font(ui_font_weight(600.0))
+                                        .text_size(px(tokens.font_size))
+                                        .text_color(rgb(tokens.text))
+                                        .child("選択リージョン"),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(22.0))
+                                        .px(px(tokens.spacing_sm))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(tokens.radius))
+                                        .bg(rgb(tokens.accent_soft))
+                                        .border_1()
+                                        .border_color(rgb(tokens.accent))
+                                        .font(ui_font_weight(600.0))
+                                        .text_size(px(tokens.font_size_sm))
+                                        .text_color(rgb(tokens.accent))
+                                        .child(if playing { "再生中" } else { "選択中" }),
+                                ),
+                        )
+                        .child(info_row(
+                            "オフセット",
+                            format!("{} samples", format_samples(offset as i64)),
+                        ))
+                        .child(info_row(
+                            "長さ",
+                            format!("{} samples", format_samples(length as i64)),
+                        ))
+                        .child(info_row(
+                            "フェードイン",
+                            format!("{} samples", format_samples(fade_in as i64)),
+                        ))
+                        .child(info_row(
+                            "フェードアウト",
+                            format!("{} samples", format_samples(fade_out as i64)),
+                        ))
+                        .child(info_row(
+                            "開始位置",
+                            format!("{} samples", format_samples(start)),
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(tokens.spacing_sm))
+                        .child(tool_button(
+                            "insp-trim",
+                            "末尾トリム",
+                            &tokens,
+                            false,
+                            command_click!(state, weak, "audio.trim_end"),
+                        ))
+                        .child(tool_button(
+                            "insp-fade",
+                            "フェード100ms",
+                            &tokens,
+                            false,
+                            command_click!(state, weak, "audio.apply_fade"),
+                        )),
+                )
+                .child(text_label(
+                    "トリム／フェードはコマンド経由で適用され、Undo できます。",
+                    &tokens,
+                    TextKind::Muted,
+                ))
+        } else {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(tokens.spacing_md))
+                .child(empty_state(
+                    "リージョン未選択",
+                    if selection.is_some() {
+                        "選択範囲はありますが、音声リージョンが選択されていません。"
+                    } else {
+                        "タイムラインまたは音声編集でリージョンを選択してください。"
+                    },
+                    &tokens,
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(tokens.spacing_sm))
+                        .child(tool_button(
+                            "insp-trim",
+                            "末尾トリム",
+                            &tokens,
+                            false,
+                            command_click!(state, weak, "audio.trim_end"),
+                        ))
+                        .child(tool_button(
+                            "insp-fade",
+                            "フェード100ms",
+                            &tokens,
+                            false,
+                            command_click!(state, weak, "audio.apply_fade"),
+                        )),
+                )
+        };
         div()
             .id("audio-inspector-panel")
             .track_focus(&self.focus_handle)
@@ -655,34 +871,23 @@ impl Render for AudioInspectorPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header("リージョン", &tokens, None))
-            .child(body)
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
             .child(
                 div()
-                    .px_4()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .p(px(tokens.spacing_md))
                     .flex()
-                    .flex_row()
-                    .gap_2()
-                    .child(tool_button(
-                        "insp-trim",
-                        "末尾トリム",
-                        &tokens,
-                        false,
-                        command_click!(state, weak, "audio.trim_end"),
-                    ))
-                    .child(tool_button(
-                        "insp-fade",
-                        "フェード100ms",
-                        &tokens,
-                        false,
-                        command_click!(state, weak, "audio.apply_fade"),
-                    )),
+                    .flex_col()
+                    .gap(px(tokens.spacing_md))
+                    .when_some(error, |this, err| {
+                        this.child(error_card("音声編集", err, &tokens, None))
+                    })
+                    .child(body),
             )
-            .child(div().px_4().pt_2().child(text_label(
-                "トリム／フェードはコマンド経由で適用され、Undo できます。",
-                &tokens,
-                TextKind::Muted,
-            )))
     }
 }
 
@@ -792,21 +997,19 @@ impl Panel for ScoreViewPanel {
 impl Render for ScoreViewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = ThemeTokens::for_theme(self.state.borrow().theme());
-        let (data, lines, parts_snapshot) = {
+        let (data, statuses, parts_snapshot, warnings, error) = {
             let guard = self.state.borrow();
             let data = guard.score_state().map(ScoreCanvasData::from_state);
-            let mut lines = Vec::new();
+            let mut statuses = Vec::new();
+            let mut warnings = Vec::new();
+            let mut error = None;
             let mut parts_snapshot: Vec<(kss_score_model::PartId, String, String, u32, bool)> =
                 Vec::new();
             if let Some(score) = guard.score_state() {
-                lines.push(format!(
-                    "音符 {} / 小節 {} / 選択 {}（{}件）",
+                statuses.push(format!(
+                    "音符 {} · 小節 {} · 選択 {}件",
                     score.score().note_count(),
                     score.score().measure_count(),
-                    score
-                        .selected_note()
-                        .map(|id| id.as_u64().to_string())
-                        .unwrap_or_else(|| "なし".into()),
                     score.selected_notes().len()
                 ));
                 let active_pid = score.active_part();
@@ -820,44 +1023,17 @@ impl Render for ScoreViewPanel {
                     ));
                 }
                 let (nt, dots) = score.input_duration();
-                let active_part = score
-                    .active_part()
-                    .and_then(|id| score.score().part(id))
-                    .map(|p| format!("{} ({} スタッフ)", p.name(), p.staff_count()))
-                    .unwrap_or_else(|| "なし".into());
-                lines.push(format!(
-                    "パート {} / 入力対象 {} / アクティブパート {}",
-                    score.score().part_count(),
-                    score
-                        .active_part()
-                        .map(|id| id.as_u64().to_string())
-                        .unwrap_or_else(|| "なし".into()),
-                    active_part
-                ));
-                lines.push(format!(
-                    "入力 {:?}{} / 休符 {} / スタッフ {} / カーソル tick {} / 音符入力モード {}",
+                statuses.push(format!(
+                    "入力 {:?}{} · スタッフ {} · 音符入力 {}",
                     nt,
                     if dots > 0 { "." } else { "" },
-                    score.input_is_rest(),
                     score.active_staff(),
-                    score.cursor_tick(),
                     if score.note_input_mode() { "ON" } else { "OFF" }
                 ));
-                let cursor = score.playback_cursor();
-                lines.push(format!(
-                    "再生 sample {} / tick {} / ページ {} 段 {} x {:.1}",
-                    score.playback_sample().get(),
-                    score.playback_tick(),
-                    cursor.page,
-                    cursor.system,
-                    cursor.x
-                ));
-                lines.push(format!(
-                    "表示ページ {}/{} / scroll {:.0},{:.0} / zoom {:.2} / コピー {}",
+                statuses.push(format!(
+                    "表示 {}/{} ページ · zoom {:.2} · コピー {}",
                     score.view().page + 1,
                     score.layout().pages.len().max(1),
-                    score.view().scroll_x,
-                    score.view().scroll_y,
                     score.view().zoom,
                     if score.has_clipboard() {
                         "あり"
@@ -865,25 +1041,16 @@ impl Render for ScoreViewPanel {
                         "なし"
                     }
                 ));
-                lines.push(format!(
-                    "Undo可 {} / Redo可 {}",
-                    score.can_undo(),
-                    score.can_redo()
-                ));
                 if let Some(lyric) = score.lyric_input() {
-                    lines.push(format!(
+                    statuses.push(format!(
                         "歌詞IME 確定:{} 未確定:{}",
                         lyric.committed, lyric.composition
                     ));
                 }
-                if let Some(err) = score.last_error() {
-                    lines.push(format!("エラー: {err}"));
-                }
-                for w in score.import_warning_lines() {
-                    lines.push(w);
-                }
+                error = score.last_error().map(str::to_string);
+                warnings.extend(score.import_warning_lines());
             }
-            (data, lines, parts_snapshot)
+            (data, statuses, parts_snapshot, warnings, error)
         };
         let message = self.message.borrow().clone();
         let weak = cx.weak_entity();
@@ -909,7 +1076,13 @@ impl Render for ScoreViewPanel {
         );
         let input = Input::new(&self.lyric_input).w(px(240.0));
         let row = |children: Vec<gpui::Stateful<gpui::Div>>| {
-            let mut r = div().flex().flex_row().flex_wrap().items_center().gap_2();
+            let mut r = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens.spacing_sm));
             for c in children {
                 r = r.child(c);
             }
@@ -993,7 +1166,7 @@ impl Render for ScoreViewPanel {
             ),
         ]);
         let row2 = row(vec![
-            tool_button(
+            compact_tool_button(
                 "dur-whole",
                 "全",
                 &tokens,
@@ -1001,7 +1174,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Whole, 0)),
             ),
-            tool_button(
+            compact_tool_button(
                 "dur-half",
                 "2分",
                 &tokens,
@@ -1009,7 +1182,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Half, 0)),
             ),
-            tool_button(
+            compact_tool_button(
                 "dur-quarter",
                 "4分",
                 &tokens,
@@ -1017,7 +1190,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Quarter, 0)),
             ),
-            tool_button(
+            compact_tool_button(
                 "dur-eighth",
                 "8分",
                 &tokens,
@@ -1025,7 +1198,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Eighth, 0)),
             ),
-            tool_button(
+            compact_tool_button(
                 "dur-sixteenth",
                 "16分",
                 &tokens,
@@ -1033,42 +1206,42 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Sixteenth, 0)),
             ),
-            tool_button(
+            compact_tool_button(
                 "part-add",
                 "パート追加",
                 &tokens,
                 false,
                 command_click!(state, weak, "score.add_part"),
             ),
-            tool_button(
+            compact_tool_button(
                 "part-remove",
                 "パート削除",
                 &tokens,
                 false,
                 command_click!(state, weak, "score.remove_part"),
             ),
-            tool_button(
+            compact_tool_button(
                 "part-next",
                 "次パート",
                 &tokens,
                 false,
                 command_click!(state, weak, "score.next_part"),
             ),
-            tool_button(
+            compact_tool_button(
                 "staff-1",
                 "上段",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.set_active_staff(1)),
             ),
-            tool_button(
+            compact_tool_button(
                 "staff-2",
                 "下段",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.set_active_staff(2)),
             ),
-            tool_button(
+            compact_tool_button(
                 "rest-toggle",
                 "休符切替",
                 &tokens,
@@ -1080,56 +1253,56 @@ impl Render for ScoreViewPanel {
             ),
         ]);
         let row3 = row(vec![
-            tool_button(
+            compact_tool_button(
                 "pitch-c4",
                 "C4",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::C, 4, None)),
             ),
-            tool_button(
+            compact_tool_button(
                 "pitch-d4",
                 "D4",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::D, 4, None)),
             ),
-            tool_button(
+            compact_tool_button(
                 "pitch-e4",
                 "E4",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::E, 4, None)),
             ),
-            tool_button(
+            compact_tool_button(
                 "pitch-f4",
                 "F4",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::F, 4, None)),
             ),
-            tool_button(
+            compact_tool_button(
                 "pitch-g4",
                 "G4",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::G, 4, None)),
             ),
-            tool_button(
+            compact_tool_button(
                 "pitch-a4",
                 "A4",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::A, 4, None)),
             ),
-            tool_button(
+            compact_tool_button(
                 "pitch-b4",
                 "B4",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::B, 4, None)),
             ),
-            tool_button(
+            compact_tool_button(
                 "pitch-fs4",
                 "F#4",
                 &tokens,
@@ -1383,25 +1556,35 @@ impl Render for ScoreViewPanel {
             ),
         ]);
         // パート一覧（クリックで選択し、名前・略称欄へ反映する）。
-        let mut part_rows = div().flex().flex_col().gap_1();
+        let mut part_rows = div().flex().flex_col().gap(px(tokens.spacing_xs));
         for (idx, (pid, pname, pabbr, nstaff, is_active)) in parts_snapshot.iter().enumerate() {
             let pid = *pid;
             let pname_cl = pname.clone();
             let pabbr_cl = pabbr.clone();
             let label = if pabbr.is_empty() {
-                format!("{}. {}（{} スタッフ）", idx + 1, pname, nstaff)
+                format!("{}. {}", idx + 1, pname)
             } else {
-                format!("{}. {} / {}（{} スタッフ）", idx + 1, pname, pabbr, nstaff)
+                format!("{}. {} / {}", idx + 1, pname, pabbr)
+            };
+            let sub_label = if pabbr.is_empty() {
+                format!("{} スタッフ", nstaff)
+            } else {
+                format!("{} · {} スタッフ", pabbr, nstaff)
             };
             let bg = if *is_active {
-                tokens.accent
+                tokens.accent_soft
             } else {
                 tokens.surface
             };
             let fg = if *is_active {
-                tokens.background
+                tokens.accent
             } else {
                 tokens.text
+            };
+            let border = if *is_active {
+                tokens.accent
+            } else {
+                tokens.border
             };
             let st = state.clone();
             let wk = weak.clone();
@@ -1410,12 +1593,22 @@ impl Render for ScoreViewPanel {
             part_rows = part_rows.child(
                 div()
                     .id(("score-part-row", idx))
+                    .aria_label(label.clone())
+                    .aria_selected(*is_active)
                     .cursor_pointer()
-                    .px_2()
-                    .py_1()
+                    .focusable()
+                    .w_full()
+                    .px(px(tokens.spacing_sm))
+                    .py(px(tokens.spacing_xs))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(1.0))
                     .rounded(px(tokens.radius))
                     .bg(rgb(bg))
-                    .text_size(px(tokens.font_size_sm))
+                    .border_1()
+                    .border_color(rgb(border))
+                    .focus_visible(move |style| style.border_2().border_color(rgb(tokens.focus)))
                     .text_color(rgb(fg))
                     .on_click(move |_ev, window, cx| {
                         {
@@ -1429,7 +1622,25 @@ impl Render for ScoreViewPanel {
                         abbr_in.update(cx, |s, cx| s.set_value(pabbr_cl.clone(), window, cx));
                         let _ = wk.update(cx, |_, cx| cx.notify());
                     })
-                    .child(label),
+                    .child(
+                        div()
+                            .font(ui_font_weight(if *is_active { 600.0 } else { 500.0 }))
+                            .text_size(px(tokens.font_size))
+                            .line_height(relative(1.1))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .font(mono_font())
+                            .text_size(px(11.0))
+                            .line_height(relative(1.0))
+                            .text_color(rgb(if *is_active {
+                                tokens.accent
+                            } else {
+                                tokens.text_muted
+                            }))
+                            .child(sub_label),
+                    ),
             );
         }
         let apply_part_name = {
@@ -1476,10 +1687,11 @@ impl Render for ScoreViewPanel {
             }
         };
         let part_name_row = div()
+            .w_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
+            .gap(px(tokens.spacing_sm))
             .child(Input::new(&self.part_name_input).w(px(160.0)))
             .child(Input::new(&self.part_abbr_input).w(px(120.0)))
             .child(tool_button(
@@ -1489,12 +1701,55 @@ impl Render for ScoreViewPanel {
                 false,
                 apply_part_name,
             ));
-        let mut body = div().px_4().py_2().flex().flex_col().gap_1();
-        for line in lines {
-            body = body.child(text_label(line, &tokens, TextKind::Body));
+        // A Console Score: 左に 196px パートレール、上に 58px 音符パレット。
+        let part_rail = div()
+            .w(px(dimensions::SCORE_PART_RAIL_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs))
+            .p(px(tokens.spacing_sm))
+            .bg(rgb(tokens.surface))
+            .border_r_1()
+            .border_color(rgb(tokens.border))
+            .child(text_label("パート", &tokens, TextKind::Muted))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens.spacing_xs))
+                    .child(part_rows),
+            );
+        let note_palette = div()
+            .w_full()
+            .min_h(px(dimensions::NOTE_PALETTE_HEIGHT))
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_xs))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(tokens.spacing_xs))
+            .bg(rgb(tokens.surface))
+            .border_b_1()
+            .border_color(rgb(tokens.border))
+            .child(row2)
+            .child(row3);
+        let mut status_strip = div()
+            .w_full()
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_xs))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens.spacing_sm));
+        for line in statuses {
+            status_strip = status_strip.child(text_label(line, &tokens, TextKind::Body));
         }
         if !message.is_empty() {
-            body = body.child(text_label(message, &tokens, TextKind::Muted));
+            status_strip = status_strip.child(text_label(message, &tokens, TextKind::Muted));
         }
         div()
             .id("score-view-panel")
@@ -1503,6 +1758,8 @@ impl Render for ScoreViewPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
             .on_action(score_action!(state, weak, ScoreCopyNote, |score| score.copy_selected()))
             .on_action(score_action!(state, weak, ScorePasteNote, |score| score.paste_at_cursor()))
             .on_action(score_action!(state, weak, ScoreDeleteNote, |score| score
@@ -1558,139 +1815,186 @@ impl Render for ScoreViewPanel {
                     }
                 }
             })
-            .child(panel_header("譜面", &tokens, None))
+            .when(!warnings.is_empty(), |this| {
+                this.child(
+                    div()
+                        .w_full()
+                        .px(px(tokens.spacing_md))
+                        .pt(px(tokens.spacing_xs))
+                        .child(banner(BannerKind::Warn, warnings.join(" / "), &tokens)),
+                )
+            })
+            .when_some(error, |this, e| {
+                this.child(
+                    div()
+                        .w_full()
+                        .px(px(tokens.spacing_md))
+                        .pt(px(tokens.spacing_xs))
+                        .child(banner(BannerKind::Danger, e, &tokens)),
+                )
+            })
             .child(
                 div()
-                    .px_4()
-                    .py_2()
+                    .w_full()
+                    .px(px(tokens.spacing_md))
+                    .py(px(tokens.spacing_sm))
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(px(tokens.spacing_sm))
                     .child(row1)
-                    .child(row2)
-                    .child(row3)
                     .child(row4)
                     .child(row5)
                     .child(row6)
-                    .child(part_rows)
                     .child(part_name_row)
-                    .child(div().flex().flex_row().items_center().gap_2().child(input)),
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_sm))
+                            .child(input),
+                    ),
             )
-            .child(body)
+            .child(note_palette)
+            .child(status_strip)
             .child(
                 div()
+                    .w_full()
                     .flex_1()
-                    .min_h(px(280.0))
-                    .on_mouse_down(gpui::MouseButton::Left, {
-                        let state = state.clone();
-                        let weak = weak.clone();
-                        let bounds = self.canvas_bounds.clone();
-                        let dragging = self.dragging.clone();
-                        let rect_drag = self.rect_drag.clone();
-                        move |event: &gpui::MouseDownEvent, _window: &mut Window, cx: &mut App| {
-                            let wx = (event.position.x / px(1.0)) as f64;
-                            let wy = (event.position.y / px(1.0)) as f64;
-                            if let Some((x, y)) = score_page_point(&state, &bounds, wx, wy) {
-                                let extend = event.modifiers.shift;
-                                let hit = {
-                                    let mut guard = state.borrow_mut();
-                                    guard
-                                        .score_state_mut()
-                                        .and_then(|s| {
-                                            s.select_at_page_point_extended(x, y, extend).ok()
-                                        })
-                                        .flatten()
-                                };
-                                *dragging.borrow_mut() = hit.is_some();
-                                // 空き場所でのドラッグ開始は矩形選択として記録する。
-                                *rect_drag.borrow_mut() =
-                                    if hit.is_some() { None } else { Some((x, y)) };
-                            }
-                            let _ = weak.update(cx, |_, cx| cx.notify());
-                        }
-                    })
-                    .on_mouse_move({
-                        let state = state.clone();
-                        let weak = weak.clone();
-                        let bounds = self.canvas_bounds.clone();
-                        let dragging = self.dragging.clone();
-                        let rect_drag = self.rect_drag.clone();
-                        move |event: &gpui::MouseMoveEvent, _window: &mut Window, cx: &mut App| {
-                            if !event.dragging() {
-                                return;
-                            }
-                            let wx = (event.position.x / px(1.0)) as f64;
-                            let wy = (event.position.y / px(1.0)) as f64;
-                            // 矩形選択中は矩形内の音符を選択する。
-                            if let Some((sx, sy)) = *rect_drag.borrow() {
-                                if let Some((x, y)) = score_page_point(&state, &bounds, wx, wy) {
-                                    let mut guard = state.borrow_mut();
-                                    if let Some(score) = guard.score_state_mut() {
-                                        score.select_notes_in_page_rect(sx, sy, x, y);
+                    .min_h(px(160.0))
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .child(part_rail)
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w(px(0.0))
+                            .on_mouse_down(gpui::MouseButton::Left, {
+                                let state = state.clone();
+                                let weak = weak.clone();
+                                let bounds = self.canvas_bounds.clone();
+                                let dragging = self.dragging.clone();
+                                let rect_drag = self.rect_drag.clone();
+                                move |event: &gpui::MouseDownEvent,
+                                      _window: &mut Window,
+                                      cx: &mut App| {
+                                    let wx = (event.position.x / px(1.0)) as f64;
+                                    let wy = (event.position.y / px(1.0)) as f64;
+                                    if let Some((x, y)) = score_page_point(&state, &bounds, wx, wy)
+                                    {
+                                        let extend = event.modifiers.shift;
+                                        let hit = {
+                                            let mut guard = state.borrow_mut();
+                                            guard
+                                                .score_state_mut()
+                                                .and_then(|s| {
+                                                    s.select_at_page_point_extended(x, y, extend)
+                                                        .ok()
+                                                })
+                                                .flatten()
+                                        };
+                                        *dragging.borrow_mut() = hit.is_some();
+                                        // 空き場所でのドラッグ開始は矩形選択として記録する。
+                                        *rect_drag.borrow_mut() =
+                                            if hit.is_some() { None } else { Some((x, y)) };
                                     }
+                                    let _ = weak.update(cx, |_, cx| cx.notify());
                                 }
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                                return;
-                            }
-                            if !*dragging.borrow() {
-                                return;
-                            }
-                            if let Some((x, y)) = score_page_point(&state, &bounds, wx, wy) {
-                                let mut guard = state.borrow_mut();
-                                if let Some(score) = guard.score_state_mut() {
-                                    let _ = score.drag_selected_to_page_x(x);
-                                    let _ = score.drag_selected_to_page_y(y);
+                            })
+                            .on_mouse_move({
+                                let state = state.clone();
+                                let weak = weak.clone();
+                                let bounds = self.canvas_bounds.clone();
+                                let dragging = self.dragging.clone();
+                                let rect_drag = self.rect_drag.clone();
+                                move |event: &gpui::MouseMoveEvent,
+                                      _window: &mut Window,
+                                      cx: &mut App| {
+                                    if !event.dragging() {
+                                        return;
+                                    }
+                                    let wx = (event.position.x / px(1.0)) as f64;
+                                    let wy = (event.position.y / px(1.0)) as f64;
+                                    // 矩形選択中は矩形内の音符を選択する。
+                                    if let Some((sx, sy)) = *rect_drag.borrow() {
+                                        if let Some((x, y)) =
+                                            score_page_point(&state, &bounds, wx, wy)
+                                        {
+                                            let mut guard = state.borrow_mut();
+                                            if let Some(score) = guard.score_state_mut() {
+                                                score.select_notes_in_page_rect(sx, sy, x, y);
+                                            }
+                                        }
+                                        let _ = weak.update(cx, |_, cx| cx.notify());
+                                        return;
+                                    }
+                                    if !*dragging.borrow() {
+                                        return;
+                                    }
+                                    if let Some((x, y)) = score_page_point(&state, &bounds, wx, wy)
+                                    {
+                                        let mut guard = state.borrow_mut();
+                                        if let Some(score) = guard.score_state_mut() {
+                                            let _ = score.drag_selected_to_page_x(x);
+                                            let _ = score.drag_selected_to_page_y(y);
+                                        }
+                                    }
+                                    let _ = weak.update(cx, |_, cx| cx.notify());
                                 }
-                            }
-                            let _ = weak.update(cx, |_, cx| cx.notify());
-                        }
-                    })
-                    .on_mouse_up(gpui::MouseButton::Left, {
-                        let dragging = self.dragging.clone();
-                        let rect_drag = self.rect_drag.clone();
-                        move |_: &gpui::MouseUpEvent, _: &mut Window, _: &mut App| {
-                            *dragging.borrow_mut() = false;
-                            *rect_drag.borrow_mut() = None;
-                        }
-                    })
-                    .on_mouse_up_out(gpui::MouseButton::Left, {
-                        let dragging = self.dragging.clone();
-                        let rect_drag = self.rect_drag.clone();
-                        move |_: &gpui::MouseUpEvent, _: &mut Window, _: &mut App| {
-                            *dragging.borrow_mut() = false;
-                            *rect_drag.borrow_mut() = None;
-                        }
-                    })
-                    .on_scroll({
-                        let state = state.clone();
-                        let weak = weak.clone();
-                        move |event: &gpui::ScrollEvent, _window: &mut Window, cx: &mut App| {
-                            let (dx, dy) = match event.delta {
-                                gpui::ScrollDelta::Lines(p) => {
-                                    (p.x as f64 * 48.0, p.y as f64 * 48.0)
+                            })
+                            .on_mouse_up(gpui::MouseButton::Left, {
+                                let dragging = self.dragging.clone();
+                                let rect_drag = self.rect_drag.clone();
+                                move |_: &gpui::MouseUpEvent, _: &mut Window, _: &mut App| {
+                                    *dragging.borrow_mut() = false;
+                                    *rect_drag.borrow_mut() = None;
                                 }
-                                gpui::ScrollDelta::Pixels(p) => {
-                                    ((p.x / px(1.0)) as f64, (p.y / px(1.0)) as f64)
+                            })
+                            .on_mouse_up_out(gpui::MouseButton::Left, {
+                                let dragging = self.dragging.clone();
+                                let rect_drag = self.rect_drag.clone();
+                                move |_: &gpui::MouseUpEvent, _: &mut Window, _: &mut App| {
+                                    *dragging.borrow_mut() = false;
+                                    *rect_drag.borrow_mut() = None;
                                 }
-                            };
-                            let (dx, dy) = if event.modifiers.shift {
-                                (dy, 0.0)
-                            } else {
-                                (dx, dy)
-                            };
-                            if dx == 0.0 && dy == 0.0 {
-                                return;
-                            }
-                            {
-                                let mut guard = state.borrow_mut();
-                                if let Some(score) = guard.score_state_mut() {
-                                    score.scroll_view_by(dx, dy);
+                            })
+                            .on_scroll({
+                                let state = state.clone();
+                                let weak = weak.clone();
+                                move |event: &gpui::ScrollEvent,
+                                      _window: &mut Window,
+                                      cx: &mut App| {
+                                    let (dx, dy) = match event.delta {
+                                        gpui::ScrollDelta::Lines(p) => {
+                                            (p.x as f64 * 48.0, p.y as f64 * 48.0)
+                                        }
+                                        gpui::ScrollDelta::Pixels(p) => {
+                                            ((p.x / px(1.0)) as f64, (p.y / px(1.0)) as f64)
+                                        }
+                                    };
+                                    let (dx, dy) = if event.modifiers.shift {
+                                        (dy, 0.0)
+                                    } else {
+                                        (dx, dy)
+                                    };
+                                    if dx == 0.0 && dy == 0.0 {
+                                        return;
+                                    }
+                                    {
+                                        let mut guard = state.borrow_mut();
+                                        if let Some(score) = guard.score_state_mut() {
+                                            score.scroll_view_by(dx, dy);
+                                        }
+                                    }
+                                    let _ = weak.update(cx, |_, cx| cx.notify());
                                 }
-                            }
-                            let _ = weak.update(cx, |_, cx| cx.notify());
-                        }
-                    })
-                    .child(score_canvas),
+                            })
+                            .child(score_canvas.size_full()),
+                    ),
             )
     }
 }
@@ -1740,8 +2044,6 @@ pub fn panel_kind(panel_id: &str) -> PanelKind {
         _ => PanelKind::Placeholder,
     }
 }
-
-const TIMELINE_ROW_HEIGHT: f64 = 48.0;
 
 #[derive(Debug, Clone, Copy)]
 enum TimelineDrag {
@@ -1803,7 +2105,7 @@ impl Panel for DawTimelinePanel {
 
 impl Render for DawTimelinePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tokens, tracks, regions, end_sample, playhead) = {
+        let (tokens, tracks, regions, end_sample, playhead, region_peaks) = {
             let guard = self.state.borrow();
             let tokens = ThemeTokens::for_theme(guard.theme());
             let transport = guard.host().transport();
@@ -1816,32 +2118,72 @@ impl Render for DawTimelinePanel {
                 .map(|d| d.timeline_end_sample())
                 .unwrap_or(0)
                 .max(48_000);
+            // 音声リージョンはメディアの WAV から実ピークを算出して描画する。
+            let mut region_peaks: Vec<(u64, Vec<(f32, f32)>)> = Vec::new();
+            if let Some(daw) = guard.daw_state() {
+                let doc = daw.document();
+                for reg in &regions {
+                    if reg.is_midi {
+                        continue;
+                    }
+                    let Some(clip) = doc.clip(reg.clip_id) else {
+                        continue;
+                    };
+                    let kss_core::ClipKind::Audio { media_id } = clip.kind() else {
+                        continue;
+                    };
+                    let Some(bytes) = doc.media_store().bytes(media_id) else {
+                        continue;
+                    };
+                    let Ok(buffer) = kss_engine::decode_wav(bytes) else {
+                        continue;
+                    };
+                    let peaks = kss_audio_editor::waveform::compute_peaks(
+                        &buffer,
+                        reg.offset_samples.max(0) as u64,
+                        reg.length_samples,
+                        reg.fade_in_samples,
+                        reg.fade_out_samples,
+                        128,
+                    );
+                    region_peaks.push((
+                        reg.id.as_u64(),
+                        peaks.iter().map(|p| (p.min, p.max)).collect(),
+                    ));
+                }
+            }
             (
                 tokens,
                 tracks,
                 regions,
                 end_sample,
                 transport.position.get(),
+                region_peaks,
             )
         };
         let row_count = tracks.len().max(1);
-        let total_height = TIMELINE_ROW_HEIGHT * row_count as f64;
         let total_samples = end_sample.max(1);
         let playhead_frac = (playhead.max(0) as f64 / total_samples as f64).clamp(0.0, 1.0) as f32;
         let muted_ids: Vec<kss_core::TrackId> =
             tracks.iter().filter(|t| t.muted).map(|t| t.id).collect();
         let rects = layout_timeline(&tracks, &regions, total_samples, 1.0);
-        let region_rows: Vec<(f64, f64, usize, bool, bool)> = rects
+        let region_rows: Vec<TimelineRegionRow> = rects
             .iter()
             .filter_map(|rect| {
                 let row = tracks.iter().position(|t| t.id == rect.track_id)?;
                 let reg = regions.iter().find(|r| r.id == rect.id)?;
+                let peaks = region_peaks
+                    .iter()
+                    .find(|(id, _)| *id == reg.id.as_u64())
+                    .map(|(_, p)| p.clone())
+                    .unwrap_or_default();
                 Some((
                     rect.x,
                     rect.width,
                     row,
                     reg.selected,
                     muted_ids.contains(&rect.track_id),
+                    peaks,
                 ))
             })
             .collect();
@@ -1870,16 +2212,44 @@ impl Render for DawTimelinePanel {
             },
             move |bounds, (rows, row_count, playhead_frac, tokens), window, _cx| {
                 window.paint_quad(fill(bounds, rgb(tokens.background)));
-                let row_h = bounds.size.height / row_count.max(1) as f32;
-                for row in 0..row_count {
-                    let y = bounds.top() + row_h * row as f32;
+                // ルーラー 24px＋トラック領域（A Console）。
+                let ruler_h = px(dimensions::TIMELINE_RULER_HEIGHT);
+                window.paint_quad(fill(bounds, rgb(tokens.background)));
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: bounds.origin,
+                        size: size(bounds.size.width, ruler_h),
+                    },
+                    rgb(tokens.surface_alt),
+                ));
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(bounds.left(), bounds.top() + ruler_h - px(1.0)),
+                        size: size(bounds.size.width, px(1.0)),
+                    },
+                    rgb(tokens.border),
+                ));
+                for i in 0..=16 {
+                    let x = bounds.left() + bounds.size.width * (i as f32 / 16.0);
+                    let major = i % 4 == 0;
+                    let tick_h = if major { px(10.0) } else { px(5.0) };
                     window.paint_quad(fill(
                         Bounds {
-                            origin: point(bounds.left(), y + row_h - px(1.0)),
-                            size: size(bounds.size.width, px(1.0)),
+                            origin: point(x, bounds.top() + ruler_h - tick_h),
+                            size: size(px(1.0), tick_h),
                         },
-                        rgb(tokens.border),
+                        rgb(if major {
+                            tokens.text_muted
+                        } else {
+                            tokens.border
+                        }),
                     ));
+                }
+                let area_top = bounds.top() + ruler_h;
+                let area_h = (bounds.size.height - ruler_h).max(px(1.0));
+                let row_h = area_h / row_count.max(1) as f32;
+                for row in 0..row_count {
+                    let y = area_top + row_h * row as f32;
                     if row % 2 == 1 {
                         window.paint_quad(fill(
                             Bounds {
@@ -1889,49 +2259,164 @@ impl Render for DawTimelinePanel {
                             rgb(tokens.surface),
                         ));
                     }
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: point(bounds.left(), y + row_h - px(1.0)),
+                            size: size(bounds.size.width, px(1.0)),
+                        },
+                        rgb(tokens.border),
+                    ));
                 }
                 for i in 1..4 {
                     let x = bounds.left() + bounds.size.width * (i as f32 / 4.0);
                     window.paint_quad(fill(
                         Bounds {
-                            origin: point(x, bounds.top()),
-                            size: size(px(1.0), bounds.size.height),
+                            origin: point(x, area_top),
+                            size: size(px(1.0), area_h),
                         },
                         rgb(tokens.border),
                     ));
                 }
-                for (rx, rw, row, selected, muted) in rows {
+                for (rx, rw, row, selected, muted, peaks) in rows {
                     let x = bounds.left() + bounds.size.width * rx as f32;
                     let w = (bounds.size.width * rw as f32).max(px(2.0));
-                    let y = bounds.top() + row_h * row as f32 + px(3.0);
-                    let h = (row_h - px(6.0)).max(px(6.0));
-                    let color = if selected {
-                        tokens.accent
-                    } else if muted {
+                    let y = area_top + row_h * row as f32 + px(8.0);
+                    let h = (row_h - px(16.0)).max(px(8.0));
+                    let series = tokens.series[row % tokens.series.len()];
+                    let face = mix_color(series, tokens.surface, 0.30);
+                    let edge = if muted {
                         tokens.text_muted
                     } else {
-                        tokens.playhead
+                        mix_color(series, tokens.background, 0.82)
                     };
                     window.paint_quad(fill(
                         Bounds {
                             origin: point(x, y),
                             size: size(w, h),
                         },
-                        rgb(color),
+                        rgb(face),
                     ));
+                    // 中央ゼロ線。
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: point(x + px(2.0), y + h * 0.5),
+                            size: size((w - px(4.0)).max(px(1.0)), px(1.0)),
+                        },
+                        rgb(mix_color(edge, face, 0.35)),
+                    ));
+                    if peaks.is_empty() {
+                        // MIDI クリップ等: 等間隔のブロックで内容の存在を示す。
+                        let bar_step = px(7.0);
+                        let mut bx = x + px(4.0);
+                        let mut n = 0.0_f32;
+                        while bx < x + w - px(4.0) {
+                            let wave = ((n * 1.7).sin() * 0.18 + 0.34).clamp(0.12, 0.8);
+                            let bh = h * wave;
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: point(bx, y + (h - bh) * 0.5),
+                                    size: size(px(2.0), bh),
+                                },
+                                rgb(edge),
+                            ));
+                            bx += bar_step;
+                            n += 1.0;
+                        }
+                    } else {
+                        // 実波形ピーク: 最大振幅で正規化し、上下対称に描く。
+                        let max_abs = peaks
+                            .iter()
+                            .map(|(mn, mx)| mn.abs().max(mx.abs()))
+                            .fold(0.0_f32, f32::max)
+                            .max(1e-4);
+                        let half = h * 0.44;
+                        let col_w = (w / peaks.len() as f32).max(px(1.0));
+                        let bar_w = (col_w * 0.68).max(px(1.0));
+                        for (i, (mn, mx)) in peaks.iter().enumerate() {
+                            let cx = x + col_w * (i as f32 + 0.5);
+                            let top = y + h * 0.5 - (*mx / max_abs) * half;
+                            let bottom = y + h * 0.5 - (*mn / max_abs) * half;
+                            let bh = (bottom - top).abs().max(px(1.2));
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: point(cx - bar_w * 0.5, top.min(bottom)),
+                                    size: size(bar_w, bh),
+                                },
+                                rgb(edge),
+                            ));
+                        }
+                    }
+                    // 枠（上下左右 1px）。選択時は内側 2px のアンバー輪郭。
+                    for (ox, oy, ow, oh, color) in [
+                        (x, y, w, px(1.0), edge),
+                        (x, y + h - px(1.0), w, px(1.0), edge),
+                        (x, y, px(1.0), h, edge),
+                        (x + w - px(1.0), y, px(1.0), h, edge),
+                    ] {
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(ox, oy),
+                                size: size(ow.max(px(1.0)), oh.max(px(1.0))),
+                            },
+                            rgb(color),
+                        ));
+                    }
+                    if selected {
+                        let c = tokens.accent;
+                        for (ox, oy, ow, oh) in [
+                            (x, y, w, px(2.0)),
+                            (x, y + h - px(2.0), w, px(2.0)),
+                            (x, y, px(2.0), h),
+                            (x + w - px(2.0), y, px(2.0), h),
+                        ] {
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: point(ox, oy),
+                                    size: size(ow.max(px(1.0)), oh.max(px(1.0))),
+                                },
+                                rgb(c),
+                            ));
+                        }
+                    }
                 }
+                // 再生位置: 2px 線＋上端 7px マーカー（形状で識別）。
                 let px_x = bounds.left() + bounds.size.width * playhead_frac;
                 window.paint_quad(fill(
                     Bounds {
                         origin: point(px_x, bounds.top()),
                         size: size(px(2.0), bounds.size.height),
                     },
-                    rgb(tokens.accent),
+                    rgb(tokens.playhead),
+                ));
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(px_x - px(2.5), bounds.top()),
+                        size: size(px(7.0), px(7.0)),
+                    },
+                    rgb(tokens.playhead),
                 ));
             },
         );
 
-        let mut track_rows = div().w(px(150.0)).flex().flex_col().flex_none();
+        let mut track_rows = div()
+            .w(px(dimensions::TIMELINE_TRACK_HEADER_WIDTH))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .border_r_1()
+            .border_color(rgb(tokens.border))
+            .child(
+                div()
+                    .h(px(dimensions::TIMELINE_RULER_HEIGHT))
+                    .flex_none()
+                    .px(px(tokens.spacing_sm))
+                    .flex()
+                    .items_center()
+                    .bg(rgb(tokens.surface_alt))
+                    .border_b_1()
+                    .border_color(rgb(tokens.border))
+                    .child(text_label("トラック / 小節", &tokens, TextKind::Muted)),
+            );
         for (idx, track) in tracks.iter().enumerate() {
             let track_id = track.id;
             let name = track.name.clone();
@@ -1941,8 +2426,12 @@ impl Render for DawTimelinePanel {
             let state_for_click = state.clone();
             let weak_for_click = weak.clone();
             let msg_for_click = message.clone();
-            let bg = if sel { tokens.accent } else { tokens.surface };
-            let fg = if sel { tokens.background } else { tokens.text };
+            let bg = if sel {
+                tokens.accent_soft
+            } else {
+                tokens.surface
+            };
+            let fg = tokens.text;
             let mut flags = String::new();
             if muted {
                 flags.push_str(" [M]");
@@ -1950,19 +2439,25 @@ impl Render for DawTimelinePanel {
             if solo {
                 flags.push_str(" [S]");
             }
+            let series = tokens.series[idx % tokens.series.len()];
             let name_click = name.clone();
             let row = div()
                 .id(("timeline-track-row", idx))
+                .aria_label(format!("トラック {} {}", idx + 1, name))
+                .aria_selected(sel)
                 .cursor_pointer()
-                .h(px(TIMELINE_ROW_HEIGHT as f32))
-                .px_2()
+                .focusable()
+                .flex_1()
+                .min_h(px(40.0))
+                .px(px(tokens.spacing_sm))
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(px(tokens.spacing_xs))
                 .bg(rgb(bg))
                 .border_b_1()
-                .border_color(rgb(tokens.border))
-                .text_size(px(tokens.font_size_sm))
+                .border_color(rgb(if sel { tokens.accent } else { tokens.border }))
+                .focus_visible(move |style| style.border_2().border_color(rgb(tokens.focus)))
+                .text_size(px(tokens.font_size))
                 .text_color(rgb(fg))
                 .on_click(move |_ev, _window, cx| {
                     {
@@ -1979,24 +2474,46 @@ impl Render for DawTimelinePanel {
                     }
                     let _ = weak_for_click.update(cx, |_, cx| cx.notify());
                 })
-                .child(format!("{name}{flags}"));
+                .child(
+                    div()
+                        .size(px(18.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(tokens.radius))
+                        .bg(rgb(series))
+                        .font(mono_font())
+                        .text_size(px(tokens.font_size_sm))
+                        .text_color(rgb(tokens.on_accent))
+                        .child(format!("{}", idx + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .font(ui_font_weight(if sel { 600.0 } else { 500.0 }))
+                        .text_color(rgb(if sel { tokens.accent } else { tokens.text }))
+                        .child(format!("{name}{flags}")),
+                );
             track_rows = track_rows.child(row);
         }
         if tracks.is_empty() {
             track_rows = track_rows.child(
                 div()
-                    .h(px(TIMELINE_ROW_HEIGHT as f32))
-                    .px_2()
+                    .flex_1()
+                    .px(px(tokens.spacing_sm))
                     .flex()
                     .items_center()
-                    .child(text_label("トラックなし", &tokens, TextKind::Muted)),
+                    .child(text_label("トラックがありません", &tokens, TextKind::Muted)),
             );
         }
 
         let canvas_area = div()
             .id("daw-timeline-canvas-area")
             .flex_1()
-            .h(px(total_height as f32))
+            .h_full()
             .relative()
             .on_mouse_down(gpui::MouseButton::Left, {
                 let state = state.clone();
@@ -2013,7 +2530,13 @@ impl Render for DawTimelinePanel {
                     if wx < bx || wx > bx + bw || wy < by || wy > by + bh {
                         return;
                     }
-                    let row = (((wy - by) / (bh / row_count as f64)).floor() as usize)
+                    let ruler_h = dimensions::TIMELINE_RULER_HEIGHT as f64;
+                    if wy < by + ruler_h {
+                        return;
+                    }
+                    let track_area_h = (bh - ruler_h).max(1.0);
+                    let row = (((wy - by - ruler_h) / (track_area_h / row_count as f64)).floor()
+                        as usize)
                         .min(row_count.saturating_sub(1));
                     let sample = (((wx - bx) / bw) * total_samples as f64).round() as i64;
                     let mut guard = state.borrow_mut();
@@ -2143,38 +2666,35 @@ impl Render for DawTimelinePanel {
                     *drag.borrow_mut() = None;
                 }
             })
-            .child(timeline_canvas);
+            .child(timeline_canvas.size_full());
 
-        let (selected_track, selected_region, undo_ok, redo_ok, err) = {
+        let (selected_region, err) = {
             let guard = self.state.borrow();
             if let Some(daw) = guard.daw_state() {
                 (
-                    daw.selected_track().map(|id| id.as_u64()),
                     daw.selected_region().map(|id| id.as_u64()),
-                    daw.can_undo(),
-                    daw.can_redo(),
                     daw.last_error().map(str::to_string),
                 )
             } else {
-                (
-                    None,
-                    None,
-                    false,
-                    false,
-                    Some("DAW コンテナ未初期化".into()),
-                )
+                (None, Some("DAW コンテナ未初期化".into()))
             }
         };
 
         let row = |children: Vec<gpui::Stateful<gpui::Div>>| {
-            let mut r = div().flex().flex_row().flex_wrap().items_center().gap_2();
+            let mut r = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens.spacing_sm));
             for c in children {
                 r = r.child(c);
             }
             r
         };
         let toolbar1 = row(vec![
-            tool_button(
+            compact_tool_button(
                 "tl-open-wav",
                 "WAV追加",
                 &tokens,
@@ -2187,72 +2707,42 @@ impl Render for DawTimelinePanel {
                     |s: &mut ShellState, p: &std::path::Path| s.open_daw_wav_file(p)
                 ),
             ),
-            tool_button(
+            compact_tool_button(
                 "tl-add-track",
                 "トラック追加",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "daw.add_track"),
             ),
-            tool_button(
+            compact_tool_button(
                 "tl-delete-track",
                 "トラック削除",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "daw.delete_track"),
             ),
-            tool_button(
+            compact_tool_button(
                 "tl-split",
                 "リージョン分割",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "daw.split_region"),
             ),
-            tool_button(
+            compact_tool_button(
                 "tl-delete-region",
                 "リージョン削除",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "daw.delete_region"),
             ),
-            tool_button(
+            compact_tool_button(
                 "tl-trim-end",
                 "末尾トリム",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "daw.trim_region_end"),
             ),
-        ]);
-        let toolbar2 = row(vec![
-            tool_button(
-                "tl-play",
-                "再生",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "transport.play"),
-            ),
-            tool_button(
-                "tl-stop",
-                "停止",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "transport.stop"),
-            ),
-            tool_button(
-                "tl-undo",
-                "元に戻す",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "daw.undo"),
-            ),
-            tool_button(
-                "tl-redo",
-                "やり直し",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "daw.redo"),
-            ),
-            tool_button(
+            compact_tool_button(
                 "tl-nudge-left",
                 "←移動",
                 &tokens,
@@ -2263,7 +2753,7 @@ impl Render for DawTimelinePanel {
                     Ok("リージョンを左へ移動".into())
                 }),
             ),
-            tool_button(
+            compact_tool_button(
                 "tl-nudge-right",
                 "→移動",
                 &tokens,
@@ -2274,39 +2764,7 @@ impl Render for DawTimelinePanel {
                     Ok("リージョンを右へ移動".into())
                 }),
             ),
-        ]);
-        let toolbar3 = row(vec![
-            tool_button(
-                "tl-save-project",
-                "プロジェクト保存",
-                &tokens,
-                false,
-                save_file_click!(
-                    state.clone(),
-                    weak.clone(),
-                    self.message.clone(),
-                    "untitled.kssproj",
-                    |s: &mut ShellState, p: &std::path::Path| s
-                        .save_project_file(p)
-                        .map(|_| format!("プロジェクトを保存しました: {}", p.display()))
-                ),
-            ),
-            tool_button(
-                "tl-open-project",
-                "プロジェクトを開く",
-                &tokens,
-                false,
-                open_file_click!(
-                    state.clone(),
-                    weak.clone(),
-                    self.message.clone(),
-                    "プロジェクトファイルを開く",
-                    |s: &mut ShellState, p: &std::path::Path| s
-                        .load_project_file(p)
-                        .map(|r| r.summary())
-                ),
-            ),
-            tool_button(
+            compact_tool_button(
                 "tl-export-mix",
                 "ミックスWAV書出",
                 &tokens,
@@ -2321,29 +2779,49 @@ impl Render for DawTimelinePanel {
             ),
         ]);
 
-        let mut body = div().px_4().py_2().flex().flex_col().gap_1();
-        body = body.child(text_label(
-            format!(
-                "トラック {} / リージョン {} / 再生位置 {} / 終端 {} / 選択トラック {:?} / 選択リージョン {:?} / Undo {} Redo {}",
-                tracks.len(),
-                regions.len(),
-                playhead,
-                end_sample,
-                selected_track,
-                selected_region,
-                undo_ok,
-                redo_ok
-            ),
-            &tokens,
-            TextKind::Body,
-        ));
-        if let Some(e) = err {
-            body = body.child(text_label(format!("エラー: {e}"), &tokens, TextKind::Muted));
-        }
         let msg = self.message.borrow().clone();
-        if !msg.is_empty() {
-            body = body.child(text_label(msg, &tokens, TextKind::Muted));
-        }
+        let status = div()
+            .w_full()
+            .px(px(tokens.spacing_md))
+            .pb(px(tokens.spacing_xs))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens.spacing_sm))
+            .child(badge(format!("トラック {}", tracks.len()), &tokens))
+            .child(badge(format!("リージョン {}", regions.len()), &tokens))
+            .when(selected_region.is_some(), |this| {
+                this.child(
+                    div()
+                        .h(px(24.0))
+                        .px(px(tokens.spacing_sm))
+                        .flex()
+                        .items_center()
+                        .rounded(px(tokens.radius))
+                        .bg(rgb(tokens.accent_soft))
+                        .border_1()
+                        .border_color(rgb(tokens.accent))
+                        .font(ui_font_weight(600.0))
+                        .text_size(px(tokens.font_size_sm))
+                        .text_color(rgb(tokens.accent))
+                        .child("リージョン選択中"),
+                )
+            })
+            .when_some(err, |this, e| {
+                this.child(div().flex_1().min_w(px(120.0)).child(banner(
+                    BannerKind::Danger,
+                    e,
+                    &tokens,
+                )))
+            })
+            .when(!msg.is_empty(), |this| {
+                this.child(div().flex_1().min_w(px(120.0)).child(text_label(
+                    msg,
+                    &tokens,
+                    TextKind::Muted,
+                )))
+            });
 
         div()
             .id("daw-timeline-panel")
@@ -2352,33 +2830,43 @@ impl Render for DawTimelinePanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header("タイムライン", &tokens, None))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
             .child(
                 div()
-                    .px_4()
-                    .py_2()
+                    .w_full()
+                    .px(px(tokens.spacing_md))
+                    .py(px(tokens.spacing_sm))
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(toolbar1)
-                    .child(toolbar2)
-                    .child(toolbar3),
+                    .gap(px(tokens.spacing_sm))
+                    .child(toolbar1),
             )
-            .child(body)
+            .child(status)
             .child(
                 div()
-                    .px_4()
-                    .pb_2()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(120.0))
+                    .px(px(tokens.spacing_md))
+                    .pb(px(tokens.spacing_xs))
                     .flex()
                     .flex_row()
+                    .items_stretch()
                     .child(track_rows)
                     .child(canvas_area),
             )
-            .child(div().px_4().pb_2().child(text_label(
-                "クリックで選択、リージョンをドラッグで移動、右端ドラッグで末尾トリム。編集はすべて Undo/Redo できます。",
-                &tokens,
-                TextKind::Muted,
-            )))
+            .child(
+                div()
+                    .w_full()
+                    .px(px(tokens.spacing_md))
+                    .pb(px(tokens.spacing_sm))
+                    .child(text_label(
+                        "クリックで選択、リージョンをドラッグで移動、右端ドラッグで末尾トリム。",
+                        &tokens,
+                        TextKind::Muted,
+                    )),
+            )
     }
 }
 
@@ -2440,7 +2928,7 @@ impl Render for DawMixerPanel {
         let state = self.state.clone();
         let message = self.message.clone();
 
-        let mut track_list = div().flex().flex_col().gap_1();
+        let mut track_list = div().w_full().flex().flex_col().gap(px(tokens.spacing_xs));
         for (idx, track) in tracks.iter().enumerate() {
             let track_id = track.id;
             let name = track.name.clone();
@@ -2459,22 +2947,35 @@ impl Render for DawMixerPanel {
             let name_for_input = name.clone();
             let name_click = name.clone();
             let bg = if selected {
-                tokens.accent
+                tokens.accent_soft
             } else {
                 tokens.surface
             };
-            let fg = if selected {
-                tokens.background
+            let fg = if selected { tokens.accent } else { tokens.text };
+            let border = if selected {
+                tokens.accent
             } else {
-                tokens.text
+                tokens.border
             };
+            let series = tokens.series[idx % tokens.series.len()];
             let row = div()
+                .w_full()
                 .id(("mixer-track-row", idx))
+                .aria_label(format!("トラック {}", name))
+                .aria_selected(selected)
                 .cursor_pointer()
-                .px_2()
-                .py_1()
+                .focusable()
+                .px(px(tokens.spacing_sm))
+                .py(px(tokens.spacing_xs))
+                .flex()
+                .items_center()
+                .gap(px(tokens.spacing_xs))
                 .rounded(px(tokens.radius))
                 .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .focus_visible(move |style| style.border_2().border_color(rgb(tokens.focus)))
+                .font(ui_font_weight(if selected { 600.0 } else { 500.0 }))
                 .text_size(px(tokens.font_size_sm))
                 .text_color(rgb(fg))
                 .on_click(move |_ev, window, cx| {
@@ -2490,15 +2991,45 @@ impl Render for DawMixerPanel {
                     *msg_click.borrow_mut() = format!("トラック選択: {name_click}");
                     let _ = weak_click.update(cx, |_, cx| cx.notify());
                 })
-                .child(format!("{name}{flags}  {gain:+.1} dB  pan {pan:+.1}"));
+                .child(
+                    div()
+                        .size(px(18.0))
+                        .flex_none()
+                        .rounded(px(tokens.radius))
+                        .bg(rgb(series))
+                        .child(""),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .child(format!("{name}{flags}")),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font(mono_font())
+                        .text_color(rgb(tokens.text_muted))
+                        .child(format!("{gain:+.1} dB / pan {pan:+.1}")),
+                );
             track_list = track_list.child(row);
         }
         if tracks.is_empty() {
-            track_list = track_list.child(text_label("トラックなし", &tokens, TextKind::Muted));
+            track_list = track_list.child(empty_state(
+                "トラックがありません",
+                "トラック追加、または WAV 追加から始めます。",
+                &tokens,
+            ));
         }
 
         let row = |children: Vec<gpui::Stateful<gpui::Div>>| {
-            let mut r = div().flex().flex_row().flex_wrap().items_center().gap_2();
+            let mut r = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens.spacing_sm));
             for c in children {
                 r = r.child(c);
             }
@@ -2701,7 +3232,7 @@ impl Render for DawMixerPanel {
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
+            .gap(px(tokens.spacing_sm))
             .child(Input::new(&self.name_input).w(px(200.0)))
             .child(tool_button(
                 "mix-apply-name",
@@ -2712,6 +3243,36 @@ impl Render for DawMixerPanel {
             ));
 
         let msg = self.message.borrow().clone();
+        let master_frac = ((master_gain.clamp(-60.0, 24.0) + 60.0) / 84.0) as f32;
+        let master_strip = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(tokens.spacing_md))
+            .p(px(tokens.spacing_sm))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.surface))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(fader("mixer-master-fader", &tokens, master_frac))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens.spacing_xs))
+                    .child(
+                        div()
+                            .font(display_font())
+                            .text_size(px(tokens.font_size_l))
+                            .text_color(rgb(tokens.text))
+                            .child(format!("{master_gain:+.1} dB")),
+                    )
+                    .child(text_label(
+                        "マスターバス（フォーカス可）",
+                        &tokens,
+                        TextKind::Muted,
+                    )),
+            );
         div()
             .id("daw-mixer-panel")
             .track_focus(&self.focus_handle)
@@ -2719,26 +3280,24 @@ impl Render for DawMixerPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header("ミキサー", &tokens, None))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
             .child(
                 div()
-                    .px_4()
-                    .py_2()
+                    .w_full()
+                    .px(px(tokens.spacing_md))
+                    .py(px(tokens.spacing_sm))
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(text_label(
-                        format!("マスターバス: {master_gain:+.1} dB"),
-                        &tokens,
-                        TextKind::Body,
-                    ))
+                    .gap(px(tokens.spacing_sm))
+                    .child(master_strip)
                     .child(track_list)
                     .child(input_element)
                     .child(track_controls)
                     .child(gain_controls)
                     .child(master_controls),
             )
-            .child(div().px_4().child(text_label(
+            .child(div().px(px(tokens.spacing_md)).child(text_label(
                 if msg.is_empty() {
                     "各トラックの音量/パン/ミュート/ソロとマスターバス。変更は Undo/Redo 対象です。"
                         .to_string()
@@ -2753,6 +3312,8 @@ impl Render for DawMixerPanel {
 
 const PIANO_ROLL_MIN_PITCH: u8 = 36;
 const PIANO_ROLL_MAX_PITCH: u8 = 84;
+type TimelineRegionRow = (f64, f64, usize, bool, bool, Vec<(f32, f32)>);
+
 const PIANO_ROLL_VIEW_WIDTH: f64 = 960.0;
 const PIANO_ROLL_VIEW_HEIGHT: f64 = 300.0;
 
@@ -2915,7 +3476,12 @@ impl Render for DawPianoRollPanel {
                 }
             },
         );
-        let mut body = div().px_4().py_2().flex().flex_col().gap_1();
+        let mut body = div()
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_sm))
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs));
         for line in lines {
             body = body.child(text_label(line, &tokens, TextKind::Body));
         }
@@ -2923,7 +3489,7 @@ impl Render for DawPianoRollPanel {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap_2()
+            .gap(px(tokens.spacing_sm))
             .child(tool_button(
                 "daw-add-note",
                 "ノート追加",
@@ -2959,11 +3525,17 @@ impl Render for DawPianoRollPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header("ピアノロール", &tokens, None))
-            .child(div().px_4().pt_2().child(buttons))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
+            .child(div().px(px(tokens.spacing_md)).pt_2().child(buttons))
             .child(body)
-            .child(div().flex_1().min_h(px(300.0)).child(piano_canvas))
-            .child(div().px_4().pb_2().child(text_label(
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(300.0))
+                    .child(piano_canvas.size_full()),
+            )
+            .child(div().px(px(tokens.spacing_md)).pb_2().child(text_label(
                 "ノートは DAW コマンド経由で編集され、Undo/Redo できます。",
                 &tokens,
                 TextKind::Muted,
@@ -3013,10 +3585,11 @@ impl Panel for DawPluginRackPanel {
 
 impl Render for DawPluginRackPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tokens, lines) = {
+        let (tokens, lines, error) = {
             let guard = self.state.borrow();
             let tokens = ThemeTokens::for_theme(guard.theme());
             let mut lines = Vec::new();
+            let mut error: Option<String> = None;
             if let Some(daw) = guard.daw_state() {
                 let chain = daw.plugin_chain();
                 lines.push(format!("プラグイン: {} 件", chain.len()));
@@ -3047,6 +3620,7 @@ impl Render for DawPluginRackPanel {
                         .push("SFZ 音源: 未指定（ノート再生には .sfz の設定が必要です）".into()),
                 }
                 if let Some(err) = daw.last_error() {
+                    error = Some(err.to_string());
                     lines.push(format!("エラー: {err}"));
                 }
             } else {
@@ -3056,11 +3630,16 @@ impl Render for DawPluginRackPanel {
                 "保存済みプラグイン状態: {} 件",
                 guard.daw_saved_plugin_states()
             ));
-            (tokens, lines)
+            (tokens, lines, error)
         };
         let weak = cx.weak_entity();
         let state = self.state.clone();
-        let mut body = div().px_4().py_2().flex().flex_col().gap_1();
+        let mut body = div()
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_sm))
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs));
         for line in lines {
             body = body.child(text_label(line, &tokens, TextKind::Body));
         }
@@ -3068,7 +3647,7 @@ impl Render for DawPluginRackPanel {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap_2()
+            .gap(px(tokens.spacing_sm))
             .child(tool_button(
                 "daw-insert-plugin",
                 "プラグイン挿入",
@@ -3118,20 +3697,30 @@ impl Render for DawPluginRackPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header("プラグイン", &tokens, None))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
+            .when_some(error, |this, err| {
+                this.child(
+                    div()
+                        .px(px(tokens.spacing_md))
+                        .pt(px(tokens.spacing_sm))
+                        .child(error_card("プラグイン状態", err, &tokens, None)),
+                )
+            })
             .child(body)
-            .child(div().px_4().pb_2().child(buttons))
+            .child(div().px(px(tokens.spacing_md)).pb_2().child(buttons))
             .child(if message.is_empty() {
-                div().px_4().child(text_label(
+                div().px(px(tokens.spacing_md)).child(text_label(
                     "CLAP 優先の隔離ホスト。SFZ 再生は外部 sfizz_render 経由です。",
                     &tokens,
                     TextKind::Muted,
                 ))
             } else {
-                div()
-                    .px_4()
-                    .pb_2()
-                    .child(text_label(message, &tokens, TextKind::Muted))
+                div().px(px(tokens.spacing_md)).pb_2().child(text_label(
+                    message,
+                    &tokens,
+                    TextKind::Muted,
+                ))
             })
     }
 }
@@ -3176,39 +3765,114 @@ impl Panel for DawBitReductionPanel {
 
 impl Render for DawBitReductionPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tokens, lines, enabled) = {
+        let (tokens, params, source_rate, error) = {
             let guard = self.state.borrow();
             let tokens = ThemeTokens::for_theme(guard.theme());
-            let mut lines = Vec::new();
-            let mut enabled = false;
-            if let Some(daw) = guard.daw_state() {
-                match daw.bit_reduction() {
-                    Some(params) => {
-                        enabled = true;
-                        lines.push("状態: ON".to_string());
-                        lines.push(format!("ビット深度: {} bit", params.bit_depth));
-                        lines.push(format!(
-                            "サンプルレート: {} Hz → {} Hz（1/{:.0} 相当）",
-                            daw.sample_rate(),
-                            params.target_sample_rate,
-                            daw.sample_rate() as f64 / params.target_sample_rate.max(1) as f64
-                        ));
-                    }
-                    None => lines.push("状態: OFF".to_string()),
-                }
-                if let Some(err) = daw.last_error() {
-                    lines.push(format!("エラー: {err}"));
-                }
-            } else {
-                lines.push("DAW コンテナ未初期化".into());
-            }
-            (tokens, lines, enabled)
+            let daw = guard.daw_state();
+            let params = daw.and_then(|d| d.bit_reduction());
+            let source_rate = daw.map(|d| d.sample_rate()).unwrap_or(48_000);
+            let error = daw.and_then(|d| d.last_error().map(str::to_string));
+            (tokens, params, source_rate, error)
         };
+        let enabled = params.is_some();
         let weak = cx.weak_entity();
         let state = self.state.clone();
-        let mut body = div().px_4().py_2().flex().flex_col().gap_1();
-        for line in lines {
-            body = body.child(text_label(line, &tokens, TextKind::Body));
+        let status_color = if enabled {
+            tokens.success
+        } else {
+            tokens.text_muted
+        };
+        let mut body = div()
+            .w_full()
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_sm))
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_sm))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_sm))
+                    .child(
+                        div()
+                            .h(px(24.0))
+                            .px(px(tokens.spacing_sm))
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens.space_2))
+                            .rounded(px(tokens.radius))
+                            .bg(rgb(if enabled {
+                                mix_color(tokens.success, tokens.surface, 0.12)
+                            } else {
+                                tokens.surface
+                            }))
+                            .border_1()
+                            .border_color(rgb(if enabled {
+                                tokens.success
+                            } else {
+                                tokens.border
+                            }))
+                            .child(div().size(px(6.0)).rounded(px(999.0)).bg(rgb(status_color)))
+                            .child(
+                                div()
+                                    .font(ui_font_weight(600.0))
+                                    .text_size(px(tokens.font_size_sm))
+                                    .text_color(rgb(status_color))
+                                    .child(if enabled { "状態: ON" } else { "状態: OFF" }),
+                            ),
+                    )
+                    .child(tool_button(
+                        "daw-toggle-bit-reduction",
+                        if enabled {
+                            "ビット低減をOFFにする"
+                        } else {
+                            "ビット低減をONにする"
+                        },
+                        &tokens,
+                        false,
+                        command_click!(state, weak, "daw.toggle_bit_reduction"),
+                    )),
+            );
+        if let Some(p) = params {
+            body = body.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens.spacing_xs))
+                    .p(px(tokens.spacing_md))
+                    .rounded(px(tokens.radius_panel))
+                    .bg(rgb(tokens.surface))
+                    .border_1()
+                    .border_color(rgb(tokens.border))
+                    .child(
+                        div()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size))
+                            .text_color(rgb(tokens.text))
+                            .child(format!("{} bit / {} Hz", p.bit_depth, p.target_sample_rate)),
+                    )
+                    .child(text_label(
+                        format!(
+                            "入力 {} Hz → 出力 {} Hz（1/{:.0} 相当）",
+                            source_rate,
+                            p.target_sample_rate,
+                            source_rate as f64 / p.target_sample_rate.max(1) as f64
+                        ),
+                        &tokens,
+                        TextKind::Muted,
+                    )),
+            );
+        }
+        body = body.child(text_label(
+            "ビット深度量子化＋サンプル＆ホールドによるサンプルレート低減。",
+            &tokens,
+            TextKind::Muted,
+        ));
+        if let Some(err) = error {
+            body = body.child(error_card("ビット低減", err, &tokens, None));
         }
         div()
             .id("daw-bit-reduction-panel")
@@ -3217,24 +3881,9 @@ impl Render for DawBitReductionPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header("ビット低減", &tokens, None))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
             .child(body)
-            .child(div().px_4().pb_2().child(tool_button(
-                "daw-toggle-bit-reduction",
-                if enabled {
-                    "ビット低減 OFF"
-                } else {
-                    "ビット低減 ON"
-                },
-                &tokens,
-                enabled,
-                command_click!(state, weak, "daw.toggle_bit_reduction"),
-            )))
-            .child(div().px_4().child(text_label(
-                "ビット深度量子化＋サンプル＆ホールドによるサンプルレート低減。",
-                &tokens,
-                TextKind::Muted,
-            )))
     }
 }
 
@@ -3280,40 +3929,40 @@ impl Panel for ScreenKeyboardPanel {
 }
 
 impl Render for ScreenKeyboardPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tokens, keys, pressed, midi_status) = {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let area_w = (window.viewport_size().width / px(1.0) - 40.0).max(300.0);
+        let keys_h = dimensions::KEY_WHITE_HEIGHT;
+        let (tokens, pressed, midi_status, rects) = {
             let guard = self.state.borrow();
             let kb = guard.keyboard();
             (
                 ThemeTokens::for_theme(guard.theme()),
-                kb.keys(),
                 kb.pressed().to_vec(),
                 guard.midi_input_status().to_string(),
+                crate::keyboard::layout_keyboard(kb, area_w as f64, keys_h as f64),
             )
         };
         let weak = cx.weak_entity();
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .items_start()
-            .px(px(tokens.spacing_md))
-            .gap_1();
-        for key in &keys {
-            let note = key.note;
+        let name = |n: u8| crate::keyboard::note_name(n);
+        let mut whites: Vec<(u8, crate::keyboard::KeyRect)> = Vec::new();
+        let mut blacks: Vec<(u8, crate::keyboard::KeyRect)> = Vec::new();
+        for rect in rects {
+            if rect.black {
+                blacks.push((rect.note, rect));
+            } else {
+                whites.push((rect.note, rect));
+            }
+        }
+        let mut key_layer = div().relative().w_full().h(px(keys_h));
+        for (note, rect) in whites {
             let is_pressed = pressed.contains(&note);
-            let bg = if is_pressed {
-                tokens.accent
-            } else if key.black {
-                tokens.background
+            let (bg, _fg, border) = key_colors(&tokens, false, is_pressed);
+            let c4 = note == 60;
+            // 白鍵面（key_white）上の文字はテーマの暗色インクで高コントラストにする。
+            let label_color = if is_pressed {
+                tokens.on_accent
             } else {
-                tokens.surface
-            };
-            let fg = if is_pressed {
-                tokens.background
-            } else if key.black {
-                tokens.text
-            } else {
-                tokens.text_muted
+                tokens.key_black
             };
             let press_state = self.state.clone();
             let press_weak = weak.clone();
@@ -3321,18 +3970,33 @@ impl Render for ScreenKeyboardPanel {
             let release_weak = weak.clone();
             let release_out_state = self.state.clone();
             let release_out_weak = weak.clone();
+            let focus = tokens.focus;
             let key_div = div()
-                .flex_1()
-                .h(px(if key.black { 64.0 } else { 104.0 }))
+                .id(("screen-key", note as usize))
+                .aria_label(name(note))
+                .aria_selected(is_pressed)
+                .absolute()
+                .left(px(rect.x as f32))
+                .top(px(rect.y as f32))
+                .w(px(rect.width as f32))
+                .h(px(rect.height as f32))
+                .rounded(px(2.0))
                 .bg(rgb(bg))
                 .border_1()
-                .border_color(rgb(tokens.border))
+                .border_color(rgb(border))
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_end()
-                .pb_1()
+                .pb(px(tokens.spacing_xs))
                 .cursor_pointer()
+                .focusable()
+                .focus_visible(move |style| style.border_2().border_color(rgb(focus)))
+                .font(mono_font())
+                .font_weight(gpui::FontWeight(if c4 { 600.0 } else { 500.0 }))
+                .text_size(px(tokens.font_size_sm))
+                .line_height(relative(1.0))
+                .text_color(rgb(label_color))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     move |_event: &gpui::MouseDownEvent, _window: &mut Window, cx: &mut App| {
@@ -3354,20 +4018,64 @@ impl Render for ScreenKeyboardPanel {
                         let _ = release_out_weak.update(cx, |_, cx| cx.notify());
                     },
                 )
-                .child(
-                    div()
-                        .text_size(px(tokens.font_size_sm))
-                        .text_color(rgb(fg))
-                        .child(crate::keyboard::note_name(note)),
+                .child(name(note));
+            key_layer = key_layer.child(key_div);
+        }
+        for (note, rect) in blacks {
+            let is_pressed = pressed.contains(&note);
+            let (bg, _fg, border) = key_colors(&tokens, true, is_pressed);
+            let press_state = self.state.clone();
+            let press_weak = weak.clone();
+            let release_state = self.state.clone();
+            let release_weak = weak.clone();
+            let release_out_state = self.state.clone();
+            let release_out_weak = weak.clone();
+            let focus = tokens.focus;
+            let key_div = div()
+                .id(("screen-key", note as usize))
+                .aria_label(name(note))
+                .aria_selected(is_pressed)
+                .absolute()
+                .left(px(rect.x as f32))
+                .top(px(rect.y as f32))
+                .w(px(rect.width as f32))
+                .h(px(rect.height as f32))
+                .rounded_b(px(2.0))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .cursor_pointer()
+                .focusable()
+                .focus_visible(move |style| style.border_2().border_color(rgb(focus)))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    move |_event: &gpui::MouseDownEvent, _window: &mut Window, cx: &mut App| {
+                        let _ = press_state.borrow_mut().keyboard_press(note, 100);
+                        let _ = press_weak.update(cx, |_, cx| cx.notify());
+                    },
+                )
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    move |_event: &gpui::MouseUpEvent, _window: &mut Window, cx: &mut App| {
+                        let _ = release_state.borrow_mut().keyboard_release(note);
+                        let _ = release_weak.update(cx, |_, cx| cx.notify());
+                    },
+                )
+                .on_mouse_up_out(
+                    gpui::MouseButton::Left,
+                    move |_event: &gpui::MouseUpEvent, _window: &mut Window, cx: &mut App| {
+                        let _ = release_out_state.borrow_mut().keyboard_release(note);
+                        let _ = release_out_weak.update(cx, |_, cx| cx.notify());
+                    },
                 );
-            row = row.child(key_div);
+            key_layer = key_layer.child(key_div);
         }
         let pressed_label = if pressed.is_empty() {
-            "（押下なし）クリック／タップで試聴".to_string()
+            "押下なし".to_string()
         } else {
             pressed
                 .iter()
-                .map(|n| crate::keyboard::note_name(*n))
+                .map(|n| name(*n))
                 .collect::<Vec<_>>()
                 .join(" ")
         };
@@ -3377,22 +4085,31 @@ impl Render for ScreenKeyboardPanel {
             .id("screen-keyboard-panel")
             .track_focus(&self.focus_handle)
             .size_full()
+            .w_full()
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header("画面鍵盤", &tokens, None))
-            .child(row)
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
             .child(
                 div()
+                    .w_full()
+                    .px(px(tokens.spacing_md))
+                    .pt(px(tokens.spacing_xs))
+                    .child(key_layer),
+            )
+            .child(
+                div()
+                    .w_full()
                     .px(px(tokens.spacing_md))
                     .py(px(tokens.spacing_xs))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_2()
+                    .gap(px(tokens.spacing_sm))
                     .child(text_label(pressed_label, &tokens, TextKind::Body))
                     .child(text_label(midi_status, &tokens, TextKind::Muted))
-                    .child(tool_button(
+                    .child(compact_tool_button(
                         "kbd-all-notes-off",
                         "全て離す",
                         &tokens,
@@ -3450,35 +4167,39 @@ impl Render for RetroViewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (
             tokens,
-            lines,
             rects,
             selected_note,
             max_tick,
             bit_on,
+            bit_params,
             pattern_steps,
             pattern_selected,
+            sfz_path,
+            error,
+            bpm,
+            active_count,
         ) = {
             let guard = self.state.borrow();
             let tokens = ThemeTokens::for_theme(guard.theme());
-            let mut lines = Vec::new();
             let mut rects = Vec::new();
             let mut selected_note = None;
             let mut max_tick = 1_920_i64;
             let mut bit_on = false;
+            let mut bit_params = None;
             let mut pattern_steps: [(bool, u8, u8); 16] = [(false, 60, 100); 16];
             let mut pattern_selected = 0usize;
+            let mut sfz_path: Option<String> = None;
+            let mut error: Option<String> = None;
+            let mut bpm = 120_i64;
+            let mut active_count = 0usize;
             if let Some(retro) = guard.retro_state() {
                 let pattern = retro.pattern();
                 for (i, step) in pattern.steps().iter().enumerate() {
                     pattern_steps[i] = (step.on, step.note, step.velocity);
                 }
                 pattern_selected = retro.pattern_selected_step();
-                lines.push(format!(
-                    "パターン: ON {} ステップ / 選択 {} ({} BPM)",
-                    pattern.active_count(),
-                    pattern_selected + 1,
-                    pattern.bpm() as i64
-                ));
+                active_count = pattern.active_count();
+                bpm = pattern.bpm() as i64;
                 let notes = retro.notes();
                 selected_note = retro.selected_note();
                 let max_end = notes.iter().map(|n| n.end_tick().get()).max().unwrap_or(0);
@@ -3492,49 +4213,26 @@ impl Render for RetroViewPanel {
                     height: PIANO_ROLL_VIEW_HEIGHT,
                 };
                 rects = layout_notes(&notes, &viewport);
-                lines.push(format!(
-                    "ノート {} / 選択 {} / 表示 {}",
-                    notes.len(),
-                    selected_note
-                        .map(|id| id.as_u64().to_string())
-                        .unwrap_or_else(|| "なし".into()),
-                    rects.len()
-                ));
-                lines.push(format!(
-                    "Undo可 {} / Redo可 {}",
-                    retro.can_undo(),
-                    retro.can_redo()
-                ));
-                match retro.sfz_path() {
-                    Some(path) => lines.push(format!("SFZ 音源: {}", path.display())),
-                    None => lines
-                        .push("SFZ 音源: 未指定（ノート再生には .sfz の設定が必要です）".into()),
+                sfz_path = retro.sfz_path().map(|p| p.display().to_string());
+                if let Some(p) = retro.bit_reduction() {
+                    bit_on = true;
+                    bit_params = Some((p.bit_depth, p.target_sample_rate));
                 }
-                match retro.bit_reduction() {
-                    Some(p) => {
-                        bit_on = true;
-                        lines.push(format!(
-                            "ビット低減: ON ({} bit / {} Hz)",
-                            p.bit_depth, p.target_sample_rate
-                        ));
-                    }
-                    None => lines.push("ビット低減: OFF".into()),
-                }
-                if let Some(err) = retro.last_error() {
-                    lines.push(format!("エラー: {err}"));
-                }
-            } else {
-                lines.push("Retro コンテナ未初期化".into());
+                error = retro.last_error().map(str::to_string);
             }
             (
                 tokens,
-                lines,
                 rects,
                 selected_note,
                 max_tick,
                 bit_on,
+                bit_params,
                 pattern_steps,
                 pattern_selected,
+                sfz_path,
+                error,
+                bpm,
+                active_count,
             )
         };
         let weak = cx.weak_entity();
@@ -3596,7 +4294,7 @@ impl Render for RetroViewPanel {
                     let color = if selected == Some(rect.id) {
                         tokens.accent
                     } else {
-                        tokens.playhead
+                        tokens.text_muted
                     };
                     window.paint_quad(fill(
                         Bounds {
@@ -3608,58 +4306,47 @@ impl Render for RetroViewPanel {
                 }
             },
         );
-        let mut body = div().px_4().py_2().flex().flex_col().gap_1();
-        for line in lines {
-            body = body.child(text_label(line, &tokens, TextKind::Body));
-        }
-        let buttons = div()
+
+        // SFZ パスバー（上部）: パス表示＋開く/解除。
+        let sfz_present = sfz_path.is_some();
+        let sfz_bar = div()
+            .w_full()
             .flex()
             .flex_row()
-            .flex_wrap()
-            .gap_2()
-            .child(tool_button(
-                "retro-add-note",
-                "ノート追加",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "retro.add_note"),
-            ))
-            .child(tool_button(
-                "retro-delete-note",
-                "ノート削除",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "retro.delete_note"),
-            ))
-            .child(tool_button(
-                "retro-undo",
-                "元に戻す",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "retro.undo"),
-            ))
-            .child(tool_button(
-                "retro-redo",
-                "やり直し",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "retro.redo"),
-            ))
-            .child(tool_button(
-                "retro-play",
-                "再生",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "transport.play"),
-            ))
-            .child(tool_button(
-                "retro-stop",
-                "停止",
-                &tokens,
-                false,
-                command_click!(state.clone(), weak.clone(), "transport.stop"),
-            ))
-            .child(tool_button(
+            .items_center()
+            .gap(px(tokens.spacing_sm))
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_xs))
+            .bg(rgb(tokens.surface_alt))
+            .border_b_1()
+            .border_color(rgb(tokens.border))
+            .child(
+                div()
+                    .font(mono_font())
+                    .font_weight(gpui::FontWeight(600.0))
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.accent))
+                    .child("SFZ"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .font(mono_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(if sfz_present {
+                        tokens.text
+                    } else {
+                        tokens.text_muted
+                    }))
+                    .child(
+                        sfz_path
+                            .clone()
+                            .unwrap_or_else(|| "未指定 — .sfz を開いて音源を選択".to_string()),
+                    ),
+            )
+            .child(compact_tool_button(
                 "retro-open-sfz",
                 "SFZを開く",
                 &tokens,
@@ -3672,26 +4359,168 @@ impl Render for RetroViewPanel {
                     |s: &mut ShellState, p: &std::path::Path| s.set_retro_sfz_file(p)
                 ),
             ))
-            .child(tool_button(
+            .child(compact_tool_button(
                 "retro-clear-sfz",
-                "SFZ解除",
+                "解除",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "retro.clear_sfz"),
+            ));
+
+        let toolbar = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens.spacing_sm))
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_xs))
+            .child(compact_tool_button(
+                "retro-add-note",
+                "ノート追加",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "retro.add_note"),
             ))
-            .child(tool_button(
+            .child(compact_tool_button(
+                "retro-delete-note",
+                "ノート削除",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "retro.delete_note"),
+            ))
+            .child(compact_icon_tool_button(
+                "retro-undo",
+                IconKind::Undo,
+                "元に戻す",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "retro.undo"),
+            ))
+            .child(compact_icon_tool_button(
+                "retro-redo",
+                IconKind::Redo,
+                "やり直し",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "retro.redo"),
+            ))
+            .child(compact_icon_tool_button(
+                "retro-play",
+                IconKind::Play,
+                "再生",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "transport.play"),
+            ))
+            .child(compact_icon_tool_button(
+                "retro-stop",
+                IconKind::Stop,
+                "停止",
+                &tokens,
+                false,
+                command_click!(state.clone(), weak.clone(), "transport.stop"),
+            ));
+
+        let bit_status_color = if bit_on {
+            tokens.success
+        } else {
+            tokens.text_muted
+        };
+        let bit_row = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens.spacing_sm))
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_xs))
+            .child(
+                div()
+                    .h(px(24.0))
+                    .px(px(tokens.spacing_sm))
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens.space_2))
+                    .rounded(px(tokens.radius))
+                    .bg(rgb(if bit_on {
+                        mix_color(tokens.success, tokens.surface, 0.12)
+                    } else {
+                        tokens.surface
+                    }))
+                    .border_1()
+                    .border_color(rgb(if bit_on {
+                        tokens.success
+                    } else {
+                        tokens.border
+                    }))
+                    .child(
+                        div()
+                            .size(px(6.0))
+                            .rounded(px(999.0))
+                            .bg(rgb(bit_status_color)),
+                    )
+                    .child(
+                        div()
+                            .font(ui_font_weight(600.0))
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(bit_status_color))
+                            .child(if bit_on {
+                                "ビット低減: ON"
+                            } else {
+                                "ビット低減: OFF"
+                            }),
+                    ),
+            )
+            .child(compact_tool_button(
                 "retro-toggle-bit-reduction",
                 if bit_on {
-                    "ビット低減 OFF"
+                    "ビット低減をOFFにする"
                 } else {
-                    "ビット低減 ON"
+                    "ビット低減をONにする"
                 },
                 &tokens,
-                bit_on,
+                false,
                 command_click!(state.clone(), weak.clone(), "retro.toggle_bit_reduction"),
-            ));
-        // 16 ステップグリッド（クリックで ON/OFF＋選択。ノート/ベロシティは
-        // 選択ステップに対して下段ボタンで編集する）。
+            ))
+            .when_some(bit_params, |this, (depth, rate)| {
+                this.child(
+                    div()
+                        .font(mono_font())
+                        .text_size(px(tokens.font_size_sm))
+                        .text_color(rgb(tokens.text_muted))
+                        .child(format!("{depth} bit / {rate} Hz")),
+                )
+            });
+
+        let (sel_on, sel_note, sel_vel) = pattern_steps[pattern_selected];
+        let status_line = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens.spacing_sm))
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_xs))
+            .child(
+                div()
+                    .font(ui_font_weight(600.0))
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text))
+                    .child(format!(
+                        "選択ステップ {:02} · {} · ベロシティ {} · {}",
+                        pattern_selected + 1,
+                        crate::keyboard::note_name(sel_note),
+                        sel_vel,
+                        if sel_on { "ON" } else { "OFF" }
+                    )),
+            )
+            .child(badge(format!("ON {}/16", active_count), &tokens))
+            .child(badge(format!("{bpm} BPM"), &tokens));
+
         const STEP_IDS: [&str; 16] = [
             "retro-step-0",
             "retro-step-1",
@@ -3710,82 +4539,164 @@ impl Render for RetroViewPanel {
             "retro-step-14",
             "retro-step-15",
         ];
-        let mut pattern_grid = div().flex().flex_row().flex_wrap().gap_1();
+        let mut pattern_grid = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(px(tokens.spacing_xs))
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_xs));
         for (index, (on, note, velocity)) in pattern_steps.iter().enumerate() {
             let cmd = format!("retro.pattern_toggle.{index}");
             let st = state.clone();
             let wk = weak.clone();
-            let label = if *on {
-                format!("{}:{}:{velocity}", index + 1, note)
+            let selected = pattern_selected == index;
+            let bg = if *on {
+                tokens.accent
+            } else if selected {
+                tokens.accent_soft
             } else {
-                format!("{}", index + 1)
+                tokens.surface_alt
             };
-            pattern_grid = pattern_grid.child(tool_button(
-                STEP_IDS[index],
-                label,
-                &tokens,
-                *on || pattern_selected == index,
-                move |_event: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+            let fg = if *on {
+                tokens.on_accent
+            } else if selected {
+                tokens.accent
+            } else {
+                tokens.text
+            };
+            let border = if *on || selected {
+                tokens.accent
+            } else {
+                tokens.border
+            };
+            let focus = tokens.focus;
+            let note_name = crate::keyboard::note_name(*note);
+            let state_text = if *on { "ON" } else { "OFF" };
+            let aria = format!(
+                "ステップ {:02} {} ベロシティ {} {}",
+                index + 1,
+                note_name,
+                velocity,
+                state_text
+            );
+            let pad = div()
+                .id(STEP_IDS[index])
+                .aria_label(aria)
+                .aria_selected(selected)
+                .flex_1()
+                .min_w(px(34.0))
+                .h(px(58.0))
+                .px(px(2.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(1.0))
+                .rounded(px(tokens.radius))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .when(selected, |this| {
+                    this.border_2().border_color(rgb(tokens.accent))
+                })
+                .cursor_pointer()
+                .focusable()
+                .focus_visible(move |style| style.border_2().border_color(rgb(focus)))
+                .text_color(rgb(fg))
+                .child(
+                    div()
+                        .font(mono_font())
+                        .text_size(px(11.0))
+                        .line_height(relative(1.0))
+                        .opacity(0.78)
+                        .child(format!("{:02}", index + 1)),
+                )
+                .child(
+                    div()
+                        .font(display_font())
+                        .text_size(px(tokens.font_size))
+                        .line_height(relative(1.0))
+                        .child(note_name),
+                )
+                .child(
+                    div()
+                        .font(mono_font())
+                        .text_size(px(11.0))
+                        .line_height(relative(1.0))
+                        .child(format!("v{velocity}")),
+                )
+                .child(
+                    div()
+                        .font(ui_font_weight(600.0))
+                        .text_size(px(11.0))
+                        .line_height(relative(1.0))
+                        .child(state_text),
+                )
+                .on_click(move |_event, _window, cx| {
                     let _ = st.borrow_mut().execute_command(&cmd);
                     let _ = wk.update(cx, |_, cx| cx.notify());
-                },
-            ));
+                });
+            pattern_grid = pattern_grid.child(pad);
         }
         let pattern_buttons = div()
+            .w_full()
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap_2()
-            .child(tool_button(
+            .gap(px(tokens.spacing_xs))
+            .px(px(tokens.spacing_md))
+            .pb(px(tokens.spacing_xs))
+            .child(compact_tool_button(
                 "retro-pattern-clear",
                 "パターンクリア",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "retro.pattern_clear"),
             ))
-            .child(tool_button(
+            .child(compact_tool_button(
                 "retro-pattern-undo",
                 "パターンUndo",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "retro.pattern_undo"),
             ))
-            .child(tool_button(
+            .child(compact_tool_button(
                 "retro-pattern-redo",
                 "パターンRedo",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "retro.pattern_redo"),
             ))
-            .child(tool_button(
+            .child(compact_tool_button(
                 "retro-pattern-note-down",
                 "音高-",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "retro.pattern_note_down"),
             ))
-            .child(tool_button(
+            .child(compact_tool_button(
                 "retro-pattern-note-up",
                 "音高+",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "retro.pattern_note_up"),
             ))
-            .child(tool_button(
+            .child(compact_tool_button(
                 "retro-pattern-velocity-down",
                 "Vel-",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "retro.pattern_velocity_down"),
             ))
-            .child(tool_button(
+            .child(compact_tool_button(
                 "retro-pattern-velocity-up",
                 "Vel+",
                 &tokens,
                 false,
                 command_click!(state.clone(), weak.clone(), "retro.pattern_velocity_up"),
             ))
-            .child(tool_button(
+            .child(compact_tool_button(
                 "retro-pattern-preview",
                 "パターン試聴(SFZ)",
                 &tokens,
@@ -3800,22 +4711,56 @@ impl Render for RetroViewPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header("Retro", &tokens, None))
-            .child(div().px_4().pt_2().child(buttons))
-            .child(div().px_4().pt_1().child(pattern_grid))
-            .child(div().px_4().pt_1().child(pattern_buttons))
-            .child(body)
-            .child(div().flex_1().min_h(px(280.0)).child(piano_canvas))
-            .child(div().px_4().pb_2().child(text_label(
-                if message.is_empty() {
-                    "ピアノロール MIDI＋16ステップパターン＋SFZ 音源（CLAP ワーカー優先、sfizz_render フォールバック）＋ビット低減。ノート/パターン再生には SFZ の設定が必要です。"
-                        .to_string()
-                } else {
-                    message
-                },
-                &tokens,
-                TextKind::Muted,
-            )))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
+            .child(sfz_bar)
+            .child(toolbar)
+            .child(status_line)
+            .child(pattern_grid)
+            .child(pattern_buttons)
+            .child(bit_row)
+            .when_some(error, |this, e| {
+                this.child(
+                    div()
+                        .w_full()
+                        .px(px(tokens.spacing_md))
+                        .py(px(tokens.spacing_xs))
+                        .child(banner(BannerKind::Danger, e, &tokens)),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(100.0))
+                    .px(px(tokens.spacing_md))
+                    .pb(px(tokens.spacing_xs))
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(tokens.radius))
+                            .border_1()
+                            .border_color(rgb(tokens.border))
+                            .overflow_hidden()
+                            .child(piano_canvas.size_full()),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(tokens.spacing_md))
+                    .pb(px(tokens.spacing_sm))
+                    .child(text_label(
+                        if message.is_empty() {
+                            "ピアノロール MIDI＋16ステップパターン＋SFZ 音源＋ビット低減。ノート/パターン再生には SFZ の設定が必要です。"
+                                .to_string()
+                        } else {
+                            message
+                        },
+                        &tokens,
+                        TextKind::Muted,
+                    )),
+            )
     }
 }
 
@@ -3877,14 +4822,15 @@ impl Render for PlaceholderPanel {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
-            .child(panel_header(self.title_text, &tokens, None))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
             .child(
                 div()
-                    .p_4()
+                    .p(px(tokens.spacing_md))
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(text_label(self.body.clone(), &tokens, TextKind::Body))
+                    .gap(px(tokens.spacing_sm))
+                    .child(empty_state(self.title_text, self.body.clone(), &tokens))
                     .child(text_label(
                         "コンテナはプロファイルから遅延初期化されています。",
                         &tokens,
@@ -3922,6 +4868,7 @@ pub struct ShellView {
 impl ShellView {
     /// シェルを作り、現在プロファイルのパネルで Dock を構築する。
     pub fn new(state: SharedState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let _ = state.borrow_mut().seed_daw_demo_timeline();
         let (dock_area, skin) = DockSkin::dock_area("main", Some(1), window, cx);
         let mut shell = Self {
             state,
@@ -4045,7 +4992,23 @@ impl ShellView {
 
     /// 現在プロファイルのマニフェストでレイアウトを再構築する。
     fn rebuild_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let contributions: Vec<_> = self.state.borrow().host().panels_for_active_profile();
+        let profile = self.state.borrow().profile();
+        let mut contributions: Vec<_> = self.state.borrow().host().panels_for_active_profile();
+        // A Console の既定タブ: DAW 中央=タイムライン、下部=画面鍵盤。
+        // マニフェストの所有権・寄与は変えず、表示順だけを安定ソートする。
+        contributions.sort_by_key(|(_, c)| match (profile, c.slot, c.panel_id) {
+            (_, PanelSlot::Center, "daw-timeline")
+            | (_, PanelSlot::Center, "score-view")
+            | (_, PanelSlot::Center, "retro-view") => 0,
+            (_, PanelSlot::Center, "audio-waveform") => 1,
+            (_, PanelSlot::Center, "daw-piano-roll") => 2,
+            (_, PanelSlot::Inspector, "audio-inspector") => 0,
+            (_, PanelSlot::Inspector, "daw-mixer") => 1,
+            (_, PanelSlot::Inspector, "daw-plugin-rack") => 2,
+            (_, PanelSlot::Bottom, "daw-keyboard") | (_, PanelSlot::Bottom, "retro-keyboard") => 0,
+            (_, PanelSlot::Bottom, "daw-bit-reduction") => 1,
+            _ => 5,
+        });
         let mut weaks = PanelWeaks::default();
         let mut center = DockLayout::tabs();
         let mut inspector = DockLayout::tabs();
@@ -4098,7 +5061,7 @@ impl ShellView {
         let layout = if has_inspector {
             DockLayout::h_split()
                 .child(center, None)
-                .child(inspector, Some(px(300.0)))
+                .child(inspector, Some(px(dimensions::INSPECTOR_WIDTH)))
         } else {
             center
         };
@@ -4109,14 +5072,24 @@ impl ShellView {
         if has_bottom {
             dock_area.update(cx, |area, cx| {
                 area.set_dock(DockPlacement::Bottom, bottom, window, cx);
+                area.set_dock_size(
+                    DockPlacement::Bottom,
+                    px(dimensions::BOTTOM_TRAY_HEIGHT),
+                    window,
+                    cx,
+                );
             });
         }
         self.panel_weaks = weaks;
     }
 
     fn switch_profile(&mut self, profile: ProfileId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.borrow_mut().activate_profile(profile).is_err() {
-            return;
+        {
+            let mut guard = self.state.borrow_mut();
+            if guard.activate_profile(profile).is_err() {
+                return;
+            }
+            let _ = guard.seed_daw_demo_timeline();
         }
         self.rebuild_layout(window, cx);
         cx.notify();
@@ -4230,10 +5203,28 @@ impl ShellView {
 
 impl Render for ShellView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tokens, profile, position, playing, initialized, assets, exit_pending, unsaved_hint) = {
+        let narrow = _window.viewport_size().width / px(1.0) < 1100.0;
+        let (
+            tokens,
+            theme,
+            profile,
+            position,
+            playing,
+            initialized,
+            assets,
+            exit_pending,
+            unsaved_hint,
+            project_name,
+        ) = {
             let guard = self.state.borrow();
+            let project_name = guard
+                .project_path()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "新規プロジェクト.kssproj".to_string());
             (
                 ThemeTokens::for_theme(guard.theme()),
+                guard.theme(),
                 guard.profile(),
                 guard.host().transport().position.get(),
                 guard.host().transport().playing,
@@ -4241,6 +5232,7 @@ impl Render for ShellView {
                 guard.loaded_assets(),
                 guard.exit_confirmation_pending(),
                 guard.has_unsaved_hint(),
+                project_name,
             )
         };
         let weak = cx.weak_entity();
@@ -4252,7 +5244,7 @@ impl Render for ShellView {
                               tokens: ThemeTokens,
                               current: Option<ProfileId>| {
             let weak = weak.clone();
-            tool_button(
+            compact_tool_button(
                 id,
                 label,
                 &tokens,
@@ -4262,8 +5254,98 @@ impl Render for ShellView {
                 },
             )
         };
+        let theme_label = match theme.as_str() {
+            "light" => "テーマ: ライト",
+            "retro" => "テーマ: レトロ",
+            _ => "テーマ: ダーク",
+        };
+        let next_theme = match theme.as_str() {
+            "dark" => ThemeRef::LIGHT,
+            "light" => ThemeRef::RETRO,
+            _ => ThemeRef::DARK,
+        };
         let play_state = state.clone();
         let play_weak_shell = weak.clone();
+        let brand_mark = div()
+            .size(px(24.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(tokens.radius))
+            .bg(rgb(tokens.accent))
+            .font(mono_font())
+            .font_weight(gpui::FontWeight(600.0))
+            .text_size(px(tokens.font_size))
+            .text_color(rgb(tokens.on_accent))
+            .child("K");
+        let position_block = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .items_end()
+            .justify_center()
+            .ml(px(tokens.spacing_xs))
+            .child(
+                div()
+                    .font(display_font())
+                    .text_size(px(tokens.font_size_2xl))
+                    .line_height(relative(1.0))
+                    .text_color(rgb(tokens.text))
+                    .child(format_timecode(position, DEFAULT_SAMPLE_RATE)),
+            )
+            .child(
+                div()
+                    .font(mono_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .line_height(relative(1.0))
+                    .text_color(rgb(tokens.text_muted))
+                    .child(format!("{} samples", format_samples(position))),
+            );
+        let save_fg = if unsaved_hint {
+            tokens.accent
+        } else {
+            tokens.success
+        };
+        let save_bg = if unsaved_hint {
+            tokens.accent_soft
+        } else {
+            mix_color(tokens.success, tokens.surface, 0.12)
+        };
+        let save_border = if unsaved_hint {
+            tokens.accent
+        } else {
+            mix_color(tokens.success, tokens.border, 0.55)
+        };
+        let save_pill = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(tokens.space_2))
+            .h(px(24.0))
+            .px(px(tokens.spacing_sm))
+            .rounded(px(tokens.radius))
+            .bg(rgb(save_bg))
+            .border_1()
+            .border_color(rgb(save_border))
+            .child(
+                div()
+                    .size(px(6.0))
+                    .flex_none()
+                    .rounded(px(999.0))
+                    .bg(rgb(save_fg)),
+            )
+            .child(
+                div()
+                    .font(ui_font_weight(600.0))
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(save_fg))
+                    .child(if unsaved_hint {
+                        "未保存の変更あり"
+                    } else {
+                        "保存済み"
+                    }),
+            );
         div()
             .id("kss-shell")
             .track_focus(&self.focus_handle)
@@ -4271,6 +5353,8 @@ impl Render for ShellView {
             .flex()
             .flex_col()
             .bg(rgb(tokens.background))
+            .font(ui_font())
+            .text_color(rgb(tokens.text))
             .on_action(move |_: &PlayPause, _window: &mut Window, cx: &mut App| {
                 let _ = play_state.borrow_mut().execute_command("transport.play");
                 let _ = play_weak_shell.update(cx, |shell, cx| {
@@ -4319,133 +5403,309 @@ impl Render for ShellView {
                     let _ = weak.update(cx, |shell, cx| shell.notify_panels(cx));
                 }
             })
+            // トップバー（44px、A Console）。
             .child(
                 div()
+                    .h(px(dimensions::TOPBAR_HEIGHT))
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_2()
-                    .px(px(tokens.spacing_md))
-                    .py(px(tokens.spacing_sm))
+                    .gap(px(tokens.spacing_sm))
+                    .px(px(10.0))
                     .bg(rgb(tokens.surface))
                     .border_b_1()
                     .border_color(rgb(tokens.border))
-                    .child(text_label("Kernel Sound Studio", &tokens, TextKind::Title))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_sm))
+                            .child(brand_mark)
+                            .child(text_label("Kernel Sound Studio", &tokens, TextKind::Title))
+                            .child(separator_vertical(&tokens))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(tokens.spacing_xs))
+                                    .p(px(2.0))
+                                    .rounded(px(tokens.radius_panel))
+                                    .bg(rgb(tokens.background))
+                                    .border_1()
+                                    .border_color(rgb(tokens.border))
+                                    .child(profile_button(
+                                        "profile-daw",
+                                        "DAW",
+                                        ProfileId::Daw,
+                                        weak.clone(),
+                                        tokens,
+                                        profile,
+                                    ))
+                                    .child(profile_button(
+                                        "profile-score",
+                                        "Score",
+                                        ProfileId::Score,
+                                        weak.clone(),
+                                        tokens,
+                                        profile,
+                                    ))
+                                    .child(profile_button(
+                                        "profile-retro",
+                                        "Retro",
+                                        ProfileId::Retro,
+                                        weak.clone(),
+                                        tokens,
+                                        profile,
+                                    )),
+                            ),
+                    )
                     .child(separator_vertical(&tokens))
-                    .child(profile_button("profile-daw", "DAW", ProfileId::Daw, weak.clone(), tokens, profile))
-                    .child(profile_button("profile-score", "Score", ProfileId::Score, weak.clone(), tokens, profile))
-                    .child(profile_button("profile-retro", "Retro", ProfileId::Retro, weak.clone(), tokens, profile))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.space_2))
+                            .child(primary_icon_tool_button(
+                                "shell-play",
+                                IconKind::Play,
+                                if playing { "再生中" } else { "再生" },
+                                &tokens,
+                                playing,
+                                {
+                                    let weak = weak.clone();
+                                    move |_ev, _window, cx| {
+                                        let _ = weak.update(cx, |shell, cx| {
+                                            shell.run_command("transport.play", cx)
+                                        });
+                                    }
+                                },
+                            ))
+                            .child(icon_tool_button(
+                                "shell-stop",
+                                IconKind::Stop,
+                                "停止",
+                                &tokens,
+                                false,
+                                {
+                                    let weak = weak.clone();
+                                    move |_ev, _window, cx| {
+                                        let _ = weak.update(cx, |shell, cx| {
+                                            shell.run_command("transport.stop", cx)
+                                        });
+                                    }
+                                },
+                            ))
+                            .child(icon_tool_button(
+                                "shell-undo",
+                                IconKind::Undo,
+                                "元に戻す",
+                                &tokens,
+                                false,
+                                {
+                                    let weak = weak.clone();
+                                    move |_ev, _window, cx| {
+                                        let _ = weak.update(cx, |shell, cx| {
+                                            shell.run_command("audio.undo", cx)
+                                        });
+                                    }
+                                },
+                            ))
+                            .child(icon_tool_button(
+                                "shell-redo",
+                                IconKind::Redo,
+                                "やり直し",
+                                &tokens,
+                                false,
+                                {
+                                    let weak = weak.clone();
+                                    move |_ev, _window, cx| {
+                                        let _ = weak.update(cx, |shell, cx| {
+                                            shell.run_command("audio.redo", cx)
+                                        });
+                                    }
+                                },
+                            )),
+                    )
                     .child(separator_vertical(&tokens))
-                    .child(tool_button("shell-play", if playing { "再生中…" } else { "再生" }, &tokens, playing, {
-                        let weak = weak.clone();
-                        move |_ev, _window, cx| {
-                            let _ = weak.update(cx, |shell, cx| shell.run_command("transport.play", cx));
-                        }
-                    }))
-                    .child(tool_button("shell-stop", "停止", &tokens, false, {
-                        let weak = weak.clone();
-                        move |_ev, _window, cx| {
-                            let _ = weak.update(cx, |shell, cx| shell.run_command("transport.stop", cx));
-                        }
-                    }))
-                    .child(tool_button("shell-undo", "元に戻す", &tokens, false, {
-                        let weak = weak.clone();
-                        move |_ev, _window, cx| {
-                            let _ = weak.update(cx, |shell, cx| shell.run_command("audio.undo", cx));
-                        }
-                    }))
-                    .child(tool_button("shell-redo", "やり直し", &tokens, false, {
-                        let weak = weak.clone();
-                        move |_ev, _window, cx| {
-                            let _ = weak.update(cx, |shell, cx| shell.run_command("audio.redo", cx));
-                        }
-                    }))
-                    .child(badge(format!("位置 {position} samples"), &tokens))
-                    .child(badge(
-                        format!(
-                            "初期化済み: {}",
-                            initialized.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(", ")
-                        ),
+                    .child(position_block)
+                    .child(div().flex_1().min_w(px(4.0)))
+                    .child(save_pill)
+                    .when(!narrow, |this| {
+                        this.child(badge(format!("初期化 {}", initialized.len()), &tokens))
+                            .child(badge(
+                                if assets.is_empty() {
+                                    "資産なし".to_string()
+                                } else {
+                                    format!("資産 {}", assets.len())
+                                },
+                                &tokens,
+                            ))
+                    })
+                    .child(icon_tool_button(
+                        "shell-theme",
+                        IconKind::Theme,
+                        format!("テーマ切替（現在: {theme_label}）"),
                         &tokens,
-                    ))
-                    .child(badge(
-                        format!("資産: {}", if assets.is_empty() { "なし".into() } else { assets.join(", ") }),
-                        &tokens,
-                    ))
-                    .child(badge(
-                        if unsaved_hint { "未保存の変更あり" } else { "保存済み" },
-                        &tokens,
-                    ))
-                    .child(tool_button("shell-exit", "終了", &tokens, false, {
-                        let state = state.clone();
-                        let weak = weak.clone();
-                        move |_ev, _window, cx| {
-                            if state.borrow_mut().request_exit() {
-                                cx.quit();
-                            } else {
+                        false,
+                        {
+                            let state = state.clone();
+                            let weak = weak.clone();
+                            move |_ev, _window, cx| {
+                                {
+                                    let mut guard = state.borrow_mut();
+                                    guard.set_theme(next_theme);
+                                }
+                                apply_component_theme(cx, next_theme);
                                 let _ = weak.update(cx, |_, cx| cx.notify());
                             }
-                        }
-                    })),
+                        },
+                    ))
+                    .child(icon_tool_button(
+                        "shell-exit",
+                        IconKind::Close,
+                        "終了",
+                        &tokens,
+                        false,
+                        {
+                            let state = state.clone();
+                            let weak = weak.clone();
+                            move |_ev, _window, cx| {
+                                if state.borrow_mut().request_exit() {
+                                    cx.quit();
+                                } else {
+                                    let _ = weak.update(cx, |_, cx| cx.notify());
+                                }
+                            }
+                        },
+                    )),
             )
             .when(exit_pending, |this| {
                 this.child(
                     div()
                         .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
+                        .flex_col()
+                        .gap(px(tokens.spacing_xs))
                         .px(px(tokens.spacing_md))
-                        .py(px(tokens.spacing_sm))
-                        .bg(rgb(tokens.surface_alt))
-                        .child(text_label("未保存の変更があります。終了しますか？", &tokens, TextKind::Body))
-                        .child(tool_button("exit-save", "保存して終了", &tokens, false, {
-                            let state = state.clone();
-                            move |_ev, _window, cx| {
-                                let path = state.borrow().project_path().map(|p| p.to_path_buf());
-                                match path {
-                                    Some(p) => {
-                                        if state.borrow_mut().save_project_file(&p).is_ok() {
+                        .py(px(tokens.spacing_xs))
+                        .bg(rgb(tokens.surface))
+                        .border_b_1()
+                        .border_color(rgb(tokens.border))
+                        .child(banner(
+                            BannerKind::Warn,
+                            "未保存の変更があります。終了しますか？",
+                            &tokens,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(tokens.spacing_sm))
+                                .child(tool_button(
+                                    "exit-save",
+                                    "保存して終了",
+                                    &tokens,
+                                    false,
+                                    {
+                                        let state = state.clone();
+                                        move |_ev, _window, cx| {
+                                            let path = state
+                                                .borrow()
+                                                .project_path()
+                                                .map(|p| p.to_path_buf());
+                                            match path {
+                                                Some(p) => {
+                                                    if state
+                                                        .borrow_mut()
+                                                        .save_project_file(&p)
+                                                        .is_ok()
+                                                    {
+                                                        cx.quit();
+                                                    }
+                                                }
+                                                None => {
+                                                    let rx = cx.prompt_for_new_path(
+                                                        &dialog_dir(),
+                                                        Some("untitled.kssproj"),
+                                                    );
+                                                    let st = state.clone();
+                                                    cx.spawn(async move |cx| {
+                                                        if let Ok(Ok(Some(p))) = rx.await
+                                                            && st
+                                                                .borrow_mut()
+                                                                .save_project_file(&p)
+                                                                .is_ok()
+                                                        {
+                                                            cx.update(|cx| cx.quit());
+                                                        }
+                                                    })
+                                                    .detach();
+                                                }
+                                            }
+                                        }
+                                    },
+                                ))
+                                .child(tool_button(
+                                    "exit-discard",
+                                    "保存せず終了",
+                                    &tokens,
+                                    false,
+                                    {
+                                        let state = state.clone();
+                                        move |_ev, _window, cx| {
+                                            let _ = state.borrow_mut().confirm_exit_discard();
                                             cx.quit();
                                         }
-                                    }
-                                    None => {
-                                        let rx = cx.prompt_for_new_path(&dialog_dir(), Some("untitled.kssproj"));
-                                        let st = state.clone();
-                                        cx.spawn(async move |cx| {
-                                            if let Ok(Ok(Some(p))) = rx.await
-                                                && st.borrow_mut().save_project_file(&p).is_ok()
-                                            {
-                                                cx.update(|cx| cx.quit());
-                                            }
-                                        })
-                                        .detach();
-                                    }
-                                }
-                            }
-                        }))
-                        .child(tool_button("exit-discard", "保存せず終了", &tokens, false, {
-                            let state = state.clone();
-                            move |_ev, _window, cx| {
-                                let _ = state.borrow_mut().confirm_exit_discard();
-                                cx.quit();
-                            }
-                        }))
-                        .child(tool_button("exit-cancel", "キャンセル", &tokens, false, {
-                            let state = state.clone();
-                            let weak = weak.clone();
-                            move |_ev, _window, cx| {
-                                state.borrow_mut().cancel_exit();
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                            }
-                        })),
+                                    },
+                                ))
+                                .child(tool_button(
+                                    "exit-cancel",
+                                    "キャンセル",
+                                    &tokens,
+                                    false,
+                                    {
+                                        let state = state.clone();
+                                        let weak = weak.clone();
+                                        move |_ev, _window, cx| {
+                                            state.borrow_mut().cancel_exit();
+                                            let _ = weak.update(cx, |_, cx| cx.notify());
+                                        }
+                                    },
+                                )),
+                        ),
                 )
             })
-            .child(div().flex_1().child(self.dock_area.clone()))
-            .child(div().px_4().py_2().child(text_label(format!(
-                "プロファイル: {}（マニフェスト駆動・遅延初期化） / Space: 再生 / Ctrl+Z: Undo / Ctrl+Shift+Z: Redo",
-                profile.map(|p| p.as_str()).unwrap_or("<none>")
-            ), &tokens, TextKind::Muted)))
+            .child(div().flex_1().min_h(px(0.0)).child(self.dock_area.clone()))
+            // フッター（24px、A Console）。
+            .child(
+                div()
+                    .h(px(dimensions::FOOTER_HEIGHT))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .bg(rgb(tokens.surface))
+                    .border_t_1()
+                    .border_color(rgb(tokens.border))
+                    .font(mono_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child(format!("{project_name} / 104.0 BPM / 4/4 / 48,000 Hz"))
+                    .child(format!(
+                        "Space: 再生 / Ctrl+Z: Undo / Ctrl+Shift+Z: Redo / プロファイル: {}",
+                        profile.map(|p| p.as_str()).unwrap_or("<none>")
+                    )),
+            )
     }
 }
 

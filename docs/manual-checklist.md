@@ -62,6 +62,27 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | Retro スモーク（実 SFZ） | `KSS_AUDIO_OUTPUT=null KSS_SFIZZ_CLAP=.../sfizz.clap KSS_CLAP_WORKER=.../kss-clap-worker KSS_SFIZZ_RENDER=.../sfizz_render cargo run -p kss-app -- --smoke --profile retro` | パターン編集/Undo/Redo、SFZ レンダ非無音、パターン試聴が `CLAP worker` ラベルで非無音、v2 永続化往復。明示環境変数が未解決なら失敗 |
 | 依存なし環境 | 上記から `KSS_SFIZZ_*` を外して実行 | `sfizz.clap`/`kss-clap-worker`/`sfizz_render` が無い場合は理由付き SKIP で、テスト自体は壊れない |
 
+## 実アプリ視覚レビュー修正（T30）の確認
+
+| 手順 | 結果/確認内容 |
+| :--- | :--- |
+| 実アプリ 976×1040 スクリーンショット（niri, `KSS_AUDIO_OUTPUT=null`） | daw/score/retro の 3 プロファイルを起動し `niri msg action screenshot-window` で `design/app-shots/app-{daw,score,retro}.png` を再取得（ローカル gitignored）。 |
+| Score 可読性 | 4 小節がページ幅へ水平展開され、五線・ト音記号/ヘ音記号・4/4・小節線・小節番号・パートレールが読める。Bravura OTF アウトライン描画と幅フィットを確認。 |
+| DAW タイムライン | 中央既定タブ=タイムライン、下部既定タブ=画面鍵盤。デモ音源「Demo Tone.wav」のリージョン枠・実波形ピーク・ルーラー・再生線、構造化リージョンカードを確認。 |
+| 共通/Retro/鍵盤 | トップバー右端クリップなし、保存済み緑ピル、アイコントランスポート、SFZ パスバー、16 ステップパッド（番号/音名/ベロシティ/ON-OFF/選択）、ビット低減状態と操作ラベルの一致、15 白鍵＋10 黒鍵の連続形状と全白鍵ラベルを確認。 |
+| 自動検証 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、3 プロファイルのスモーク、Markdown 内部リンク検査 0 件。 |
+
+## UI デザイン刷新（A Console / T29）の確認
+
+| 手順 | コマンド | 確認内容 |
+| :--- | :--- | :--- |
+| トークン/コントラスト/プリミティブ単体 | `cargo test -p kss-ui` | Dark/Light/Retro の全 hex、主要コントラスト 4.5:1 以上、ボタン状態色、寸法定数、同梱フォント/OFL/SHA-256 |
+| ワークスペース検証 | `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace` | 既存 T16〜T27 を含む全テスト・警告なし |
+| スモーク | `KSS_AUDIO_OUTPUT=null cargo run -q -p kss-app -- --smoke --profile daw|score|retro` | プロファイル初期化・既存スモーク手順・フォント登録失敗時フォールバックの非破壊 |
+| 手動 GUI（Wayland） | `cargo run -p kss-app -- --profile daw` 等 | トップバー 44px/Inspector 296px/下部 168px/フッター 24px、Dark/Light/Retro 切替、フォーカスリング、空状態/エラーカード/バナー入場、画面鍵盤 C4 押下、Score パートレール/音符パレット、Retro ステップの色・文字コントラスト |
+| スクリーンショット目視 | `scripts/screenshot-wayland.sh`（ツールがある環境） | 全プロファイルでクリップ・重なりなし（無い環境は理由付き SKIP） |
+| フォント資産 | `sha256sum assets/fonts/*.ttf assets/fonts/OFL-*.txt` | [design-system §4](design-system.md) の記録と一致 |
+
 ## 配布・回帰検証・性能ベースラインの検証確定（T27）
 
 自動確認は配布アーカイブの生成・内容・チェックサム、CI 全ジョブ、ヘッドレス Wayland スクリーンショット、性能ベースライン、全ワークスペーステストまでです。実機 GUI 操作・実オーディオ聴取・Windows 実機での実行ファイル起動は上記および下記の手動項目で確認します。

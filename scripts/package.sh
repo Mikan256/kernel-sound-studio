@@ -112,6 +112,9 @@ fi
 
 # --- licenses / notices ------------------------------------------------------
 cp assets/fonts/OFL.txt "$STAGE/licenses/Bravura-OFL.txt" 2>/dev/null || true
+cp assets/fonts/OFL-IBMPlex.txt "$STAGE/licenses/UI-Fonts-OFL-IBMPlex.txt" 2>/dev/null || true
+cp assets/fonts/OFL-BarlowCondensed.txt "$STAGE/licenses/UI-Fonts-OFL-BarlowCondensed.txt" 2>/dev/null || true
+cp assets/fonts/OFL-JetBrainsMono.txt "$STAGE/licenses/UI-Fonts-OFL-JetBrainsMono.txt" 2>/dev/null || true
 cp native/clap-worker/vendor/CLAP-LICENSE.txt "$STAGE/licenses/CLAP-MIT.txt" 2>/dev/null || true
 if [ -n "${SFIZZ_LICENSE:-}" ] && [ -n "$bundled" ] && [ -f "$SFIZZ_LICENSE" ]; then
   cp "$SFIZZ_LICENSE" "$STAGE/licenses/sfizz-BSD-2-Clause.txt"
@@ -134,7 +137,7 @@ cp README.md "$STAGE/README.md" 2>/dev/null || true
 cat > "$STAGE/VERSION.txt" <<EOF
 kernel-sound-studio $VERSION ($TARGET-$ARCH)
 bundled external binaries:$bundled
-See licenses/DISTRIBUTION.md for sfizz/CLAP/Bravura licensing and fetch policy.
+See licenses/DISTRIBUTION.md for sfizz/CLAP/Bravura/UI-font licensing and fetch policy.
 EOF
 
 # --- archive -----------------------------------------------------------------

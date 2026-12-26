@@ -39,6 +39,7 @@ scripts/package.sh windows
 | `sfizz_render`（sfizz 本体） | BSD-2-Clause（sfztools/sfizz） | 同梱しない | `bin/` へ任意同梱（取得時のみ）＋ `licenses/sfizz-BSD-2-Clause.txt` | `scripts/fetch-sfizz.sh`（上流 nightly 資産をダウンロード）または `KSS_SFIZZ_RENDER` でローカルパス指定 |
 | `sfizz.clap`（sfizz-ui プラグイン） | BSD-2-Clause（sfztools/sfizz-ui） | 同梱しない | `plugins/sfizz.clap` へ任意同梱（取得時のみ）＋上記ライセンス | Linux は `fetch-sfizz.sh` のダウンロード資産から。Windows は上流が `.exe` インストーラ形式のみのため自動取得できず、`KSS_SFIZZ_CLAP` で実体を指定した場合のみ同梱 |
 | Bravura フォント | OFL 1.1（SIL Open Font License） | `assets/fonts/` に本体＋`OFL.txt` | `licenses/Bravura-OFL.txt` | リポジトリ同梱（[score-subset §10](score-subset.md)） |
+| UI 書体（IBM Plex Sans JP / Barlow Condensed / JetBrains Mono） | OFL 1.1（SIL Open Font License） | `assets/fonts/` に TTF＋`OFL-IBMPlex.txt` / `OFL-BarlowCondensed.txt` / `OFL-JetBrainsMono.txt` | `licenses/UI-Fonts-OFL-*.txt` | リポジトリ同梱（[design-system §4](design-system.md)） |
 | CLAP ヘッダ（`vendor/clap/`） | MIT | 同梱（ヘッダのみ） | `licenses/CLAP-MIT.txt` | リポジトリ同梱 |
 | Verovio / MuseScore 等の外部エングレーバ | 各上流ライセンス | 同梱しない | **同梱しない**（テスト用のみ、[ADR-0004](decisions/0004-score-engraving-from-scratch.md) / [ADR-0006](decisions/0006-licensing.md)） | CI のオラクルステップでダウンロード（失敗時はスキップ） |
 

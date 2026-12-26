@@ -52,6 +52,12 @@ pub struct LayoutOptions {
     pub title_space_spaces: f64,
     /// 1 段あたりの最大小節数（None は幅で自動改行のみ）。
     pub max_measures_per_system: Option<usize>,
+    /// 各段の小節を利用可能幅（page_width - 左右余白）へ水平 justify する。
+    ///
+    /// 既定は `false` で従来の内容幅レイアウト（既存 golden と一致）を保つ。
+    /// 譜面コンテナの表示経路では `true` を有効にし、空小節や少ない小節でも
+    /// 五線・小節線がページ幅いっぱいに広がるようにする。
+    pub justify_systems: bool,
 }
 
 impl Default for LayoutOptions {
@@ -72,6 +78,7 @@ impl Default for LayoutOptions {
             measure_padding_spaces: 1.0,
             title_space_spaces: 4.0,
             max_measures_per_system: None,
+            justify_systems: false,
         }
     }
 }
@@ -385,6 +392,9 @@ impl LayoutResult {
         ));
         s.push_str(&format!("license={}\n", BRAVURA_OFL_NOTICE));
         s.push_str(&format!("glyph_table={}\n", BRAVURA_GLYPHS.len()));
+        if self.options.justify_systems {
+            s.push_str("justify_systems=true\n");
+        }
         s.push_str(&format!(
             "options page={}x{} margin={},{},{},{} staff_space={} gap={} system_gap={}\n",
             r(self.options.page_width),
@@ -1050,6 +1060,20 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
         let mut sys_measure_indices = Vec::new();
         let mut sys_x = system_content_x;
         let sys_index = result.systems.len();
+        let natural_system_width: f64 = measure_cis
+            .iter()
+            .enumerate()
+            .map(|(pos, &ci)| {
+                let group = &groups[ci];
+                let attr_w = if pos == 0 { group.attr_width } else { 0.0 };
+                attr_w + group.content_width
+            })
+            .sum();
+        let justify_extra = if options.justify_systems {
+            (content_width - natural_system_width).max(0.0) / measure_cis.len().max(1) as f64
+        } else {
+            0.0
+        };
 
         for (pos, &ci) in measure_cis.iter().enumerate() {
             let group = &groups[ci];
@@ -1060,7 +1084,8 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
                 0.0
             };
             let measure_x = sys_x;
-            let width = attr_w + group.content_width;
+            let content_w = group.content_width + justify_extra;
+            let width = attr_w + content_w;
             let content_x = measure_x + attr_w;
             let mut number_written = false;
 
@@ -1168,7 +1193,7 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
                     page,
                     sys_index,
                     content_x,
-                    group.content_width,
+                    content_w,
                     &staff_y,
                     options,
                 );
