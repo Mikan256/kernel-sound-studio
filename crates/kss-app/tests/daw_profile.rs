@@ -25,6 +25,14 @@ fn daw_profile_exposes_native_panels_for_all_daw_contributions() {
     assert_eq!(piano.slot, kss_container_api::PanelSlot::Center);
     assert_eq!(panel_kind("daw-piano-roll"), PanelKind::DawPianoRoll);
 
+    let timeline = find("daw-timeline").expect("timeline panel");
+    assert_eq!(timeline.slot, kss_container_api::PanelSlot::Center);
+    assert_eq!(panel_kind("daw-timeline"), PanelKind::DawTimeline);
+
+    let mixer = find("daw-mixer").expect("mixer panel");
+    assert_eq!(mixer.slot, kss_container_api::PanelSlot::Inspector);
+    assert_eq!(panel_kind("daw-mixer"), PanelKind::DawMixer);
+
     let rack = find("daw-plugin-rack").expect("plugin rack panel");
     assert_eq!(rack.slot, kss_container_api::PanelSlot::Inspector);
     assert_eq!(panel_kind("daw-plugin-rack"), PanelKind::DawPluginRack);
@@ -54,6 +62,7 @@ fn daw_profile_commands_cover_piano_roll_plugin_rack_and_bit_fx() {
     let mut state = ShellState::new(ProfileId::Daw).unwrap();
     assert_eq!(state.shortcut_for("daw.undo"), Some("ctrl+z"));
     assert_eq!(state.daw_saved_plugin_states(), 0);
+    assert!(state.shortcut_for("daw.split_region").is_none());
 
     // ピアノロール: 追加→削除→Undo→Redo。
     state.execute_command("daw.add_note").unwrap();

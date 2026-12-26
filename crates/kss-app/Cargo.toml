@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 kss-audio-editor = { path = "../kss-audio-editor" }
-kss-audio-output = { path = "../kss-audio-output" }
+kss-audio-output = { path = "../kss-audio-output", features = ["midi-input"] }
 kss-container-api = { path = "../kss-container-api" }
 kss-container-daw = { path = "../kss-container-daw" }
 kss-container-retro = { path = "../kss-container-retro" }

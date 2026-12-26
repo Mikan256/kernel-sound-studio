@@ -48,17 +48,50 @@ pub struct Track {
     name: String,
     muted: bool,
     solo: bool,
+    gain_db: f64,
+    pan: f64,
     version: u64,
 }
 
+/// トラック音量の下限（dB）。
+pub const TRACK_GAIN_DB_MIN: f64 = -96.0;
+/// トラック音量の上限（dB）。
+pub const TRACK_GAIN_DB_MAX: f64 = 24.0;
+/// パンの範囲（-1.0 = 左、0.0 = 中央、+1.0 = 右）。
+pub const TRACK_PAN_MIN: f64 = -1.0;
+/// パンの上限。
+pub const TRACK_PAN_MAX: f64 = 1.0;
+
+/// トラック／マスターのゲイン（dB）とパンを検証する。
+pub fn validate_gain_db(gain_db: f64) -> Result<()> {
+    if !gain_db.is_finite() || !(TRACK_GAIN_DB_MIN..=TRACK_GAIN_DB_MAX).contains(&gain_db) {
+        return Err(CoreError::InvalidInput(format!(
+            "gain_db must be finite and in {TRACK_GAIN_DB_MIN}..={TRACK_GAIN_DB_MAX}, got {gain_db}"
+        )));
+    }
+    Ok(())
+}
+
+/// パン（-1..=1）を検証する。
+pub fn validate_pan(pan: f64) -> Result<()> {
+    if !pan.is_finite() || !(TRACK_PAN_MIN..=TRACK_PAN_MAX).contains(&pan) {
+        return Err(CoreError::InvalidInput(format!(
+            "pan must be finite and in {TRACK_PAN_MIN}..={TRACK_PAN_MAX}, got {pan}"
+        )));
+    }
+    Ok(())
+}
+
 impl Track {
-    /// 新規トラックを作る（version = 1）。
+    /// 新規トラックを作る（version = 1、ゲイン 0 dB、パン中央）。
     pub fn new(id: TrackId, name: impl Into<String>) -> Self {
         Track {
             id,
             name: name.into(),
             muted: false,
             solo: false,
+            gain_db: 0.0,
+            pan: 0.0,
             version: 1,
         }
     }
@@ -78,6 +111,18 @@ impl Track {
     pub fn solo(&self) -> bool {
         self.solo
     }
+    /// トラック音量（dB、0 dB が無変更）。
+    pub fn gain_db(&self) -> f64 {
+        self.gain_db
+    }
+    /// トラック音量（dB）の別名。
+    pub fn volume_db(&self) -> f64 {
+        self.gain_db
+    }
+    /// パン（-1.0 = 左、0.0 = 中央、+1.0 = 右）。
+    pub fn pan(&self) -> f64 {
+        self.pan
+    }
     /// エンティティ版。コマンド適用ごとに 1 増える。
     pub fn version(&self) -> u64 {
         self.version
@@ -90,6 +135,12 @@ impl Track {
     }
     pub(crate) fn set_solo(&mut self, solo: bool) {
         self.solo = solo;
+    }
+    pub(crate) fn set_gain_db(&mut self, gain_db: f64) {
+        self.gain_db = gain_db;
+    }
+    pub(crate) fn set_pan(&mut self, pan: f64) {
+        self.pan = pan;
     }
     pub(crate) fn set_version(&mut self, version: u64) {
         self.version = version;
@@ -606,6 +657,7 @@ pub struct Document {
     title: String,
     revision: u64,
     tempo_map: TempoMap,
+    master_gain_db: f64,
     media_store: MediaStore,
     tracks: BTreeMap<TrackId, Track>,
     clips: BTreeMap<ClipId, Clip>,
@@ -631,6 +683,7 @@ impl Document {
             title: title.into(),
             revision: 0,
             tempo_map,
+            master_gain_db: 0.0,
             media_store: MediaStore::new(),
             tracks: BTreeMap::new(),
             clips: BTreeMap::new(),
@@ -668,6 +721,10 @@ impl Document {
     /// テンポマップ。
     pub fn tempo_map(&self) -> &TempoMap {
         &self.tempo_map
+    }
+    /// マスターバス音量（dB、0 dB が無変更）。
+    pub fn master_gain_db(&self) -> f64 {
+        self.master_gain_db
     }
     /// メディアストア。
     pub fn media_store(&self) -> &MediaStore {
@@ -875,6 +932,7 @@ impl Document {
             title,
             revision,
             tempo_map,
+            master_gain_db: 0.0,
             media_store: MediaStore::new(),
             tracks: BTreeMap::new(),
             clips: BTreeMap::new(),
@@ -939,6 +997,9 @@ impl Document {
     }
     pub(crate) fn set_tempo_map(&mut self, map: TempoMap) {
         self.tempo_map = map;
+    }
+    pub(crate) fn set_master_gain_db(&mut self, gain_db: f64) {
+        self.master_gain_db = gain_db;
     }
     pub(crate) fn insert_track(&mut self, t: Track) {
         self.tracks.insert(t.id, t);

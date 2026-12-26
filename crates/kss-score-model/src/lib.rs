@@ -18,7 +18,7 @@ pub use error::{Result, ScoreError};
 pub use model::{
     Accidental, Articulation, Barline, BarlineKind, BeamKind, BeamMark, Clef, Direction,
     DirectionId, DirectionKind, Dynamic, KeyMode, KeySignature, Lyric, Measure, MeasureId,
-    NoteType, Part, PartId, Repeat, RepeatDirection, Score, ScoreElementKind, ScoreNote,
+    NoteType, Part, PartGroup, PartId, Repeat, RepeatDirection, Score, ScoreElementKind, ScoreNote,
     ScoreNoteId, ScoreNoteInit, SlurKind, SlurMark, StaffAttributes, StaffAttributesId, Stem, Step,
     TimeModification, TupletKind, TupletMark, written_ticks,
 };

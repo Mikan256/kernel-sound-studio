@@ -9,6 +9,7 @@
 
 pub mod canvas;
 pub mod font;
+pub mod key_input;
 pub mod lyric_input;
 pub mod state;
 pub mod viewport;
@@ -18,8 +19,10 @@ pub use font::{
     BRAVURA_FONT_BYTES, BRAVURA_FONT_SHA256, BRAVURA_OFL_SHA256, BRAVURA_OFL_TEXT,
     bravura_font_registered, ensure_bravura_font, register_bravura_font,
 };
+pub use key_input::{KeyModifiers, ScoreKeyAction, map_score_key};
 pub use lyric_input::{lyric_input_value, new_lyric_input};
 pub use state::{LyricImeState, Result, ScoreEditorContainer, ScoreEditorState};
 pub use viewport::{
-    CanvasTransform, ScoreView, hit_test_measure, hit_test_note, snap_tick, tick_at_measure_x,
+    CanvasTransform, ScoreView, hit_test_measure, hit_test_note, hit_test_notes_in_rect, snap_tick,
+    tick_at_measure_x,
 };

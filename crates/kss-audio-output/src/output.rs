@@ -17,6 +17,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use kss_core::SamplePos;
 
+use crate::live::LiveHandle;
 use crate::ring::SpscRing;
 use crate::source::BlockSource;
 
@@ -93,6 +94,9 @@ struct Shared {
     has_source: AtomicBool,
     has_error: AtomicBool,
     shutdown: AtomicBool,
+    /// リングフラッシュ（不連続）の世代番号。コールバックが変化を検知して
+    /// 短いフェードインを適用し、クリックを抑える。
+    reset_epoch: AtomicU32,
 }
 
 impl Shared {
@@ -108,6 +112,7 @@ impl Shared {
             has_source: AtomicBool::new(false),
             has_error: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
+            reset_epoch: AtomicU32::new(0),
         }
     }
 
@@ -128,6 +133,16 @@ impl Shared {
         self.channels
             .store(source.channels() as u32, Ordering::Relaxed);
         self.has_source.store(true, Ordering::Release);
+    }
+
+    /// フラッシュによる不連続をコールバックへ通知する。
+    fn bump_reset_epoch(&self) {
+        self.reset_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    fn flush_and_bump(&self, ring: &SpscRing) {
+        ring.flush();
+        self.bump_reset_epoch();
     }
 
     fn publish_cleared(&self) {
@@ -178,43 +193,170 @@ fn publish_pump_state(shared: &Shared, ring: &SpscRing, src: &dyn BlockSource) {
     }
 }
 
+/// フェードアウト完了後に実行する保留中の遷移。
+enum PendingAction {
+    Stop,
+    Seek(SamplePos),
+    SetSource(Box<dyn BlockSource>),
+    Clear,
+}
+
+/// 保留中の遷移を実行する（フェードアウト完了時、または即時実行時）。
+///
+/// - Stop: 旧音源のフェードアウト末尾がリングに残るようフラッシュしない。
+/// - Seek/SetSource/Clear: リングをフラッシュして即時性を保ち、
+///   ポンプ側フェードイン＋コールバック側フェードインでクリックを抑える。
+fn execute_pending(
+    action: PendingAction,
+    source: &mut Option<Box<dyn BlockSource>>,
+    ring: &SpscRing,
+    shared: &Shared,
+    fader: &mut crate::fade::Fader,
+) {
+    use crate::fade::FADE_IN_FRAMES;
+    match action {
+        PendingAction::Stop => {
+            if let Some(src) = source {
+                src.stop();
+                shared.publish(src);
+            }
+        }
+        PendingAction::Seek(pos) => {
+            if let Some(src) = source {
+                src.seek(pos);
+                shared.flush_and_bump(ring);
+                fader.snap_to(0.0);
+                fader.fade_in(FADE_IN_FRAMES);
+                shared.publish(src);
+            }
+        }
+        PendingAction::SetSource(new_source) => {
+            let was_playing = source.as_ref().is_some_and(|s| s.is_playing());
+            *source = Some(new_source);
+            if let Some(src) = source {
+                if was_playing && !src.is_playing() {
+                    src.play();
+                }
+                shared.flush_and_bump(ring);
+                fader.snap_to(0.0);
+                if src.is_playing() {
+                    fader.fade_in(FADE_IN_FRAMES);
+                }
+                shared.publish(src);
+            }
+        }
+        PendingAction::Clear => {
+            *source = None;
+            shared.flush_and_bump(ring);
+            fader.snap_to(0.0);
+            shared.publish_cleared();
+        }
+    }
+}
+
+enum RenderOutcome {
+    Idle,
+    /// ブロックをレンダしてリングへ積んだ。`fade_out_finished` は
+    /// フェードアウトがこのブロックで完了したことを示す。
+    Rendered {
+        fade_out_finished: bool,
+        reached_end: bool,
+    },
+    Error,
+}
+
 fn pump_loop(rx: Receiver<Command>, ring: Arc<SpscRing>, shared: Arc<Shared>) {
+    use crate::fade::{
+        FADE_IN_FRAMES, FADE_OUT_FRAMES, Fader, LOOP_FADE_FRAMES, apply_loop_boundary_fade,
+    };
     let mut source: Option<Box<dyn BlockSource>> = None;
     let mut scratch = vec![0.0f32; BLOCK_FRAMES * 2];
+    let mut fader = Fader::new();
+    let mut pending: Option<PendingAction> = None;
+    // 現在再生中（聞こえている）かどうか。遷移はフェードアウトを挟む。
+    let audible = |source: &Option<Box<dyn BlockSource>>, fader: &Fader| -> bool {
+        fader.gain() > 0.0
+            && source
+                .as_ref()
+                .is_some_and(|s| s.is_playing() || s.needs_render())
+    };
     'outer: loop {
         let mut shutdown = false;
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
                 Command::SetSource(new_source) => {
-                    source = Some(new_source);
-                    ring.flush();
-                    if let Some(src) = &source {
-                        shared.publish(src);
+                    if audible(&source, &fader) {
+                        if !fader.is_fading() {
+                            fader.fade_out(FADE_OUT_FRAMES);
+                        }
+                        pending = Some(PendingAction::SetSource(new_source));
+                    } else {
+                        pending = None;
+                        execute_pending(
+                            PendingAction::SetSource(new_source),
+                            &mut source,
+                            &ring,
+                            &shared,
+                            &mut fader,
+                        );
                     }
                 }
                 Command::ClearSource => {
-                    source = None;
-                    ring.flush();
-                    shared.publish_cleared();
+                    if audible(&source, &fader) {
+                        if !fader.is_fading() {
+                            fader.fade_out(FADE_OUT_FRAMES);
+                        }
+                        pending = Some(PendingAction::Clear);
+                    } else {
+                        pending = None;
+                        execute_pending(
+                            PendingAction::Clear,
+                            &mut source,
+                            &ring,
+                            &shared,
+                            &mut fader,
+                        );
+                    }
                 }
                 Command::Play => {
+                    pending = None;
                     if let Some(src) = &mut source {
                         src.play();
+                        if fader.gain() < 1.0 {
+                            fader.fade_in(FADE_IN_FRAMES);
+                        }
                         shared.publish(src);
                     }
                 }
                 Command::Stop => {
-                    if let Some(src) = &mut source {
-                        src.stop();
-                        ring.flush();
-                        shared.publish(src);
+                    if audible(&source, &fader) {
+                        if !fader.is_fading() {
+                            fader.fade_out(FADE_OUT_FRAMES);
+                        }
+                        pending = Some(PendingAction::Stop);
+                    } else {
+                        pending = None;
+                        if let Some(src) = &mut source {
+                            src.stop();
+                            shared.publish(src);
+                        }
                     }
                 }
                 Command::Seek(pos) => {
-                    if let Some(src) = &mut source {
-                        src.seek(pos);
-                        ring.flush();
-                        shared.publish(src);
+                    if audible(&source, &fader) {
+                        if !fader.is_fading() {
+                            fader.fade_out(FADE_OUT_FRAMES);
+                        }
+                        pending = Some(PendingAction::Seek(pos));
+                    } else {
+                        pending = None;
+                        execute_pending(
+                            PendingAction::Seek(pos),
+                            &mut source,
+                            &ring,
+                            &shared,
+                            &mut fader,
+                        );
                     }
                 }
                 Command::SetLoop(range) => {
@@ -235,52 +377,158 @@ fn pump_loop(rx: Receiver<Command>, ring: Arc<SpscRing>, shared: Arc<Shared>) {
         if shutdown {
             break 'outer;
         }
-        match &mut source {
-            Some(src) if src.is_playing() => {
-                let channels = src.channels() as usize;
-                if channels == 0 {
-                    std::thread::sleep(Duration::from_millis(1));
-                    continue 'outer;
-                }
-                let writable_frames = ring.writable() / channels;
-                if writable_frames == 0 {
-                    std::thread::sleep(Duration::from_millis(1));
-                    continue 'outer;
-                }
-                let frames = writable_frames.min(BLOCK_FRAMES);
-                let slice = &mut scratch[..frames * channels];
-                match src.process_block(slice, frames) {
-                    Ok(()) => {
-                        ring.push(slice);
+        // フェードアウトが既に完了している保留遷移（ゲイン 0 等）を実行する。
+        if !fader.is_fading()
+            && fader.gain() <= 0.0
+            && let Some(action) = pending.take()
+        {
+            execute_pending(action, &mut source, &ring, &shared, &mut fader);
+        }
+        let outcome = {
+            match &mut source {
+                Some(src) if src.needs_render() => {
+                    let channels = src.channels() as usize;
+                    {
+                        let writable_frames = ring.writable().checked_div(channels).unwrap_or(0);
+                        if writable_frames == 0 {
+                            RenderOutcome::Idle
+                        } else {
+                            let frames = writable_frames.min(BLOCK_FRAMES);
+                            let pos_before = src.position();
+                            let loop_before = src.loop_range();
+                            let slice = &mut scratch[..frames * channels];
+                            match src.process_block(slice, frames) {
+                                Ok(()) => {
+                                    if let Some((_, loop_end)) = loop_before {
+                                        let pos_after = src.position().get();
+                                        if pos_after < pos_before.get() {
+                                            let boundary = (loop_end.get() - pos_before.get())
+                                                .clamp(0, frames as i64)
+                                                as usize;
+                                            apply_loop_boundary_fade(
+                                                slice,
+                                                channels,
+                                                boundary,
+                                                LOOP_FADE_FRAMES,
+                                            );
+                                        }
+                                    }
+                                    let was_fading_out = fader.is_fading() && fader.target() == 0.0;
+                                    fader.process(slice, channels);
+                                    ring.push(slice);
+                                    let fade_out_finished = was_fading_out && !fader.is_fading();
+                                    let total = src.total_samples();
+                                    let reached_end = loop_before.is_none()
+                                        && total > 0
+                                        && src.is_playing()
+                                        && src.position().get() >= total;
+                                    RenderOutcome::Rendered {
+                                        fade_out_finished,
+                                        reached_end,
+                                    }
+                                }
+                                Err(_) => {
+                                    shared.has_error.store(true, Ordering::Release);
+                                    src.stop();
+                                    RenderOutcome::Error
+                                }
+                            }
+                        }
                     }
-                    Err(_) => {
-                        shared.has_error.store(true, Ordering::Release);
-                        src.stop();
-                    }
                 }
-                // ループなしで終端へ達したら自動停止する。
-                if src.loop_range().is_none() {
-                    let total = src.total_samples();
-                    if total > 0 && src.position().get() >= total {
-                        src.stop();
-                        ring.flush();
-                    }
-                }
-                publish_pump_state(&shared, &ring, src);
+                _ => RenderOutcome::Idle,
             }
-            _ => std::thread::sleep(Duration::from_millis(1)),
+        };
+        match outcome {
+            RenderOutcome::Idle => std::thread::sleep(Duration::from_millis(1)),
+            RenderOutcome::Rendered {
+                fade_out_finished,
+                reached_end,
+            } => {
+                let mut executed = false;
+                if fade_out_finished {
+                    if let Some(action) = pending.take() {
+                        execute_pending(action, &mut source, &ring, &shared, &mut fader);
+                        executed = true;
+                    }
+                } else if reached_end && pending.is_none() {
+                    // 終端到達: フェードアウトしてから停止する（フラッシュなし）。
+                    fader.fade_out(FADE_OUT_FRAMES);
+                    pending = Some(PendingAction::Stop);
+                }
+                // 実行直後は execute_pending の公開状態（停止位置・シーク先）を
+                // そのまま使う。聴取位置補正で上書きすると停止位置がずれる。
+                if !executed && let Some(src) = &source {
+                    publish_pump_state(&shared, &ring, src);
+                }
+            }
+            RenderOutcome::Error => {
+                pending = None;
+                shared.flush_and_bump(&ring);
+                fader.snap_to(0.0);
+                if let Some(src) = &source {
+                    publish_pump_state(&shared, &ring, src);
+                }
+            }
+        }
+    }
+}
+
+/// コールバック側の不連続検知フェードイン状態。
+///
+/// フラッシュ世代番号の変化（シーク・差し替え・コールバック開始）で
+/// 短いランプを開始する。状態は固定長のみで、ロック・割当なし。
+struct CallbackFade {
+    epoch: u32,
+    remaining: u32,
+}
+
+impl CallbackFade {
+    fn new() -> Self {
+        Self {
+            epoch: u32::MAX,
+            remaining: 0,
+        }
+    }
+
+    fn gain_for_frame(&mut self, shared: &Shared) -> f32 {
+        use crate::fade::CALLBACK_FADE_FRAMES;
+        let epoch = shared.reset_epoch.load(Ordering::Acquire);
+        if epoch != self.epoch {
+            self.epoch = epoch;
+            self.remaining = CALLBACK_FADE_FRAMES;
+        }
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            1.0 - self.remaining as f32 / CALLBACK_FADE_FRAMES as f32
+        } else {
+            1.0
         }
     }
 }
 
 fn null_loop(ring: Arc<SpscRing>, shared: Arc<Shared>) {
     let mut scratch = vec![0.0f32; 512 * 2];
+    let mut fade = CallbackFade::new();
     while !shared.shutdown.load(Ordering::Acquire) {
         let channels = shared.channels.load(Ordering::Acquire).max(1) as usize;
         let sr = shared.sample_rate.load(Ordering::Acquire).max(1);
         let frames = scratch.len() / 2;
         let n = ring.pop(&mut scratch[..frames * channels.min(2)]);
-        let _ = n;
+        // コールバック側フェードインと同等のランプを適用してから破棄する
+        // （Null フォールバックでも経路が一致する）。
+        for frame in 0..frames {
+            let gain = fade.gain_for_frame(&shared);
+            if gain != 1.0 {
+                let base = frame * channels.min(2);
+                let end = (base + channels.min(2)).min(n);
+                if base < end {
+                    for s in &mut scratch[base..end] {
+                        *s *= gain;
+                    }
+                }
+            }
+        }
         let micros = (frames as u64 * 1_000_000 / sr as u64).max(1);
         std::thread::sleep(Duration::from_micros(micros));
     }
@@ -296,6 +544,9 @@ pub struct RealTimeOutput {
     pump: Option<JoinHandle<()>>,
     null_thread: Option<JoinHandle<()>>,
     stream: Option<cpal::Stream>,
+    /// ライブ試聴（画面鍵盤・MIDI）の制御ハンドル。
+    /// 音源を差し替えてもキューは継続し、次に接続する音源へ届く。
+    live: LiveHandle,
 }
 
 impl std::fmt::Debug for RealTimeOutput {
@@ -343,6 +594,7 @@ impl RealTimeOutput {
             pump: Some(pump),
             null_thread: Some(null_thread),
             stream: None,
+            live: LiveHandle::new(),
         }
     }
 
@@ -379,6 +631,7 @@ impl RealTimeOutput {
             pump: Some(pump),
             null_thread: None,
             stream: Some(stream),
+            live: LiveHandle::new(),
         })
     }
 
@@ -458,6 +711,27 @@ impl RealTimeOutput {
     pub fn set_loop(&self, range: Option<(SamplePos, SamplePos)>) {
         self.send(Command::SetLoop(range));
     }
+
+    /// ライブ試聴ハンドル（画面鍵盤・外部 MIDI 共通の投入口）。
+    pub fn live_handle(&self) -> LiveHandle {
+        self.live.clone()
+    }
+
+    /// ライブ試聴ノートオン。試聴音源が接続されていない場合は
+    /// キューに残り、次に接続するライブ音源で発音される。
+    pub fn live_note_on(&self, note: u8, velocity: u8) -> bool {
+        self.live.note_on(note, velocity, 0)
+    }
+
+    /// ライブ試聴ノートオフ。
+    pub fn live_note_off(&self, note: u8) -> bool {
+        self.live.note_off(note, 0)
+    }
+
+    /// ライブバス音量を dB で設定する。
+    pub fn set_live_gain_db(&self, gain_db: f64) -> bool {
+        self.live.set_master_gain_db(gain_db)
+    }
 }
 
 impl Drop for RealTimeOutput {
@@ -489,10 +763,18 @@ where
     let err_shared = Arc::clone(shared);
     // コールバックで再利用するスクラッチ（割当は構築時のみ）。
     let mut scratch = vec![0.0f32; CALLBACK_FRAMES * 2];
+    let mut callback_fade = CallbackFade::new();
     device.build_output_stream(
         config,
         move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
-            fill_frames(data, dev_channels, &ring_cb, &shared_cb, &mut scratch);
+            fill_frames(
+                data,
+                dev_channels,
+                &ring_cb,
+                &shared_cb,
+                &mut scratch,
+                &mut callback_fade,
+            );
         },
         move |_err| {
             err_shared.has_error.store(true, Ordering::Release);
@@ -507,6 +789,7 @@ fn fill_frames<T>(
     ring: &SpscRing,
     shared: &Shared,
     scratch: &mut [f32],
+    fade: &mut CallbackFade,
 ) where
     T: SizedSample + FromSample<f32>,
 {
@@ -523,11 +806,12 @@ fn fill_frames<T>(
         let read = ring.pop(slice);
         slice[read..].fill(0.0);
         for f in 0..take {
+            let gain = fade.gain_for_frame(shared);
             let base = f * src_channels;
             let (l, r) = if src_channels == 1 {
-                (slice[base], slice[base])
+                (slice[base] * gain, slice[base] * gain)
             } else {
-                (slice[base], slice[base + 1])
+                (slice[base] * gain, slice[base + 1] * gain)
             };
             let out_base = (frame + f) * dev_channels;
             for d in 0..dev_channels {
@@ -570,4 +854,30 @@ fn build_stream_for_format(
         other => return Err(format!("unsupported sample format {other}")),
     };
     built.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod callback_tests {
+    use super::*;
+
+    #[test]
+    fn callback_fades_in_after_reset_epoch() {
+        let shared = Arc::new(Shared::new());
+        let ring = SpscRing::new(4096);
+        ring.push(&[1.0f32; 512]);
+        let mut scratch = vec![0.0f32; 512];
+        let mut fade = CallbackFade::new();
+        let mut data = vec![0.0f32; 256];
+        fill_frames(&mut data, 2, &ring, &shared, &mut scratch, &mut fade);
+        assert!(data[0].abs() < 0.05, "first frame faded in: {}", data[0]);
+        assert!((data[data.len() - 2] - 1.0).abs() < 1e-6);
+
+        // フラッシュ（不連続）後も先頭が小さいこと。
+        shared.bump_reset_epoch();
+        ring.push(&[1.0f32; 512]);
+        let mut data2 = vec![0.0f32; 256];
+        fill_frames(&mut data2, 2, &ring, &shared, &mut scratch, &mut fade);
+        assert!(data2[0].abs() < 0.05, "after flush faded in: {}", data2[0]);
+        assert!((data2[data2.len() - 2] - 1.0).abs() < 1e-6);
+    }
 }

@@ -45,6 +45,18 @@ fn summarize(score: &Score) -> Vec<String> {
             p.staff_count()
         ));
     }
+    for g in score.part_groups() {
+        out.push(format!(
+            "part-group {} {}..{} symbol={:?} barline={:?} name={:?} abbr={:?}",
+            g.number,
+            g.start_part,
+            g.end_part,
+            g.group_symbol,
+            g.group_barline,
+            g.group_name,
+            g.group_abbreviation
+        ));
+    }
     let mut measures: Vec<&kss_score_model::Measure> = score.measures().collect();
     measures.sort_by_key(|m| (part_xml(m.part_id()), m.index()));
     for m in measures {
@@ -307,6 +319,67 @@ fn multipart_fixture_roundtrip_preserves_all_parts() {
     let (score3, report3) = import_str(&exported2, sr(), bpm(120.0)).unwrap();
     assert!(report3.unsupported_elements.is_empty(), "{report3:?}");
     assert_eq!(summarize(&score2), summarize(&score3));
+}
+
+#[test]
+fn part_group_fixture_roundtrip_and_full_bar_rest() {
+    let xml = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/musescore_part_groups.musicxml"
+    ))
+    .unwrap();
+    let (score, report) = import_str(&xml, sr(), bpm(120.0)).unwrap();
+    assert!(report.unsupported_elements.is_empty(), "{report:?}");
+    assert_eq!(score.part_count(), 3);
+    assert_eq!(score.part_groups().len(), 1);
+    let g = &score.part_groups()[0];
+    assert_eq!(g.number, 1);
+    assert_eq!(g.start_part, "P1");
+    assert_eq!(g.end_part, "P2");
+    assert_eq!(g.group_symbol.as_deref(), Some("bracket"));
+    assert_eq!(g.group_barline.as_deref(), Some("yes"));
+    assert_eq!(g.group_name.as_deref(), Some("Strings"));
+    assert_eq!(g.group_abbreviation.as_deref(), Some("Str."));
+
+    let cello = score
+        .parts()
+        .find(|p| p.xml_id() == "P3")
+        .expect("cello part");
+    let measures = score.measures_of_part(cello.id());
+    let measure = measures.first().expect("cello measure");
+    let notes = score.notes_in_measure(measure.id());
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].is_rest());
+    assert_eq!(notes[0].note_type(), Some(kss_score_model::NoteType::Whole));
+    assert_eq!(notes[0].duration_ticks(), PPQ * 4);
+
+    // ヘアピン（wedge）の取込。
+    let mut wedges: Vec<_> = score
+        .directions()
+        .filter(|d| matches!(d.kind(), kss_score_model::DirectionKind::Wedge { .. }))
+        .map(|d| (d.offset_ticks(), format!("{:?}", d.kind())))
+        .collect();
+    wedges.sort_unstable();
+    assert_eq!(wedges.len(), 2, "{wedges:?}");
+    assert!(wedges[0].1.contains("crescendo"), "{wedges:?}");
+    assert!(wedges[1].1.contains("stop"), "{wedges:?}");
+
+    let exported = to_musicxml(&score);
+    assert!(exported.contains("<part-group type=\"start\" number=\"1\">"));
+    assert!(exported.contains("<group-symbol>bracket</group-symbol>"));
+    assert!(exported.contains("<group-name>Strings</group-name>"));
+    assert!(exported.contains("<part-group type=\"stop\" number=\"1\"/>"));
+    assert!(exported.contains("<rest measure=\"yes\"/>"), "{exported}");
+    let (score2, report2) = import_str(&exported, sr(), bpm(120.0)).unwrap();
+    assert!(report2.unsupported_elements.is_empty(), "{report2:?}");
+    assert_eq!(score.part_groups(), score2.part_groups());
+    let rest2 = score2
+        .notes()
+        .find(|n| n.is_rest() && n.staff() == 1)
+        .expect("rest part");
+    assert_eq!(rest2.note_type(), Some(kss_score_model::NoteType::Whole));
+    // 意味往復（パートを含む全体）。
+    assert_eq!(summarize(&score), summarize(&score2));
 }
 
 #[test]

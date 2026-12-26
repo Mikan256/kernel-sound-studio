@@ -21,7 +21,9 @@ pub use error::{CoreError, Result};
 pub use media::{MediaId, MediaRecord, MediaStore};
 pub use model::{
     AutomationLane, AutomationLaneId, AutomationPoint, AutomationPointId, Clip, ClipId, ClipKind,
-    Document, Marker, MarkerId, Note, NoteId, Region, RegionId, Track, TrackId,
+    Document, Marker, MarkerId, Note, NoteId, Region, RegionId, TRACK_GAIN_DB_MAX,
+    TRACK_GAIN_DB_MIN, TRACK_PAN_MAX, TRACK_PAN_MIN, Track, TrackId, validate_gain_db,
+    validate_pan,
 };
 pub use time::{
     BarPosition, MicroBpm, PPQ, SamplePos, SampleRate, TempoEvent, TempoMap, TickPos, TimeSignature,

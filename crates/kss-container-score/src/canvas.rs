@@ -38,6 +38,8 @@ use crate::viewport::ScoreView;
 pub struct ScoreCanvasData {
     pub layout: LayoutResult,
     pub selected_note: Option<ScoreNoteId>,
+    /// 複数選択（無ければ primary のみ相当）。ハイライト表示用。
+    pub selected_notes: Vec<ScoreNoteId>,
     pub cursor: Option<LayoutCursor>,
     pub lyric_preview: Option<(ScoreNoteId, String)>,
     pub page: usize,
@@ -55,6 +57,15 @@ impl ScoreCanvasData {
         Self {
             layout: state.layout().clone(),
             selected_note: state.selected_note(),
+            selected_notes: {
+                let mut v = state.selected_notes();
+                if v.is_empty()
+                    && let Some(id) = state.selected_note()
+                {
+                    v.push(id);
+                }
+                v
+            },
             cursor: Some(state.playback_cursor()),
             lyric_preview,
             page: view.page,
@@ -232,19 +243,24 @@ pub fn paint_score_canvas(
         paper,
     );
 
-    // 選択音符のハイライト（符頭の後ろ）。
-    if let Some(sel) = data.selected_note
-        && let Some(n) = layout.notes.iter().find(|n| n.note_id == sel)
-    {
-        let sp = layout.options.staff_space as f32 * scale;
-        paint_quad(
-            window,
-            tx(n.x) - sp * 1.6,
-            ty(n.y) - sp * 1.1,
-            sp * 3.2,
-            sp * 2.2,
-            tokens.selection,
-        );
+    // 選択音符のハイライト（符頭の後ろ）。複数選択時は全件を描く。
+    let highlighted: Vec<ScoreNoteId> = if data.selected_notes.is_empty() {
+        data.selected_note.into_iter().collect()
+    } else {
+        data.selected_notes.clone()
+    };
+    for sel in &highlighted {
+        if let Some(n) = layout.notes.iter().find(|note| note.note_id == *sel) {
+            let sp = layout.options.staff_space as f32 * scale;
+            paint_quad(
+                window,
+                tx(n.x) - sp * 1.6,
+                ty(n.y) - sp * 1.1,
+                sp * 3.2,
+                sp * 2.2,
+                tokens.selection,
+            );
+        }
     }
 
     // 線分（五線・小節線・符幹・ビーム・加線）。

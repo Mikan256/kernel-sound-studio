@@ -11,14 +11,15 @@
 
 pub mod bitcrusher;
 pub mod piano_roll;
+pub mod timeline;
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
 
 use kss_container_api::{Container, ContainerManifest, DAW_EDITOR_MANIFEST, HostContext};
 use kss_core::{
-    Clip, ClipId, ClipKind, Command, Document, Editor, MicroBpm, Note, NoteId, SampleRate, TickPos,
-    Track,
+    Clip, ClipId, ClipKind, Command, Document, Editor, MicroBpm, Note, NoteId, RegionId,
+    SampleRate, TickPos, Track, TrackId,
 };
 use kss_engine::{AudioBuffer, Engine, Playback, validate_sfz_path};
 
@@ -29,6 +30,7 @@ pub use kss_plugin_host::{
     builtin_descriptor, builtin_descriptors, select_preferred_plugin, total_latency_samples,
 };
 pub use piano_roll::{NoteRect, PianoRollNote, PianoRollViewport, layout_notes};
+pub use timeline::{RegionSummary, TimelineRegion, TimelineTrack, layout_timeline};
 
 /// 状態操作の結果型（表示用文字列）。
 pub type Result<T> = std::result::Result<T, String>;
@@ -62,6 +64,8 @@ pub struct DawState {
     editor: Editor,
     selected_clip: Option<ClipId>,
     selected_note: Option<NoteId>,
+    selected_track: Option<TrackId>,
+    selected_region: Option<RegionId>,
     plugin_host: PluginHost,
     chain: Vec<PluginId>,
     bit_reduction: Option<BitReducer>,
@@ -75,6 +79,8 @@ impl std::fmt::Debug for DawState {
         f.debug_struct("DawState")
             .field("selected_clip", &self.selected_clip)
             .field("selected_note", &self.selected_note)
+            .field("selected_track", &self.selected_track)
+            .field("selected_region", &self.selected_region)
             .field("plugin_chain", &self.chain)
             .field("bit_reduction", &self.bit_reduction)
             .finish_non_exhaustive()
@@ -98,6 +104,8 @@ impl DawState {
             editor: Editor::new(doc),
             selected_clip: None,
             selected_note: None,
+            selected_track: None,
+            selected_region: None,
             plugin_host,
             chain: Vec::new(),
             bit_reduction: None,
@@ -124,6 +132,8 @@ impl DawState {
         self.editor.load_document(document);
         self.selected_clip = self.editor.document().clips().next().map(|c| c.id());
         self.selected_note = None;
+        self.selected_track = self.editor.document().tracks().next().map(|t| t.id());
+        self.selected_region = self.editor.document().regions().next().map(|r| r.id());
         self.playback_dirty = true;
         self.last_error = None;
         Ok(())
@@ -139,7 +149,7 @@ impl DawState {
         self.last_error.as_deref()
     }
 
-    fn execute(&mut self, command: Command) -> Result<()> {
+    pub(crate) fn execute(&mut self, command: Command) -> Result<()> {
         match self.editor.execute(command) {
             Ok(()) => {
                 self.last_error = None;
@@ -162,6 +172,7 @@ impl DawState {
         self.execute(Command::AddClip(Clip::midi(clip_id, name)))?;
         self.selected_clip = Some(clip_id);
         self.selected_note = None;
+        self.selected_track = Some(track_id);
         Ok(clip_id)
     }
 
@@ -377,6 +388,15 @@ impl DawState {
         self.playback_dirty = true;
     }
 
+    /// プロジェクト復元用に SFZ パスを設定する（存在検証なし）。
+    ///
+    /// ファイルが移動している場合はパスだけを保持し、再生時に明示エラーになる。
+    /// これによりプロジェクトを開くこと自体は失敗せず、再リンク後に再利用できる。
+    pub fn restore_sfz_path(&mut self, path: Option<PathBuf>) {
+        self.sfz_path = path;
+        self.playback_dirty = true;
+    }
+
     /// 実時間再生用にドキュメントから Playback を構築する（MIDI ノート）。
     ///
     /// SFZ 音源が設定されていれば `sfizz_render` でオフラインレンダして取り込む。
@@ -449,6 +469,18 @@ impl DawState {
             .is_some_and(|id| self.editor.document().note(id).is_none());
         if note_gone {
             self.selected_note = None;
+        }
+        let track_gone = self
+            .selected_track
+            .is_some_and(|id| self.editor.document().track(id).is_none());
+        if track_gone {
+            self.selected_track = self.editor.document().tracks().next().map(|t| t.id());
+        }
+        let region_gone = self
+            .selected_region
+            .is_some_and(|id| self.editor.document().region(id).is_none());
+        if region_gone {
+            self.selected_region = self.editor.document().regions().next().map(|r| r.id());
         }
     }
 
@@ -539,6 +571,34 @@ impl DawState {
             });
         }
         Ok(records)
+    }
+
+    /// 最後に保存された状態キャッシュからレコード列を作る（共有参照用）。
+    ///
+    /// キャッシュはロード時・`save_state` 時・パラメータ設定時に同期される。
+    /// 処理中に変化する内部状態（遅延ライン等）はプラグイン自身の状態形式に
+    /// 含まれる範囲でのみ保持される。
+    pub fn plugin_state_records_cached(&self) -> Vec<PluginStateRecord> {
+        self.chain
+            .iter()
+            .filter_map(|id| {
+                let descriptor = self.plugin_host.descriptor(*id)?.clone();
+                let state = self
+                    .plugin_host
+                    .last_saved_state(*id)
+                    .unwrap_or_default()
+                    .to_vec();
+                let latency_samples = self
+                    .plugin_host
+                    .latency_samples(*id)
+                    .unwrap_or(descriptor.latency_samples);
+                Some(PluginStateRecord {
+                    descriptor,
+                    state,
+                    latency_samples,
+                })
+            })
+            .collect()
     }
 
     /// レコード列からチェーンと状態を復元する。

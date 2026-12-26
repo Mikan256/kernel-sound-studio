@@ -154,9 +154,19 @@ pub const AUDIO_EDITOR_MANIFEST: ContainerManifest = ContainerManifest {
 
 const DAW_PANELS: &[PanelContribution] = &[
     PanelContribution {
+        panel_id: "daw-timeline",
+        title: "タイムライン",
+        slot: PanelSlot::Center,
+    },
+    PanelContribution {
         panel_id: "daw-piano-roll",
         title: "ピアノロール",
         slot: PanelSlot::Center,
+    },
+    PanelContribution {
+        panel_id: "daw-mixer",
+        title: "ミキサー",
+        slot: PanelSlot::Inspector,
     },
     PanelContribution {
         panel_id: "daw-plugin-rack",
@@ -168,9 +178,49 @@ const DAW_PANELS: &[PanelContribution] = &[
         title: "ビット低減",
         slot: PanelSlot::Bottom,
     },
+    PanelContribution {
+        panel_id: "daw-keyboard",
+        title: "画面鍵盤",
+        slot: PanelSlot::Bottom,
+    },
 ];
 
 const DAW_COMMANDS: &[CommandContribution] = &[
+    CommandContribution {
+        id: "daw.add_track",
+        title: "トラック追加",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.delete_track",
+        title: "選択トラックを削除",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.toggle_mute",
+        title: "選択トラックをミュート切替",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.toggle_solo",
+        title: "選択トラックをソロ切替",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.split_region",
+        title: "選択リージョンを分割",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.delete_region",
+        title: "選択リージョンを削除",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.trim_region_end",
+        title: "選択リージョンの末尾をトリム",
+        shortcut: None,
+    },
     CommandContribution {
         id: "daw.add_note",
         title: "ノート追加",
@@ -339,6 +389,46 @@ const SCORE_COMMANDS: &[CommandContribution] = &[
         title: "選択音符を右へ移動",
         shortcut: Some("alt+right"),
     },
+    CommandContribution {
+        id: "score.move_part_up",
+        title: "選択パートを上へ移動",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "score.move_part_down",
+        title: "選択パートを下へ移動",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "score.rename_part",
+        title: "パート名・略称を編集",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "score.toggle_tie",
+        title: "選択音符のタイを切替",
+        shortcut: Some("t"),
+    },
+    CommandContribution {
+        id: "score.toggle_slur",
+        title: "選択範囲のスラーを切替",
+        shortcut: Some("s"),
+    },
+    CommandContribution {
+        id: "score.toggle_note_input",
+        title: "キーボード音符入力モード切替",
+        shortcut: Some("n"),
+    },
+    CommandContribution {
+        id: "score.pitch_up",
+        title: "選択音符の音高を上げる",
+        shortcut: Some("up"),
+    },
+    CommandContribution {
+        id: "score.pitch_down",
+        title: "選択音符の音高を下げる",
+        shortcut: Some("down"),
+    },
 ];
 
 /// 譜面コンテナのマニフェスト（T8 実装）。
@@ -354,11 +444,18 @@ pub const SCORE_EDITOR_MANIFEST: ContainerManifest = ContainerManifest {
     required_assets: &["bravura-font", "score-layout"],
 };
 
-const RETRO_PANELS: &[PanelContribution] = &[PanelContribution {
-    panel_id: "retro-view",
-    title: "Retro",
-    slot: PanelSlot::Center,
-}];
+const RETRO_PANELS: &[PanelContribution] = &[
+    PanelContribution {
+        panel_id: "retro-view",
+        title: "Retro",
+        slot: PanelSlot::Center,
+    },
+    PanelContribution {
+        panel_id: "retro-keyboard",
+        title: "画面鍵盤",
+        slot: PanelSlot::Bottom,
+    },
+];
 
 const RETRO_COMMANDS: &[CommandContribution] = &[
     CommandContribution {

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use kss_core::{MicroBpm, PPQ, SampleRate, TempoMap, TimeSignature};
 use kss_score_model::{
     Accidental, Articulation, Barline, BarlineKind, BeamKind, BeamMark, Clef, Direction,
-    DirectionKind, Dynamic, KeyMode, KeySignature, Lyric, Measure, NoteType, Part, Repeat,
-    RepeatDirection, Score, ScoreElementKind, ScoreNote, ScoreNoteInit, SlurKind, SlurMark,
+    DirectionKind, Dynamic, KeyMode, KeySignature, Lyric, Measure, NoteType, Part, PartGroup,
+    Repeat, RepeatDirection, Score, ScoreElementKind, ScoreNote, ScoreNoteInit, SlurKind, SlurMark,
     StaffAttributes, Stem, Step, TimeModification, TupletKind, TupletMark,
 };
 
@@ -168,7 +168,18 @@ fn import_root(
 
     // ---- part-list ----
     let mut parts: Vec<Part> = Vec::new();
+    let mut part_groups: Vec<PartGroup> = Vec::new();
     if let Some(list) = root.child("part-list") {
+        struct OpenGroup {
+            number: u32,
+            group_symbol: Option<String>,
+            group_barline: Option<String>,
+            group_name: Option<String>,
+            group_abbreviation: Option<String>,
+            start_part: Option<String>,
+            last_part: Option<String>,
+        }
+        let mut open_groups: BTreeMap<u32, OpenGroup> = BTreeMap::new();
         for child in &list.children {
             match child.name.as_str() {
                 "score-part" => {
@@ -193,12 +204,104 @@ fn import_root(
                     if child.has_child("midi-instrument") {
                         ctx.unsupported("midi-instrument");
                     }
+                    // 開いているグループの範囲にこのパートを含める。
+                    for g in open_groups.values_mut() {
+                        if g.start_part.is_none() {
+                            g.start_part = Some(xml_id.clone());
+                        }
+                        g.last_part = Some(xml_id.clone());
+                    }
                     let id = alloc.alloc_part_id();
                     parts.push(Part::new(id, xml_id, name, abbrev, instrument, 1)?);
                 }
-                "part-group" => ctx.unsupported("part-group"),
+                "part-group" => {
+                    let kind = child.attr("type").unwrap_or("start");
+                    let number = child
+                        .attr("number")
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                        .unwrap_or(1);
+                    match kind {
+                        "start" => {
+                            let mut g = OpenGroup {
+                                number,
+                                group_symbol: None,
+                                group_barline: None,
+                                group_name: None,
+                                group_abbreviation: None,
+                                start_part: None,
+                                last_part: None,
+                            };
+                            for sub in &child.children {
+                                match sub.name.as_str() {
+                                    "group-symbol" => {
+                                        let v = sub.text_trimmed();
+                                        if !v.is_empty() {
+                                            g.group_symbol = Some(v.to_string());
+                                        }
+                                    }
+                                    "group-barline" => {
+                                        let v = sub.text_trimmed();
+                                        if !v.is_empty() {
+                                            g.group_barline = Some(v.to_string());
+                                        }
+                                    }
+                                    "group-name" => {
+                                        let v = sub.text_trimmed();
+                                        if !v.is_empty() {
+                                            g.group_name = Some(v.to_string());
+                                        }
+                                    }
+                                    "group-abbreviation" => {
+                                        let v = sub.text_trimmed();
+                                        if !v.is_empty() {
+                                            g.group_abbreviation = Some(v.to_string());
+                                        }
+                                    }
+                                    other => {
+                                        ctx.unsupported(&format!("part-group/{other}"));
+                                    }
+                                }
+                            }
+                            if open_groups.insert(number, g).is_some() {
+                                ctx.warn(format!(
+                                    "part-group {number} started twice without stop; replaced"
+                                ));
+                            }
+                        }
+                        "stop" => {
+                            if let Some(g) = open_groups.remove(&number) {
+                                if let Some(start) = g.start_part {
+                                    part_groups.push(PartGroup {
+                                        number: g.number,
+                                        group_symbol: g.group_symbol,
+                                        group_barline: g.group_barline,
+                                        group_name: g.group_name,
+                                        group_abbreviation: g.group_abbreviation,
+                                        start_part: start,
+                                        end_part: g.last_part.unwrap_or_default(),
+                                    });
+                                } else {
+                                    ctx.warn(format!(
+                                        "part-group {number} contains no parts; skipped"
+                                    ));
+                                }
+                            } else {
+                                ctx.warn(format!(
+                                    "part-group {number} stop without start; ignored"
+                                ));
+                            }
+                        }
+                        other => {
+                            ctx.warn(format!("unknown part-group type {other:?}; ignored"));
+                        }
+                    }
+                }
                 other => ctx.unsupported(other),
             }
+        }
+        for (number, g) in open_groups {
+            ctx.warn(format!("part-group {number} was not closed; ignored"));
+            let _ = g;
         }
     }
     let part_nodes: Vec<&Node> = root.children_named("part").collect();
@@ -385,7 +488,7 @@ fn import_root(
 
     let divisions = ctx.first_divisions.unwrap_or(PPQ as u32);
     // 第一遍: 仮テンポで構築し、小節開始位置からテンポマップを作る。
-    let provisional = Score::from_collections(
+    let provisional = Score::from_collections_with_part_groups(
         title.clone(),
         TempoMap::new(sample_rate, default_bpm),
         divisions,
@@ -394,9 +497,10 @@ fn import_root(
         notes.clone(),
         directions.clone(),
         attributes.clone(),
+        part_groups.clone(),
     )?;
     let tempo_map = build_tempo_map(&provisional, sample_rate, default_bpm);
-    let score = Score::from_collections(
+    let score = Score::from_collections_with_part_groups(
         title,
         tempo_map,
         divisions,
@@ -405,6 +509,7 @@ fn import_root(
         notes,
         directions,
         attributes,
+        part_groups,
     )?;
 
     Ok((
@@ -680,7 +785,8 @@ fn parse_note(
     note_staff(staff_counts, xml_id, staff);
 
     let note_type = if is_rest_measure {
-        None
+        // 全小節休符は「全休符」として正規化する（全休符として中央配置・往復可能）。
+        Some(NoteType::Whole)
     } else {
         match node.child("type") {
             Some(t) => {

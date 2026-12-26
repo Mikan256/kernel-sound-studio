@@ -425,7 +425,12 @@ impl PluginHost {
             });
         };
         match result {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // パラメータ反映後の状態をキャッシュへ同期する（プロジェクト保存時に
+                // 共有参照からでも直近の状態を書き出せるようにするため）。
+                let _ = self.save_state(id);
+                Ok(())
+            }
             Err(RpcError::Closed(detail)) => Err(self.mark_crashed(id, detail)),
             Err(RpcError::Protocol(message)) => Err(PluginError::InvalidInput(message)),
         }

@@ -13,7 +13,7 @@ use crate::error::{Result, ScoreError};
 use crate::model::{
     Accidental, Articulation, Barline, BarlineKind, BeamKind, BeamMark, Clef, Direction,
     DirectionId, DirectionKind, Dynamic, KeyMode, KeySignature, Lyric, Measure, MeasureId,
-    NoteType, Part, PartId, Repeat, RepeatDirection, Score, ScoreElementKind, ScoreNote,
+    NoteType, Part, PartGroup, PartId, Repeat, RepeatDirection, Score, ScoreElementKind, ScoreNote,
     ScoreNoteId, ScoreNoteInit, SlurKind, SlurMark, StaffAttributes, StaffAttributesId, Stem, Step,
     TimeModification, TupletKind, TupletMark,
 };
@@ -337,6 +337,16 @@ pub fn score_to_json(score: &Score) -> Value {
             "staff_count": p.staff_count(),
             "version": p.version(),
         })).collect::<Vec<_>>(),
+        "part_order": score.part_order().iter().map(|p| p.as_u64()).collect::<Vec<_>>(),
+        "part_groups": score.part_groups().iter().map(|g| json!({
+            "number": g.number,
+            "group_symbol": g.group_symbol,
+            "group_barline": g.group_barline,
+            "group_name": g.group_name,
+            "group_abbreviation": g.group_abbreviation,
+            "start_part": g.start_part,
+            "end_part": g.end_part,
+        })).collect::<Vec<_>>(),
         "measures": score.measures().map(|m| json!({
             "id": m.id().as_u64(),
             "part_id": m.part_id().as_u64(),
@@ -483,6 +493,23 @@ pub fn score_from_json(v: &Value) -> Result<Score> {
         )?;
         part.set_version(req_u64(req(po, "version", pc)?, pc)?);
         parts.push(part);
+    }
+
+    let mut part_groups = Vec::new();
+    if let Some(groups_v) = obj.get("part_groups") {
+        for g in req_array(groups_v, "part group")? {
+            let gc = "part group";
+            let go = req_obj(g, gc)?;
+            part_groups.push(PartGroup {
+                number: req_u32(req(go, "number", gc)?, gc)?,
+                group_symbol: opt_str(req(go, "group_symbol", gc)?, gc)?,
+                group_barline: opt_str(req(go, "group_barline", gc)?, gc)?,
+                group_name: opt_str(req(go, "group_name", gc)?, gc)?,
+                group_abbreviation: opt_str(req(go, "group_abbreviation", gc)?, gc)?,
+                start_part: req_str(req(go, "start_part", gc)?, gc)?,
+                end_part: req_str(req(go, "end_part", gc)?, gc)?,
+            });
+        }
     }
 
     let mut measures = Vec::new();
@@ -738,9 +765,32 @@ pub fn score_from_json(v: &Value) -> Result<Score> {
         attributes.push(attrs);
     }
 
-    let mut score = Score::from_collections(
-        title, tempo_map, divisions, parts, measures, notes, directions, attributes,
+    let mut score = Score::from_collections_with_part_groups(
+        title,
+        tempo_map,
+        divisions,
+        parts,
+        measures,
+        notes,
+        directions,
+        attributes,
+        part_groups,
     )?;
+    // part_order（任意フィールド）: 旧 JSON では parts 配列順が順序になる。
+    if let Some(order_v) = obj.get("part_order") {
+        let mut order = Vec::new();
+        for v in req_array(order_v, "part order")? {
+            order.push(id(v, "part order", PartId)?);
+        }
+        let mut sorted = order.clone();
+        sorted.sort_by_key(|p| p.as_u64());
+        let mut cur: Vec<PartId> = score.part_order().to_vec();
+        cur.sort_by_key(|p| p.as_u64());
+        if sorted != cur {
+            return Err(invalid(ctx, "part_order is not a permutation of parts"));
+        }
+        score.set_part_order_raw(order);
+    }
     score.set_revision_raw(revision);
     Ok(score)
 }

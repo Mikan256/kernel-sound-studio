@@ -410,6 +410,412 @@ pub fn build_smf(sample_rate: u32, tempo_us: u32, events: &[MidiEvent]) -> Vec<u
     out
 }
 
+// ---- CLAP ワーカー経路（T19、ADR-0009） ----
+
+/// `sfizz.clap` を指す環境変数。
+pub const SFIZZ_CLAP_ENV: &str = "KSS_SFIZZ_CLAP";
+/// C++ CLAP ワーカー実行ファイルを指す環境変数。
+pub const CLAP_WORKER_ENV: &str = "KSS_CLAP_WORKER";
+
+fn exe_sibling_candidates(names: &[&str]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for name in names {
+            out.push(dir.join(name));
+            out.push(dir.join("plugins").join(name));
+        }
+    }
+    out
+}
+
+fn env_file(env: &str) -> Result<Option<PathBuf>> {
+    match std::env::var_os(env) {
+        None => Ok(None),
+        Some(raw) => {
+            let path = PathBuf::from(raw);
+            if path.as_os_str().is_empty() || !path.is_file() {
+                return Err(EngineError::SfzRendererUnavailable(format!(
+                    "{env} points to {}, which is not a file",
+                    path.display()
+                )));
+            }
+            Ok(Some(path))
+        }
+    }
+}
+
+/// `sfizz.clap` 実行ファイルを解決する。
+///
+/// 探索順: `KSS_SFIZZ_CLAP` → 実行ファイル隣/`plugins/` → カレントの
+/// `sfizz.clap` / `plugins/sfizz.clap`。環境変数が設定済みで不正な場合は
+/// 明示エラー（フォールバックせず設定ミスを表面化する）。
+pub fn resolve_sfizz_clap() -> Result<PathBuf> {
+    if let Some(p) = env_file(SFIZZ_CLAP_ENV)? {
+        return Ok(p);
+    }
+    let mut candidates = exe_sibling_candidates(&["sfizz.clap"]);
+    candidates.push(PathBuf::from("sfizz.clap"));
+    candidates.push(PathBuf::from("plugins").join("sfizz.clap"));
+    for c in candidates {
+        if c.is_file() {
+            return Ok(c);
+        }
+    }
+    Err(EngineError::SfzRendererUnavailable(format!(
+        "sfizz.clap was not found; set {SFIZZ_CLAP_ENV}=/path/to/sfizz.clap \
+         or place sfizz.clap next to the executable (or in plugins/)"
+    )))
+}
+
+/// C++ CLAP ワーカー (`kss-clap-worker`) を解決する。
+///
+/// 探索順: `KSS_CLAP_WORKER` → 実行ファイル隣の `kss-clap-worker` →
+/// カレントの `kss-clap-worker` / `native/clap-worker/kss-clap-worker`。
+pub fn resolve_clap_worker() -> Result<PathBuf> {
+    if let Some(p) = env_file(CLAP_WORKER_ENV)? {
+        return Ok(p);
+    }
+    let mut candidates = exe_sibling_candidates(&["kss-clap-worker"]);
+    candidates.push(PathBuf::from("kss-clap-worker"));
+    candidates.push(PathBuf::from("native/clap-worker/kss-clap-worker"));
+    for c in candidates {
+        if c.is_file() {
+            return Ok(c);
+        }
+    }
+    Err(EngineError::SfzRendererUnavailable(format!(
+        "kss-clap-worker was not found; build native/clap-worker/build.sh \
+         or set {CLAP_WORKER_ENV}=/path/to/kss-clap-worker"
+    )))
+}
+
+/// レンダに使われた SFZ バックエンド。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SfzBackend {
+    /// 外部 C++ CLAP ワーカーで `sfizz.clap` を別プロセス実行。
+    Clap {
+        /// プラグイン報告レイテンシ（サンプル）。
+        latency_samples: u32,
+    },
+    /// 従来の外部 `sfizz_render` オフライン合成。
+    SfizzRender,
+}
+
+impl SfzBackend {
+    /// 表示用ラベル。
+    pub fn label(&self) -> String {
+        match self {
+            SfzBackend::Clap { latency_samples } => {
+                format!("sfizz.clap (CLAP worker, latency {latency_samples} samples)")
+            }
+            SfzBackend::SfizzRender => "sfizz_render".to_string(),
+        }
+    }
+}
+
+/// CLAP レンダの付随情報（レイテンシ・保存状態）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClapRenderInfo {
+    /// プラグイン報告レイテンシ（サンプル、PDC 用）。
+    pub latency_samples: u32,
+    /// ワーカーが保存したプラグイン状態バイト列（復元に再利用できる）。
+    pub state: Option<Vec<u8>>,
+}
+
+/// 統一 SFZ レンダ結果（バックエンド情報付き）。
+#[derive(Debug, Clone)]
+pub struct SfzRenderOutcome {
+    /// レンダ済み音声。
+    pub buffer: AudioBuffer,
+    /// 使用したバックエンド。
+    pub backend: SfzBackend,
+    /// CLAP 経路で保存された状態（sfizz_render 経路では `None`）。
+    pub state: Option<Vec<u8>>,
+}
+
+/// 外部 C++ CLAP ワーカーで `sfizz.clap` を別プロセス合成するレンダラ。
+///
+/// ワーカーはレンダごとに子プロセス起動されるため、プラグインの
+/// abort/segfault はこのエラーとして返り、ホストは巻き込まれない。
+#[derive(Debug, Clone)]
+pub struct SfzClapRenderer {
+    sfz_path: PathBuf,
+    clap_path: PathBuf,
+    worker_path: PathBuf,
+}
+
+impl SfzClapRenderer {
+    /// SFZ を検証し、`sfizz.clap` とワーカーを解決して作る。
+    pub fn new(sfz_path: impl AsRef<Path>) -> Result<Self> {
+        // 空 SFZ・不在 SFZ の明示エラーをレンダラ解決より優先する。
+        let sfz_path = validate_sfz_path(sfz_path.as_ref())?;
+        Self::new_with_paths(sfz_path, resolve_sfizz_clap()?, resolve_clap_worker()?)
+    }
+
+    /// パスを明示して作る（テスト・独自配置用）。
+    pub fn new_with_paths(
+        sfz_path: impl AsRef<Path>,
+        clap_path: impl AsRef<Path>,
+        worker_path: impl AsRef<Path>,
+    ) -> Result<Self> {
+        let sfz_path = validate_sfz_path(sfz_path.as_ref())?;
+        let (clap_path, worker_path) = (
+            clap_path.as_ref().to_path_buf(),
+            worker_path.as_ref().to_path_buf(),
+        );
+        if !clap_path.is_file() {
+            return Err(EngineError::SfzRendererUnavailable(format!(
+                "sfizz.clap not found at {} (set {SFIZZ_CLAP_ENV})",
+                clap_path.display()
+            )));
+        }
+        if !worker_path.is_file() {
+            return Err(EngineError::SfzRendererUnavailable(format!(
+                "kss-clap-worker not found at {} (set {CLAP_WORKER_ENV})",
+                worker_path.display()
+            )));
+        }
+        Ok(Self {
+            sfz_path,
+            clap_path,
+            worker_path,
+        })
+    }
+
+    /// 対象 SFZ（絶対パス）。
+    pub fn sfz_path(&self) -> &Path {
+        &self.sfz_path
+    }
+
+    /// MIDI イベント列を CLAP ワーカーでレンダする。
+    pub fn render_events(
+        &self,
+        sample_rate: u32,
+        channels: u16,
+        events: &[MidiEvent],
+        frames: u64,
+    ) -> Result<(AudioBuffer, ClapRenderInfo)> {
+        self.render_events_with_state(sample_rate, channels, events, frames, None)
+    }
+
+    /// 保存状態を与えて CLAP レンダする（状態復元）。
+    pub fn render_events_with_state(
+        &self,
+        sample_rate: u32,
+        channels: u16,
+        events: &[MidiEvent],
+        frames: u64,
+        state_in: Option<&[u8]>,
+    ) -> Result<(AudioBuffer, ClapRenderInfo)> {
+        if sample_rate == 0 {
+            return Err(EngineError::InvalidInput(
+                "sample rate must be positive".into(),
+            ));
+        }
+        if channels != 1 && channels != 2 {
+            return Err(EngineError::InvalidInput(format!(
+                "channels {channels} not supported; only mono/stereo are supported"
+            )));
+        }
+        let frames_usize = usize::try_from(frames)
+            .map_err(|_| EngineError::InvalidInput("frame count overflows usize".into()))?;
+        if events.is_empty() || frames == 0 {
+            return Ok((
+                AudioBuffer::new(sample_rate, channels, frames_usize)?,
+                ClapRenderInfo {
+                    latency_samples: 0,
+                    state: None,
+                },
+            ));
+        }
+        let temp = TempWorkspace::create()?;
+        let events_path = temp.dir.join("events.txt");
+        let wav_path = temp.dir.join("render.wav");
+        let state_in_path = temp.dir.join("state_in.bin");
+        let state_out_path = temp.dir.join("state_out.bin");
+        let mut text = String::new();
+        for e in events {
+            let frame = e.sample.get().max(0) as u64;
+            match e.kind {
+                MidiEventKind::NoteOn { note, velocity } => {
+                    text.push_str(&format!("{frame} on {} {}\n", note & 0x7F, velocity.max(1)));
+                }
+                MidiEventKind::NoteOff { note } => {
+                    text.push_str(&format!("{frame} off {} 0\n", note & 0x7F));
+                }
+            }
+        }
+        std::fs::write(&events_path, text.as_bytes()).map_err(|source| EngineError::Io {
+            path: events_path.clone(),
+            source,
+        })?;
+        let state_in_arg = match state_in {
+            Some(bytes) => {
+                std::fs::write(&state_in_path, bytes).map_err(|source| EngineError::Io {
+                    path: state_in_path.clone(),
+                    source,
+                })?;
+                state_in_path
+            }
+            None => PathBuf::from("-"),
+        };
+        let sfz_dir = self
+            .sfz_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let output = Command::new(&self.worker_path)
+            .current_dir(&sfz_dir)
+            .arg(&self.clap_path)
+            .arg(&self.sfz_path)
+            .arg(&wav_path)
+            .arg(sample_rate.to_string())
+            .arg(frames.to_string())
+            .arg(&events_path)
+            .arg(&state_in_arg)
+            .arg(&state_out_path)
+            .output()
+            .map_err(|e| {
+                EngineError::SfzRendererUnavailable(format!(
+                    "failed to launch {}: {e}",
+                    self.worker_path.display()
+                ))
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = stderr.trim();
+            // クラッシュ（シグナル終了含む）はホストを巻き込まず明示エラーで返す。
+            return Err(EngineError::SfzRenderFailed(format!(
+                "kss-clap-worker exited with {}: {}",
+                output.status,
+                if detail.is_empty() {
+                    "(no stderr)"
+                } else {
+                    // プラグインログで埋もれないよう末尾を優先する。
+                    &detail[detail.len().saturating_sub(800)..]
+                }
+            )));
+        }
+        if !wav_path.is_file() {
+            return Err(EngineError::SfzRenderFailed(format!(
+                "kss-clap-worker did not write {}",
+                wav_path.display()
+            )));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut latency_samples = 0u32;
+        for line in stdout.lines() {
+            if let Some(v) = line.trim().strip_prefix("latency_samples=") {
+                latency_samples = v.trim().parse().unwrap_or(0);
+            }
+        }
+        let state = if state_out_path.is_file() {
+            Some(
+                std::fs::read(&state_out_path).map_err(|source| EngineError::Io {
+                    path: state_out_path.clone(),
+                    source,
+                })?,
+            )
+        } else {
+            None
+        };
+        let bytes = std::fs::read(&wav_path).map_err(|source| EngineError::Io {
+            path: wav_path.clone(),
+            source,
+        })?;
+        let rendered = decode_wav(&bytes).map_err(|e| {
+            EngineError::SfzRenderFailed(format!("failed to decode CLAP worker output: {e}"))
+        })?;
+        if rendered.sample_rate() != sample_rate {
+            return Err(EngineError::SfzRenderFailed(format!(
+                "CLAP worker output sample rate {} does not match requested {sample_rate}",
+                rendered.sample_rate()
+            )));
+        }
+        let buffer = remix_to(&rendered, sample_rate, channels, frames_usize)?;
+        Ok((
+            buffer,
+            ClapRenderInfo {
+                latency_samples,
+                state,
+            },
+        ))
+    }
+}
+
+/// CLAP 経路を優先し、利用不可なら `sfizz_render` へフォールバックする
+/// 統一レンダ。環境変数で明示指定されたパスが不正な場合はフォールバックせず
+/// 明示エラーを返す。CLAP レンダ自体が失敗（不正 SFZ・クラッシュ等）し
+/// `sfizz_render` が使える場合はそちらで再試行し、両方失敗なら CLAP の
+/// エラーを返す。
+pub fn render_sfz_offline_ex(
+    sfz_path: impl AsRef<Path>,
+    sample_rate: u32,
+    channels: u16,
+    events: &[MidiEvent],
+    frames: u64,
+) -> Result<SfzRenderOutcome> {
+    let sfz_path = validate_sfz_path(sfz_path.as_ref())?;
+    let explicit_bad_env = [&SFIZZ_CLAP_ENV, &CLAP_WORKER_ENV].iter().any(|env| {
+        std::env::var_os(env).is_some_and(|v| {
+            let p = PathBuf::from(v);
+            p.as_os_str().is_empty() || !p.is_file()
+        })
+    });
+    // CLAP 経路（解決できた場合のみ試行）。
+    let clap_renderer = SfzClapRenderer::new(&sfz_path);
+    match clap_renderer {
+        Ok(renderer) => match renderer.render_events(sample_rate, channels, events, frames) {
+            Ok((buffer, info)) => Ok(SfzRenderOutcome {
+                buffer,
+                backend: SfzBackend::Clap {
+                    latency_samples: info.latency_samples,
+                },
+                state: info.state,
+            }),
+            Err(clap_err) => {
+                if explicit_bad_env {
+                    Err(clap_err)
+                } else {
+                    match SfzRenderer::new(&sfz_path) {
+                        Ok(fallback) => {
+                            match fallback.render_events(sample_rate, channels, events, frames) {
+                                Ok(buffer) => Ok(SfzRenderOutcome {
+                                    buffer,
+                                    backend: SfzBackend::SfizzRender,
+                                    state: None,
+                                }),
+                                Err(_) => Err(clap_err),
+                            }
+                        }
+                        Err(_) => Err(clap_err),
+                    }
+                }
+            }
+        },
+        Err(err) => {
+            if explicit_bad_env {
+                return Err(err);
+            }
+            let renderer = SfzRenderer::new(&sfz_path).map_err(|_| {
+                EngineError::SfzRendererUnavailable(format!(
+                    "no SFZ renderer available: set {SFIZZ_CLAP_ENV}+{CLAP_WORKER_ENV} \
+                     (sfizz.clap + kss-clap-worker) or {SFIZZ_RENDER_ENV} (sfizz_render)"
+                ))
+            })?;
+            // 検証済み SFZ へのフォールバック（SfzRenderer::new は再検証する）。
+            let buffer = renderer.render_events(sample_rate, channels, events, frames)?;
+            Ok(SfzRenderOutcome {
+                buffer,
+                backend: SfzBackend::SfizzRender,
+                state: None,
+            })
+        }
+    }
+}
+
 /// SFZ と MIDI イベント列から直接オフライン音声を生成するヘルパ。
 pub fn render_sfz_offline(
     sfz_path: impl AsRef<Path>,
@@ -418,6 +824,5 @@ pub fn render_sfz_offline(
     events: &[MidiEvent],
     frames: u64,
 ) -> Result<AudioBuffer> {
-    let renderer = SfzRenderer::new(sfz_path)?;
-    renderer.render_events(sample_rate, channels, events, frames)
+    Ok(render_sfz_offline_ex(sfz_path, sample_rate, channels, events, frames)?.buffer)
 }

@@ -1236,6 +1236,25 @@ impl Part {
     }
 }
 
+/// MusicXML の `<part-group>`（パートを括弧・大括弧などで束ねるグループ）。
+///
+/// 入れ子や複数グループを保持する。範囲はパートの MusicXML ID
+/// （`<score-part id="...">`）で表し、`start_part` から `end_part` までを含む。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartGroup {
+    pub number: u32,
+    /// `<group-symbol>` の生値（bracket / brace / square / line / none 等）。
+    pub group_symbol: Option<String>,
+    /// `<group-barline>` の生値。
+    pub group_barline: Option<String>,
+    pub group_name: Option<String>,
+    pub group_abbreviation: Option<String>,
+    /// グループ最初のパートの MusicXML ID。
+    pub start_part: String,
+    /// グループ最後のパートの MusicXML ID（含む）。
+    pub end_part: String,
+}
+
 /// 小節。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measure {
@@ -1322,10 +1341,14 @@ pub struct Score {
     /// 音価が割り切れるよう必要なら 960 へ寄せる。
     divisions: u32,
     parts: BTreeMap<PartId, Part>,
+    /// パートの表示順（part-list 順）。空なら `parts` の ID 順。
+    part_order: Vec<PartId>,
     measures: BTreeMap<MeasureId, Measure>,
     notes: BTreeMap<ScoreNoteId, ScoreNote>,
     directions: BTreeMap<DirectionId, Direction>,
     attributes: BTreeMap<StaffAttributesId, StaffAttributes>,
+    /// part-list の `<part-group>` 定義（出現順）。
+    part_groups: Vec<PartGroup>,
     next_part: Cell<u64>,
     next_measure: Cell<u64>,
     next_note: Cell<u64>,
@@ -1342,10 +1365,12 @@ impl Score {
             tempo_map: TempoMap::new(sample_rate, bpm),
             divisions: PPQ as u32,
             parts: BTreeMap::new(),
+            part_order: Vec::new(),
             measures: BTreeMap::new(),
             notes: BTreeMap::new(),
             directions: BTreeMap::new(),
             attributes: BTreeMap::new(),
+            part_groups: Vec::new(),
             next_part: Cell::new(1),
             next_measure: Cell::new(1),
             next_note: Cell::new(1),
@@ -1366,6 +1391,32 @@ impl Score {
         directions: Vec<Direction>,
         attributes: Vec<StaffAttributes>,
     ) -> Result<Self> {
+        Self::from_collections_with_part_groups(
+            title,
+            tempo_map,
+            divisions,
+            parts,
+            measures,
+            notes,
+            directions,
+            attributes,
+            Vec::new(),
+        )
+    }
+
+    /// `<part-group>` も含めて一括構築する。
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_collections_with_part_groups(
+        title: impl Into<String>,
+        tempo_map: TempoMap,
+        divisions: u32,
+        parts: Vec<Part>,
+        measures: Vec<Measure>,
+        notes: Vec<ScoreNote>,
+        directions: Vec<Direction>,
+        attributes: Vec<StaffAttributes>,
+        part_groups: Vec<PartGroup>,
+    ) -> Result<Self> {
         if divisions == 0 {
             return Err(ScoreError::InvalidInput(
                 "divisions must be positive".into(),
@@ -1377,18 +1428,22 @@ impl Score {
             tempo_map,
             divisions,
             parts: BTreeMap::new(),
+            part_order: Vec::new(),
             measures: BTreeMap::new(),
             notes: BTreeMap::new(),
             directions: BTreeMap::new(),
             attributes: BTreeMap::new(),
+            part_groups,
             next_part: Cell::new(1),
             next_measure: Cell::new(1),
             next_note: Cell::new(1),
             next_direction: Cell::new(1),
             next_attributes: Cell::new(1),
         };
+        let mut part_order_input = Vec::new();
         for p in parts {
             let pid = p.id();
+            part_order_input.push(pid);
             if score.parts.insert(pid, p).is_some() {
                 return Err(ScoreError::DuplicateId(format!(
                     "part {} duplicated",
@@ -1396,6 +1451,7 @@ impl Score {
                 )));
             }
         }
+        score.part_order = part_order_input;
         for m in measures {
             if !score.parts.contains_key(&m.part_id) {
                 return Err(ScoreError::PartNotFound(m.part_id));
@@ -1543,9 +1599,19 @@ impl Score {
         self.attributes.get(&id)
     }
 
-    /// 全パート（ID 順）。
+    /// パートの順序（表示順・part-list 順）。内部順序は
+    /// 追加・削除・並べ替えのたびに `parts` のキー集合と一致するよう保たれる。
+    pub fn part_order(&self) -> &[PartId] {
+        &self.part_order
+    }
+
+    /// 全パート（表示順）。
     pub fn parts(&self) -> impl Iterator<Item = &Part> {
-        self.parts.values()
+        self.part_order.iter().filter_map(|id| self.parts.get(id))
+    }
+    /// `<part-group>` 定義（part-list 出現順）。
+    pub fn part_groups(&self) -> &[PartGroup] {
+        &self.part_groups
     }
     /// 全小節（ID 順）。
     pub fn measures(&self) -> impl Iterator<Item = &Measure> {
@@ -1761,10 +1827,19 @@ impl Score {
         self.title = t;
     }
     pub(crate) fn insert_part(&mut self, p: Part) {
-        self.parts.insert(p.id, p);
+        let id = p.id;
+        let is_new = !self.parts.contains_key(&id);
+        self.parts.insert(id, p);
+        if is_new && !self.part_order.contains(&id) {
+            self.part_order.push(id);
+        }
     }
     pub(crate) fn remove_part_raw(&mut self, id: PartId) {
         self.parts.remove(&id);
+        self.part_order.retain(|p| *p != id);
+    }
+    pub(crate) fn set_part_order_raw(&mut self, order: Vec<PartId>) {
+        self.part_order = order;
     }
     pub(crate) fn insert_measure(&mut self, m: Measure) {
         self.measures.insert(m.id, m);

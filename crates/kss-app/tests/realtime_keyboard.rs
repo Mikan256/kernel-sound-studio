@@ -1,0 +1,96 @@
+//! T18 リアルタイム試聴のヘッドレス統合テスト:
+//! 画面鍵盤の押下／離し、Null 出力経由の発音公開、MIDI 状態の非失敗継続、
+//! DAW/Retro へのパネル寄与（Score には出さない）。
+
+use std::time::{Duration, Instant};
+
+use kss_app::ShellState;
+use kss_app::ui::{PanelKind, panel_kind};
+use kss_audio_output::RealTimeOutput;
+use kss_container_api::{PanelSlot, ProfileId};
+
+fn wait_until_active(state: &mut ShellState, note: u8, want_active: bool) {
+    let start = Instant::now();
+    loop {
+        let _ = state.tick_preview(0);
+        if state.live_active_notes().contains(&note) == want_active {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting for note {note} active={want_active}; active={:?}",
+            state.live_active_notes()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn daw_keyboard_audition_reaches_pump_and_releases() {
+    let mut state = ShellState::new(ProfileId::Daw).unwrap();
+    state.attach_audio_output(RealTimeOutput::new_null());
+    state.keyboard_press(60, 100).unwrap();
+    assert!(state.keyboard().is_pressed(60));
+    wait_until_active(&mut state, 60, true);
+    state.keyboard_release(60).unwrap();
+    assert!(!state.keyboard().is_pressed(60));
+    wait_until_active(&mut state, 60, false);
+    // MIDI はデバイスが無くても失敗せず状態ラベルを返す。
+    let status = state.try_start_midi_input();
+    assert!(status.starts_with("midi"), "{status}");
+    assert_eq!(state.midi_input_status(), status.as_str());
+    state.keyboard_press(64, 90).unwrap();
+    state.keyboard_press(67, 90).unwrap();
+    let released = state.keyboard_release_all();
+    assert_eq!(released, vec![64, 67]);
+    state.set_live_gain_db(-6.0).unwrap();
+    assert_eq!(state.live_gain_db(), -6.0);
+    state.set_live_gain_db(0.0).unwrap();
+    assert!(state.detach_audio_output().is_some());
+}
+
+#[test]
+fn retro_keyboard_audition_reaches_pump() {
+    let mut state = ShellState::new(ProfileId::Retro).unwrap();
+    state.attach_audio_output(RealTimeOutput::new_null());
+    state.keyboard_press(69, 100).unwrap();
+    wait_until_active(&mut state, 69, true);
+    state.keyboard_release(69).unwrap();
+    wait_until_active(&mut state, 69, false);
+    assert!(state.detach_audio_output().is_some());
+}
+
+#[test]
+fn keyboard_without_output_tracks_state_and_midi_is_not_attached() {
+    let mut state = ShellState::new(ProfileId::Daw).unwrap();
+    state.keyboard_press(60, 100).unwrap();
+    assert!(state.keyboard().is_pressed(60));
+    assert!(state.live_active_notes().is_empty());
+    let status = state.try_start_midi_input();
+    assert!(status.contains("not attached"), "{status}");
+    state.keyboard_release(60).unwrap();
+    assert!(state.keyboard_press(200, 100).is_err());
+    assert!(state.keyboard_release(200).is_err());
+}
+
+#[test]
+fn keyboard_panels_exist_for_daw_and_retro_only() {
+    for (profile, panel_id) in [
+        (ProfileId::Daw, "daw-keyboard"),
+        (ProfileId::Retro, "retro-keyboard"),
+    ] {
+        let state = ShellState::new(profile).unwrap();
+        let panels = state.host().panels_for_active_profile();
+        let found = panels.iter().find(|(_, p)| p.panel_id == panel_id);
+        let found = found.unwrap_or_else(|| panic!("{panel_id} panel missing"));
+        assert_eq!(found.1.slot, PanelSlot::Bottom);
+        assert_eq!(panel_kind(panel_id), PanelKind::ScreenKeyboard);
+    }
+    let score = ShellState::new(ProfileId::Score).unwrap();
+    let panels = score.host().panels_for_active_profile();
+    assert!(
+        panels
+            .iter()
+            .all(|(_, p)| p.panel_id != "daw-keyboard" && p.panel_id != "retro-keyboard")
+    );
+}

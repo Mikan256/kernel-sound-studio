@@ -7,6 +7,10 @@ system 0 page=0 y=88.00 w=464.48 h=112.00 measures=[0, 1, 2] staff_tops=["88.00"
 measure id=1 idx=0 page=0 system=0 x=56.00 w=224.88 content_x=112.32 ticks=0..3840
 measure id=2 idx=1 page=0 system=0 x=280.88 w=115.60 content_x=280.88 ticks=3840..7680
 measure id=3 idx=2 page=0 system=0 x=396.48 w=124.00 content_x=396.48 ticks=7680..11520
+glyph page=0 system=0 measure=Some(1) staff=1 note=None role=RepeatDot code=U+E1E7 name=augmentationDot x=57.92 y=100.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=1 note=None role=RepeatDot code=U+E1E7 name=augmentationDot x=57.92 y=108.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=2 note=None role=RepeatDot code=U+E1E7 name=augmentationDot x=57.92 y=180.00 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=2 note=None role=RepeatDot code=U+E1E7 name=augmentationDot x=57.92 y=188.00 em=32.00
 glyph page=0 system=0 measure=Some(1) staff=1 note=None role=Clef code=U+E050 name=gClef x=58.00 y=111.20 em=32.00
 glyph page=0 system=0 measure=Some(1) staff=2 note=None role=Clef code=U+E062 name=fClef x=58.00 y=183.20 em=32.00
 glyph page=0 system=0 measure=Some(1) staff=1 note=None role=KeySignature code=U+E260 name=accidentalFlat x=82.64 y=104.00 em=32.00
@@ -28,7 +32,11 @@ glyph page=0 system=0 measure=Some(1) staff=1 note=Some(5) role=Flag code=U+E241
 glyph page=0 system=0 measure=Some(1) staff=1 note=Some(6) role=Notehead code=U+E0A4 name=noteheadBlack x=258.56 y=88.00 em=32.00
 glyph page=0 system=0 measure=Some(1) staff=2 note=Some(7) role=Notehead code=U+E0A3 name=noteheadHalf x=131.80 y=188.00 em=32.00
 glyph page=0 system=0 measure=Some(1) staff=2 note=Some(8) role=Notehead code=U+E0A3 name=noteheadHalf x=214.16 y=200.00 em=32.00
-glyph page=0 system=0 measure=Some(1) staff=1 note=None role=Dynamic code=U+E52D name=dynamicMF x=112.32 y=219.20 em=32.00
+glyph page=0 system=0 measure=Some(1) staff=1 note=None role=Dynamic code=U+E52D name=dynamicMF x=112.32 y=136.00 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=1 note=None role=RepeatDot code=U+E1E7 name=augmentationDot x=390.72 y=100.00 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=1 note=None role=RepeatDot code=U+E1E7 name=augmentationDot x=390.72 y=108.00 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=2 note=None role=RepeatDot code=U+E1E7 name=augmentationDot x=390.72 y=180.00 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=2 note=None role=RepeatDot code=U+E1E7 name=augmentationDot x=390.72 y=188.00 em=32.00
 glyph page=0 system=0 measure=Some(2) staff=1 note=Some(9) role=Notehead code=U+E0A4 name=noteheadBlack x=300.16 y=88.00 em=32.00
 glyph page=0 system=0 measure=Some(2) staff=1 note=Some(10) role=Notehead code=U+E0A4 name=noteheadBlack x=300.16 y=108.00 em=32.00
 glyph page=0 system=0 measure=Some(2) staff=1 note=Some(11) role=Accidental code=U+E261 name=accidentalNatural x=322.20 y=92.00 em=32.00
@@ -36,14 +44,14 @@ glyph page=0 system=0 measure=Some(2) staff=1 note=Some(11) role=Notehead code=U
 glyph page=0 system=0 measure=Some(2) staff=1 note=Some(12) role=Notehead code=U+E0A4 name=noteheadBlack x=353.36 y=96.00 em=32.00
 glyph page=0 system=0 measure=Some(2) staff=1 note=Some(13) role=Rest code=U+E4E5 name=restQuarter x=373.12 y=104.00 em=32.00
 glyph page=0 system=0 measure=Some(2) staff=2 note=Some(14) role=Notehead code=U+E0A2 name=noteheadWhole x=298.64 y=188.00 em=32.00
-glyph page=0 system=0 measure=Some(2) staff=1 note=None role=Dynamic code=U+E520 name=dynamicPiano x=280.88 y=219.20 em=32.00
+glyph page=0 system=0 measure=Some(2) staff=1 note=None role=Dynamic code=U+E520 name=dynamicPiano x=280.88 y=136.00 em=32.00
 glyph page=0 system=0 measure=Some(3) staff=1 note=Some(15) role=Notehead code=U+E0A4 name=noteheadBlack x=416.56 y=100.00 em=32.00
 glyph page=0 system=0 measure=Some(3) staff=1 note=Some(16) role=Accidental code=U+E263 name=accidentalDoubleSharp x=437.48 y=116.00 em=32.00
 glyph page=0 system=0 measure=Some(3) staff=1 note=Some(16) role=Notehead code=U+E0A4 name=noteheadBlack x=447.16 y=116.00 em=32.00
 glyph page=0 system=0 measure=Some(3) staff=1 note=Some(17) role=Accidental code=U+E261 name=accidentalNatural x=467.00 y=92.00 em=32.00
 glyph page=0 system=0 measure=Some(3) staff=1 note=Some(17) role=Notehead code=U+E0A4 name=noteheadBlack x=474.76 y=92.00 em=32.00
 glyph page=0 system=0 measure=Some(3) staff=1 note=Some(18) role=Notehead code=U+E0A4 name=noteheadBlack x=498.16 y=96.00 em=32.00
-glyph page=0 system=0 measure=Some(3) staff=2 note=Some(19) role=Rest code=U+E4E3 name=restWhole x=416.32 y=184.00 em=32.00
+glyph page=0 system=0 measure=Some(3) staff=2 note=Some(19) role=Rest code=U+E4E3 name=restWhole x=453.52 y=176.00 em=32.00
 line page=0 system=0 measure=Some(1) note=None kind=Staff (56.00,88.00)-(280.88,88.00) t=0.96
 line page=0 system=0 measure=Some(1) note=None kind=Staff (56.00,96.00)-(280.88,96.00) t=0.96
 line page=0 system=0 measure=Some(1) note=None kind=Staff (56.00,104.00)-(280.88,104.00) t=0.96
@@ -54,8 +62,9 @@ line page=0 system=0 measure=Some(1) note=None kind=Staff (56.00,176.00)-(280.88
 line page=0 system=0 measure=Some(1) note=None kind=Staff (56.00,184.00)-(280.88,184.00) t=0.96
 line page=0 system=0 measure=Some(1) note=None kind=Staff (56.00,192.00)-(280.88,192.00) t=0.96
 line page=0 system=0 measure=Some(1) note=None kind=Staff (56.00,200.00)-(280.88,200.00) t=0.96
-line page=0 system=0 measure=Some(1) note=None kind=Barline (280.88,88.00)-(280.88,200.00) t=1.44
-line page=0 system=0 measure=Some(1) note=None kind=Barline (56.00,88.00)-(56.00,200.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Barline (280.88,88.00)-(280.88,200.00) t=1.28
+line page=0 system=0 measure=Some(1) note=None kind=Barline (51.36,88.00)-(51.36,200.00) t=3.52
+line page=0 system=0 measure=Some(1) note=None kind=Barline (56.00,88.00)-(56.00,200.00) t=1.28
 line page=0 system=0 measure=Some(1) note=Some(1) kind=Stem (140.76,118.72)-(140.76,92.00) t=0.96
 line page=0 system=0 measure=Some(1) note=Some(2) kind=Stem (164.16,110.72)-(164.16,84.00) t=0.96
 line page=0 system=0 measure=Some(1) note=Some(3) kind=Stem (178.56,98.72)-(178.56,72.00) t=0.96
@@ -75,7 +84,8 @@ line page=0 system=0 measure=Some(2) note=None kind=Staff (280.88,176.00)-(396.4
 line page=0 system=0 measure=Some(2) note=None kind=Staff (280.88,184.00)-(396.48,184.00) t=0.96
 line page=0 system=0 measure=Some(2) note=None kind=Staff (280.88,192.00)-(396.48,192.00) t=0.96
 line page=0 system=0 measure=Some(2) note=None kind=Staff (280.88,200.00)-(396.48,200.00) t=0.96
-line page=0 system=0 measure=Some(2) note=None kind=Barline (396.48,88.00)-(396.48,200.00) t=1.44
+line page=0 system=0 measure=Some(2) note=None kind=Barline (391.52,88.00)-(391.52,200.00) t=1.28
+line page=0 system=0 measure=Some(2) note=None kind=Barline (396.48,88.00)-(396.48,200.00) t=3.52
 line page=0 system=0 measure=Some(2) note=Some(9) kind=Stem (300.64,89.28)-(300.64,116.00) t=0.96
 line page=0 system=0 measure=Some(2) note=Some(10) kind=Stem (300.64,109.28)-(300.64,136.00) t=0.96
 line page=0 system=0 measure=Some(2) note=Some(11) kind=Stem (330.44,93.28)-(330.44,120.00) t=0.96
@@ -90,19 +100,24 @@ line page=0 system=0 measure=Some(3) note=None kind=Staff (396.48,176.00)-(520.4
 line page=0 system=0 measure=Some(3) note=None kind=Staff (396.48,184.00)-(520.48,184.00) t=0.96
 line page=0 system=0 measure=Some(3) note=None kind=Staff (396.48,192.00)-(520.48,192.00) t=0.96
 line page=0 system=0 measure=Some(3) note=None kind=Staff (396.48,200.00)-(520.48,200.00) t=0.96
-line page=0 system=0 measure=Some(3) note=None kind=Barline (520.48,88.00)-(520.48,200.00) t=1.44
+line page=0 system=0 measure=Some(3) note=None kind=Barline (515.52,88.00)-(515.52,200.00) t=1.28
+line page=0 system=0 measure=Some(3) note=None kind=Barline (520.48,88.00)-(520.48,200.00) t=3.52
 line page=0 system=0 measure=Some(3) note=Some(15) kind=Stem (417.04,101.28)-(417.04,128.00) t=0.96
 line page=0 system=0 measure=Some(3) note=Some(16) kind=Stem (456.12,114.72)-(456.12,88.00) t=0.96
 line page=0 system=0 measure=Some(3) note=Some(17) kind=Stem (475.24,93.28)-(475.24,120.00) t=0.96
 line page=0 system=0 measure=Some(3) note=Some(18) kind=Stem (498.64,97.28)-(498.64,124.00) t=0.96
+line page=0 system=0 measure=Some(1) note=Some(1) kind=TupletBracket (133.72,79.20)-(177.12,79.20) t=1.12
+line page=0 system=0 measure=Some(1) note=Some(1) kind=TupletBracket (133.72,79.20)-(133.72,84.40) t=1.12
+line page=0 system=0 measure=Some(1) note=Some(1) kind=TupletBracket (177.12,79.20)-(177.12,84.40) t=1.12
 curve page=0 system=0 kind=Tie from=6 to=9 (267.68,98.40)-(300.48,98.40) t=1.28
 curve page=0 system=0 kind=Slur from=1 to=3 (140.92,130.40)-(169.92,110.40) t=1.28
 text page=0 system=0 measure=Some(1) note=None role=MeasureNumber x=57.60 y=75.20 size=7.60 text="1"
-text page=0 system=0 measure=Some(1) note=Some(4) role=Lyric x=192.00 y=160.00 size=10.00 text="あ"
-text page=0 system=0 measure=Some(1) note=None role=Tempo x=112.32 y=73.60 size=8.40 text="quarter = 120"
+text page=0 system=0 measure=Some(1) note=Some(4) role=Lyric x=189.20 y=131.20 size=10.00 text="あ"
+text page=0 system=0 measure=Some(1) note=None role=Tempo x=112.32 y=64.40 size=8.40 text="quarter = 120"
 text page=0 system=0 measure=Some(2) note=None role=MeasureNumber x=282.48 y=75.20 size=7.60 text="2"
 text page=0 system=0 measure=Some(3) note=None role=MeasureNumber x=398.08 y=75.20 size=7.60 text="3"
 text page=0 system=0 measure=None note=None role=Title x=56.00 y=75.20 size=16.00 text="Subset Fixture"
+text page=0 system=0 measure=Some(1) note=Some(1) role=TupletNumber x=152.98 y=76.40 size=8.40 text="3"
 note id=1 measure=1 idx=0 page=0 system=0 staff=1 voice=1 x=136.52 y=120.00 ticks=0..320 rest=false
 note id=2 measure=1 idx=0 page=0 system=0 staff=1 voice=1 x=159.92 y=112.00 ticks=320..640 rest=false
 note id=3 measure=1 idx=0 page=0 system=0 staff=1 voice=1 x=174.32 y=100.00 ticks=640..960 rest=false
@@ -121,4 +136,4 @@ note id=15 measure=3 idx=2 page=0 system=0 staff=1 voice=1 x=421.28 y=100.00 tic
 note id=16 measure=3 idx=2 page=0 system=0 staff=1 voice=1 x=451.88 y=116.00 ticks=8640..9600 rest=false
 note id=17 measure=3 idx=2 page=0 system=0 staff=1 voice=1 x=479.48 y=92.00 ticks=9600..10560 rest=false
 note id=18 measure=3 idx=2 page=0 system=0 staff=1 voice=1 x=502.88 y=96.00 ticks=10560..11520 rest=false
-note id=19 measure=3 idx=2 page=0 system=0 staff=2 voice=1 x=421.28 y=184.00 ticks=7680..11520 rest=true
+note id=19 measure=3 idx=2 page=0 system=0 staff=2 voice=1 x=458.48 y=176.00 ticks=7680..11520 rest=true

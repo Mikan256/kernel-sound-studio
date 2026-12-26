@@ -96,13 +96,45 @@ pub fn to_musicxml(score: &Score) -> String {
     // part-list
     w.line(1, "<part-list>");
     let parts: Vec<&Part> = score.parts().collect();
+    let xml_ids: Vec<String> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            if part.xml_id().is_empty() {
+                format!("P{}", i + 1)
+            } else {
+                part.xml_id().to_string()
+            }
+        })
+        .collect();
+    let pos_by_xml: std::collections::BTreeMap<&str, usize> = xml_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let groups: Vec<(&kss_score_model::PartGroup, usize, usize)> = score
+        .part_groups()
+        .iter()
+        .filter_map(|g| {
+            let start = *pos_by_xml.get(g.start_part.as_str())?;
+            let end = *pos_by_xml.get(g.end_part.as_str())?;
+            Some((g, start, end))
+        })
+        .collect();
     for (i, part) in parts.iter().enumerate() {
-        let xml_id = if part.xml_id().is_empty() {
-            format!("P{}", i + 1)
-        } else {
-            part.xml_id().to_string()
-        };
-        w.line(2, &format!("<score-part id=\"{}\">", escape_attr(&xml_id)));
+        let xml_id = &xml_ids[i];
+        // このパートから始まるグループ。外側（終端が遠い）から開く。
+        let mut starts: Vec<&(&kss_score_model::PartGroup, usize, usize)> =
+            groups.iter().filter(|(_, s, _)| *s == i).collect();
+        starts.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then(a.0.number.cmp(&b.0.number))
+                .then(a.0.start_part.cmp(&b.0.start_part))
+        });
+        for (g, _, _) in starts {
+            write_part_group(&mut w, g, true);
+        }
+        w.line(2, &format!("<score-part id=\"{}\">", escape_attr(xml_id)));
         w.elem(3, "part-name", part.name());
         if let Some(a) = part.abbreviation() {
             w.elem(3, "part-abbreviation", a);
@@ -110,22 +142,29 @@ pub fn to_musicxml(score: &Score) -> String {
         if let Some(inst) = part.instrument_name() {
             w.line(
                 3,
-                &format!("<score-instrument id=\"{}-I1\">", escape_attr(&xml_id)),
+                &format!("<score-instrument id=\"{}-I1\">", escape_attr(xml_id)),
             );
             w.elem(4, "instrument-name", inst);
             w.line(3, "</score-instrument>");
         }
         w.line(2, "</score-part>");
+        // このパートで終わるグループ。内側（後から始まった）から閉じる。
+        let mut stops: Vec<&(&kss_score_model::PartGroup, usize, usize)> =
+            groups.iter().filter(|(_, _, e)| *e == i).collect();
+        stops.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then(b.0.number.cmp(&a.0.number))
+                .then(a.0.start_part.cmp(&b.0.start_part))
+        });
+        for (g, _, _) in stops {
+            write_part_group(&mut w, g, false);
+        }
     }
     w.line(1, "</part-list>");
 
     for (part_pos, part) in parts.iter().enumerate() {
-        let xml_id = if part.xml_id().is_empty() {
-            format!("P{}", part_pos + 1)
-        } else {
-            part.xml_id().to_string()
-        };
-        w.line(1, &format!("<part id=\"{}\">", escape_attr(&xml_id)));
+        let xml_id = &xml_ids[part_pos];
+        w.line(1, &format!("<part id=\"{}\">", escape_attr(xml_id)));
         let measures = score.measures_of_part(part.id());
         for (mi, measure) in measures.iter().enumerate() {
             write_measure(&mut w, score, part, measure, mi == 0, divisions);
@@ -135,6 +174,33 @@ pub fn to_musicxml(score: &Score) -> String {
 
     w.line(0, "</score-partwise>");
     w.s
+}
+
+fn write_part_group(w: &mut W, g: &kss_score_model::PartGroup, start: bool) {
+    if start {
+        w.line(
+            2,
+            &format!("<part-group type=\"start\" number=\"{}\">", g.number),
+        );
+        if let Some(symbol) = &g.group_symbol {
+            w.elem(3, "group-symbol", symbol);
+        }
+        if let Some(barline) = &g.group_barline {
+            w.elem(3, "group-barline", barline);
+        }
+        if let Some(name) = &g.group_name {
+            w.elem(3, "group-name", name);
+        }
+        if let Some(abbr) = &g.group_abbreviation {
+            w.elem(3, "group-abbreviation", abbr);
+        }
+        w.line(2, "</part-group>");
+    } else {
+        w.line(
+            2,
+            &format!("<part-group type=\"stop\" number=\"{}\"/>", g.number),
+        );
+    }
 }
 
 fn write_measure(
@@ -177,6 +243,24 @@ fn write_measure(
         }
     }
 
+    let measure_duration = score.measure_duration_ticks(measure.index());
+    let is_full_bar_rest = |n: &ScoreNote| -> bool {
+        if !n.is_rest() || n.is_chord_tone() || n.offset_ticks() != 0 {
+            return false;
+        }
+        if n.note_type() != Some(kss_score_model::NoteType::Whole) {
+            return false;
+        }
+        if measure_duration <= 0 || n.duration_ticks() < measure_duration {
+            return false;
+        }
+        // 同じスタッフに他の音符・休符が無い全休符だけを小節休符として書き出す。
+        !score
+            .notes_in_measure(measure.id())
+            .iter()
+            .any(|o| o.staff() == n.staff() && o.id() != n.id())
+    };
+
     let mut prev_stream_end: i64 = 0;
     for (si, stream) in streams.iter().enumerate() {
         if si > 0 && prev_stream_end > 0 {
@@ -203,7 +287,7 @@ fn write_measure(
                 w.line(3, "</forward>");
                 stream_cursor = n.offset_ticks();
             }
-            write_note(w, score, part, n, divisions);
+            write_note(w, score, part, n, divisions, is_full_bar_rest(n));
             if !n.is_chord_tone() {
                 stream_cursor = stream_cursor.max(n.offset_ticks() + n.duration_ticks());
             }
@@ -450,14 +534,21 @@ fn write_directions(w: &mut W, score: &Score, measure: &Measure, divisions: u32)
     }
 }
 
-fn write_note(w: &mut W, _score: &Score, part: &Part, n: &ScoreNote, divisions: u32) {
+fn write_note(
+    w: &mut W,
+    _score: &Score,
+    part: &Part,
+    n: &ScoreNote,
+    divisions: u32,
+    full_bar_rest: bool,
+) {
     w.line(3, "<note>");
     if n.is_chord_tone() {
         w.empty(4, "chord");
     }
     match n.kind() {
         kss_score_model::ScoreElementKind::Rest => {
-            if n.note_type().is_none() {
+            if full_bar_rest || n.note_type().is_none() {
                 w.line(4, "<rest measure=\"yes\"/>");
             } else {
                 w.empty(4, "rest");

@@ -48,6 +48,19 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Download Verovio oracle (6.5.0, test only)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/verovio-pkg"
+          pip install --quiet --target "$RUNNER_TEMP/verovio-pkg" "verovio==6.5.0" || echo "Verovio download failed; oracle step will be skipped"
+          if [ -d "$RUNNER_TEMP/verovio-pkg/verovio" ]; then
+            echo "KSS_VEROVIO_DIR=$RUNNER_TEMP/verovio-pkg" >> "$GITHUB_ENV"
+          else
+            echo "ORACLE_DOWNLOAD_FAILED: verovio==6.5.0 not installed; KSS_VEROVIO_DIR unset"
+          fi
+
       - name: cargo test
         run: cargo test --workspace
 
@@ -94,3 +107,85 @@ jobs:
 
       - name: cargo build (Linux/Wayland)
         run: cargo build --workspace
+
+  # T22: headless Wayland screenshot regression (scripts/screenshot-wayland.sh).
+  # Runs weston on the headless backend + grim with software rendering.
+  # Kept non-blocking (continue-on-error) until it is proven stable on
+  # GitHub's GPU-less runners; the script itself SKIPs with a reason when
+  # weston/grim are unavailable. Artifacts are uploaded either way.
+  wayland-screenshot:
+    name: headless Wayland screenshot (ubuntu)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies + weston/grim
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libegl1-mesa-dev \
+            libvulkan-dev \
+            libasound2-dev \
+            weston \
+            grim
+      - name: Install Rust (1.101.0)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.101.0"
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+      - name: Build app
+        run: cargo build -p kss-app
+      - name: Headless Wayland screenshot (weston headless + grim, software rendering)
+        shell: bash
+        run: bash scripts/screenshot-wayland.sh --profile daw --out dist/screenshot
+      - name: Upload screenshot artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wayland-screenshot
+          path: dist/screenshot/
+          if-no-files-found: ignore
+
+  # T22: performance baseline (scripts/perf-baseline.sh, docs/performance.md).
+  # Report mode by default (no baseline in CI yet): uploads the report as an
+  # artifact instead of failing on noisy shared-runner timings.
+  perf-baseline:
+    name: perf baseline smoke (ubuntu)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libegl1-mesa-dev \
+            libvulkan-dev \
+            libasound2-dev
+      - name: Install Rust (1.101.0)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.101.0"
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+      - name: Build app (release, for stable smoke timings)
+        run: cargo build --release -p kss-app
+      - name: Perf baseline (report mode)
+        shell: bash
+        env:
+          KSS_AUDIO_OUTPUT: "null"
+        run: bash scripts/perf-baseline.sh --runs 3 --mode report --out dist/perf
+      - name: Upload perf report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-baseline
+          path: dist/perf/
+          if-no-files-found: ignore

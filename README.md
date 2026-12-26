@@ -8,8 +8,10 @@
 
 ## 現在の位置づけ
 
-- 本リポジトリは **T1：プロジェクトドキュメント／ADR 整備**、**T2：Rust ワークスペース＋GPUI/Wayland スパイク**、**T3：kss-core（メディアストア・時間/テンポ・ドキュメント・コマンド Undo）**、**T4：共通エンジン（kss-engine）＋ヘッドレスレンダ CLI（kss-cli）＋SFZ/CLAP スパイク** の成果物を含みます。SFZ/CLAP スパイク結果は [ADR-0007](docs/decisions/0007-audio-engine-sfz-clap.md) に、GPUI/Wayland スパイク結果は [ADR-0003](docs/decisions/0003-gpui-stack-wayland-no-webview.md) に記載します。さらに **T5：kss-app シェル（gpui-component DockArea）＋kss-container-api（コンテナ契約）＋kss-ui（トークン/プリミティブ）＋プロファイル（DAW/Score/Retro、遅延初期化）＋音声編集コンテナ（kss-audio-editor）**、**T6：DAW 拡張コンテナ（kss-container-daw）＋プラグインホスト（kss-plugin-host: CLAP 優先・プロセス隔離・状態保存/復元・クラッシュ復旧・レイテンシ/PDC）＋ビット低減 FX** を含みます。T6 の CI では外部プラグイン配布物に依存せず、同じワーカー境界で動く決定的な参照モックで検証します（VST3 は SDK ライセンス方針確定まで既定無効、実験モードでアダプタ差し替え可能）。さらに **T7：kss-score-model / kss-score-xml（スコアモデル・MusicXML入出力・再生イベント変換）**、**T8：kss-score-layout + kss-container-score（純Rustヘッドレスレイアウト、GPUIネイティブ譜面パネル、新規作成／音符編集／歌詞IME／再生カーソル／MusicXML入出力、Scoreプロファイル分離）** を含みます。また **T14：譜面編集UX（マウス選択・スクロール・小節追加）**、**T15：オーケストラ向けマルチパート譜面対応（パート追加/削除/名称・略称、パート別スタッフ、段組み/括弧/スペーシング、複数パートの MusicXML 往復と再生）** を実装しました。現状は最小縦切りMVP＋譜面編集/マルチパート拡張として動作し、記譜範囲と残課題は [docs/score-subset.md](docs/score-subset.md) に記載します。
+- 本リポジトリは **T1：プロジェクトドキュメント／ADR 整備**、**T2：Rust ワークスペース＋GPUI/Wayland スパイク**、**T3：kss-core（メディアストア・時間/テンポ・ドキュメント・コマンド Undo）**、**T4：共通エンジン（kss-engine）＋ヘッドレスレンダ CLI（kss-cli）＋SFZ/CLAP スパイク** の成果物を含みます。SFZ/CLAP スパイク結果は [ADR-0007](docs/decisions/0007-audio-engine-sfz-clap.md) に、GPUI/Wayland スパイク結果は [ADR-0003](docs/decisions/0003-gpui-stack-wayland-no-webview.md) に記載します。さらに **T5：kss-app シェル（gpui-component DockArea）＋kss-container-api（コンテナ契約）＋kss-ui（トークン/プリミティブ）＋プロファイル（DAW/Score/Retro、遅延初期化）＋音声編集コンテナ（kss-audio-editor）**、**T6：DAW 拡張コンテナ（kss-container-daw）＋プラグインホスト（kss-plugin-host: CLAP 優先・プロセス隔離・状態保存/復元・クラッシュ復旧・レイテンシ/PDC）＋ビット低減 FX** を含みます。T6 の CI では外部プラグイン配布物に依存せず、同じワーカー境界で動く決定的な参照モックで検証します（VST3 は SDK ライセンス方針確定まで既定無効、実験モードでアダプタ差し替え可能）。さらに **T7：kss-score-model / kss-score-xml（スコアモデル・MusicXML入出力・再生イベント変換）**、**T8：kss-score-layout + kss-container-score（純Rustヘッドレスレイアウト、GPUIネイティブ譜面パネル、新規作成／音符編集／歌詞IME／再生カーソル／MusicXML入出力、Scoreプロファイル分離）** を含みます。また **T14：譜面編集UX（マウス選択・スクロール・小節追加）**、**T15：オーケストラ向けマルチパート譜面対応（パート追加/削除/名称・略称、パート別スタッフ、段組み/括弧/スペーシング、複数パートの MusicXML 往復と再生）** を実装しました。さらに **T21：譜面入力・パート編集UX（キーボード音符入力モードと画面パレットからの音符・休符・付点・タイ・スラー入力、パート名・略称の入力欄とパート並べ替え、複数音符選択・一括削除/コピー/ペースト/nudge、縦ドラッグによる音高変更、MusicXML 取込時の未対応要素警告表示）** を実装しました（[docs/score-subset.md](docs/score-subset.md) §11）。現状は最小縦切りMVP＋譜面編集/マルチパート拡張として動作し、記譜範囲と残課題は [docs/score-subset.md](docs/score-subset.md) に記載します。
 - **T12：実ファイル I/O＋プロジェクト保存/読込**として、GPUI の OS ダイアログ（Wayland は portal、Windows はネイティブ）による WAV / MusicXML / プロジェクト（`.kssproj`、版付き JSON）の開く/保存を実装しました（一時ディレクトリ固定パスは廃止）。プロジェクトはドキュメント＋メディア参照（ハッシュ検証つき）＋譜面＋テンポ/トラック等を保持し、読込時は参照整合性を全検証してから差し替えるため、検証失敗時も現在の編集は保持されます。形式の詳細は [docs/project-format.md](docs/project-format.md) を参照してください。
+- **T17：マルチトラック・タイムライン＋ミキサー**として、`kss-container-daw` にタイムライン状態（複数 WAV/メディアの配置・移動・トリム・分割・削除、トラック追加/削除/名前、音量/パン/ミュート/ソロ、マスターバス、オフライン・ミックス WAV 書き出し）を実装し、GPUI で DAW プロファイルの「タイムライン」（Center）と「ミキサー」（Inspector）として操作できるようにしました。kss-core の `Track` にゲイン/パン、`Document` にマスター音量を持ち（プロジェクト v2 JSON・v1 互換）、`SetTrackMix`/`SetMasterGain`/`MoveRegion`/`SplitRegion` はコマンド Undo/Redo 対象です。`kss-engine` のオフライン混合はトラック音量/パン/ミュート/ソロとマスターバスを反映します。分割時の境界外フェードはクリップされます。ドラッグによるトラック間移動・右端トリムはタイムライン Canvas で操作でき、再生位置は共有トランスポートに同期します。現在の残課題はドラッグ先の重なり自動回避、クロスフェード編集 UI、オートメーション UI、パン law（等電力）の選択肢などです。
+- **T18：リアルタイム音声スレッド＋MIDI／画面鍵盤試聴**として、`kss-audio-output` にロックフリー制御キュー（事前確保リング）と固定ボイス試聴シンセ（アタック／リリースランプ付き）を追加し、画面鍵盤（DAW／Retro プロファイルの「画面鍵盤」パネル、MIDI 48〜72）と外部 MIDI 入力（`midir`、feature `midi-input`。kss-app では既定有効）からのノート ON/OFF とライブバス音量を、コールバック経路でロック・割当なしに即時反映できるようにしました。再生開始／停止／シーク／ループ／音源差し替えには短いフェード（ポンプ側ランプ＋ループ境界マイクロフェード＋コールバック側フェードイン）を適用し、DAW タイムライン／ミキサー・音声編集・Score 再生・Retro のすべてに接続しています（`KSS_AUDIO_OUTPUT=null` でも同じ経路で動作し、デバイス不在時は従来どおり Null フォールバック）。SFZ の完全リアルタイム発音は T19 とし、T18 の試聴は簡易シンセによる即時発音です（既存の SFZ オフライン経路は不変）。残課題は SFZ リアルタイム化（T19）、コンピュータキーボード演奏、鍵盤のオクターブ移動、実 MIDI デバイスでの接続確認、ループフェードがブロック境界を跨ぐ場合の部分適用などです。詳細は [docs/architecture.md](docs/architecture.md) §8.2 を参照してください。
 - ロードマップは [docs/roadmap.md](docs/roadmap.md) を参照してください。
 - **T13：実 SFZ 再生統合＋Retro ワークフロー**として、`sfizz_render` を外部プロセスワーカーとして呼ぶ決定的オフライン SFZ 合成を `kss-engine` に接続し、DAW のノート再生と Retro プロファイル（実体コンテナ: ピアノロール MIDI＋SFZ 音源＋ビット低減）から SFZ を設定・再生できるようにしました。`sfizz.clap` の実ロードは現行ワークスペースの制約により未統合で、判断と検証制約は [ADR-0008](docs/decisions/0008-sfz-playback-sfizz-render-worker.md) に記録しています。SFZ 未指定・ファイル不在・`sfizz_render` 不在はそれぞれ明示エラーになります。`KSS_SFIZZ_RENDER` または `PATH` に `sfizz_render` がある環境では実 SFZ の非無音レンダをテスト／スモークで検証し、無い環境では理由付きでスキップします。実 `sfizz.clap` の製品ワーカー検証・実機聴取は未検証の制約として残ります。
 
@@ -59,7 +61,7 @@
   cargo build --workspace
   cargo run -p kss-app        # GUI 起動（Linux では Wayland セッションが必要）
   cargo run -p kss-app -- --profile score   # プロファイル指定（daw|score|retro、既定 daw）
-  cargo run -p kss-app -- --smoke --profile daw   # ヘッドレス・スモーク（初期化/再生/トリム/Undo、起動時間とピークRSSを表示）
+  cargo run -p kss-app -- --smoke --profile daw   # ヘッドレス・スモーク（初期化/再生/トリム/Undo＋T17タイムライン2トラックmix→WAV再読込・分割/Undo、起動時間とピークRSSを表示）
   cargo run -p kss-app -- --smoke --profile retro # Retro スモーク（MIDI/Undo/ビット低減/SFZ。実 sfizz_render が無ければ理由付きスキップ）
   cargo run -p kss-app -- --version   # 画面なしでバージョン表示のみ確認
   cargo run -p kss-cli -- render      # ヘッドレスレンダ（既定: 48kHz/2ch/1s の決定的テスト音）
@@ -68,7 +70,9 @@
   cargo run -p kss-cli -- sfz-render --sfz instrument.sfz --output sfz.wav  # 外部 sfizz_render 経由
   ```
 
-- SFZ 再生には外部 `sfizz_render`（BSD-2-Clause、sfizz 配布物に同梱）が必要です。`KSS_SFIZZ_RENDER=/path/to/sfizz_render` で明示するか、`PATH` に通してください。無い場合は SFZ 再生時に明示エラーとなり、実 SFZ のテスト／スモークは理由を表示してスキップします。`sfizz.clap` の製品ワーカー統合は未実装です（[ADR-0008](docs/decisions/0008-sfz-playback-sfizz-render-worker.md)）。
+- **T19：実 SFZ CLAP ワーカー統合＋Retro パターン/ライブ試聴**として、リポジトリ内 `native/clap-worker/` に小型外部 C++ CLAP ワーカー（`build.sh` で g++ のみ、cmake 不要。CLAP ヘッダは MIT で同梱・表示済み）を追加し、`sfizz.clap` を別プロセス（レンダごとの子プロセス）でロード・隔離実行する経路を `kss-engine` へ統合しました。状態保存→復元、プラグイン報告レイテンシ、クラッシュ時の明示エラー（ホストは巻き込まれない）を実装し、CLAP 経路が使えない場合は従来の `sfizz_render` へフォールバックします（[ADR-0009](docs/decisions/0009-sfz-clap-worker-and-retro-pattern.md)）。Retro には 16 ステップパターン（ON/OFF・音高・ベロシティ編集、Undo/Redo、ループ再生、プロジェクト v2 保存）と SFZ パターン試聴を追加しました。残課題は長寿命リアルタイム発音（ライブキュー投入は現状簡易シンセ発音で、SFZ 音はオフライン試聴で確認）、Windows/macOS ビルド、固定版 sfizz での状態互換検証です。
+- **T22：配布・回帰検証・性能ベースライン**として、`scripts/package.sh`（Linux tar.gz／任意で AppImage、Windows ZIP）と `.github/workflows/release.yml`（タグ push または手動実行で成果物を生成／アップロードし、タグ時は GitHub Release へ添付）を追加しました。sfizz バイナリ（`sfizz_render` / `sfizz.clap`）はリポジトリへコミットせず、パッケージング時に取得できた場合のみ BSD-2-Clause 表示付きで同梱し、取得できない場合は SKIP して継続します。`kss-clap-worker` は `native/clap-worker/build.sh`（g++ のみ）で都度ビルドします（Windows ビルドは未整備）。ヘッドレス Wayland スクリーンショット回帰（`scripts/screenshot-wayland.sh`、weston/grim 無し環境は理由付きスキップ）と性能ベースライン／退行チェック（`scripts/perf-baseline.sh`、スモークの `startup+smoke elapsed` / `peak_rss` / `latency` を活用、閾値は緩め／レポート中心）も追加しました。詳細は [docs/distribution.md](docs/distribution.md)、[docs/performance.md](docs/performance.md)、[ADR-0010](docs/decisions/0010-distribution-and-sfizz-bundling.md) を参照してください。
+- SFZ 再生には外部 `sfizz_render`（BSD-2-Clause、sfizz 配布物に同梱）か、実 `sfizz.clap`＋`kss-clap-worker` が必要です。CLAP 経路は `KSS_SFIZZ_CLAP=/path/to/sfizz.clap` と `KSS_CLAP_WORKER=/path/to/kss-clap-worker`（`native/clap-worker/build.sh` でビルド）で明示するか、実行ファイル隣/`plugins/` の標準配置を探します。`sfizz_render` は `KSS_SFIZZ_RENDER` または `PATH` から探します。どちらも無い場合は SFZ 再生時に明示エラーとなり、実 SFZ のテスト／スモークは理由を表示してスキップします。
 
 - トラブルシュート: `fontconfig` の pkg-config が見つからない、`libxkbcommon.so` の開発用リンクが無い等の環境依存の問題が出た場合は、まず上記の開発パッケージを導入してください。どうしても導入できない環境向けの一時回避として、`RUST_FONTCONFIG_DLOPEN=1` の指定や、`LIBRARY_PATH`／リンカオプションによるローカルのライブラリパス追加などが使えますが、これは環境ごとの一時的な回避策であり、リポジトリの設定にはハードコードしません。
 
@@ -86,6 +90,11 @@
   - [ADR-0006 ライセンス方針](docs/decisions/0006-licensing.md)
   - [ADR-0007 音声エンジンと SFZ/CLAP 統合（sfizz スパイク結果）](docs/decisions/0007-audio-engine-sfz-clap.md)
   - [ADR-0008 SFZ 再生統合（外部 sfizz_render ワーカー）と Retro ワークフロー](docs/decisions/0008-sfz-playback-sfizz-render-worker.md)
+  - [ADR-0009 実 SFZ CLAP ワーカー統合と Retro ステップパターン](docs/decisions/0009-sfz-clap-worker-and-retro-pattern.md)
+- [ADR-0010 配布形態と sfizz 同梱方針](docs/decisions/0010-distribution-and-sfizz-bundling.md)
+- [配布（distribution）](docs/distribution.md)
+- [パフォーマンスベースライン（performance）](docs/performance.md)
+- [手動検証チェックリスト（manual-checklist）](docs/manual-checklist.md)
 - [企画書（原文）](code_artifact.md)
 
 ## 対象読者

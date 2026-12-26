@@ -31,8 +31,9 @@ pub use error::{EngineError, Result};
 pub use midi::{MidiEvent, MidiEventKind, MidiSynth, midi_events_from_document};
 pub use render::{ProcessParams, db_to_linear, fade_gain, reference_tone, render_processed};
 pub use sfz::{
-    SFIZZ_RENDER_ENV, SfzRenderer, build_smf, render_sfz_offline, resolve_sfizz_render,
-    validate_sfz_path,
+    CLAP_WORKER_ENV, ClapRenderInfo, SFIZZ_CLAP_ENV, SFIZZ_RENDER_ENV, SfzBackend, SfzClapRenderer,
+    SfzRenderOutcome, SfzRenderer, build_smf, render_sfz_offline, render_sfz_offline_ex,
+    resolve_clap_worker, resolve_sfizz_clap, resolve_sfizz_render, validate_sfz_path,
 };
 pub use transport::Transport;
 pub use wav::{decode_wav, encode_wav_pcm16, quantize_pcm16, read_wav_file, write_wav_file_pcm16};

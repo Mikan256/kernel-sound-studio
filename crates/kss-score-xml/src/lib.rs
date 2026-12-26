@@ -4,7 +4,7 @@
 //! パート／段／小節／声部、音符／休符／和音、付点、基本連符（3連符を含む）、タイ、
 //! ビーム、臨時記号、調号／拍子／音部記号、歌詞、基本強弱／アーティキュレーション、
 //! 基本スラー、テンポ（メトロノーム記号・sound tempo）、リピート小節線、クレシェンド
-//! ヘアピンの入出力を担う。取込結果は `kss-score-model` の自前モデルへ正規化し、
+//! ヘアピン、`<part-group>` の入出力を担う。取込結果は `kss-score-model` の自前モデルへ正規化し、
 //! 書出は MuseScore で再インポートできる MusicXML を生成する。
 //!
 //! ## 未対応の MusicXML 要素（取込時に [`ImportReport`] へ記録し、無言で落とさない）
@@ -14,7 +14,7 @@
 //! - ペダル（pedal）、演奏指示の残り（listen / sound の再生詳細）、midi-instrument 等の再生機器情報
 //! - 終了記号（volta / ending）: 警告のみ（再生展開では無視する）
 //! - 複合拍子（3+2/8 等）: 先頭の拍子のみ採用する
-//! - print / layout / part-group / staff-details / transpose / measure-style 等のレイアウト・編成指定
+//! - print / layout / staff-details / transpose / measure-style 等のレイアウト指定
 //! - 歌詞の extend・elision、複数行歌詞の書式詳細（行自体は保持する）
 //! - オーナメント、音技（technical）、グリッサンド／スライド、フェルマータ、休止記号等の notations 詳細
 //! - 移調楽器の transpose、スコルデータ（scordatura）
@@ -43,7 +43,7 @@ pub const UNSUPPORTED_ELEMENTS: &[&str] = &[
     "pedal notation",
     "ending (volta) playback expansion",
     "composite time signatures (first term is used)",
-    "print / layout / part-group / staff-details / transpose / measure-style",
+    "print / layout / staff-details / transpose / measure-style",
     "listen / sound playback details (midi-instrument etc.)",
     "lyric extend / elision formatting",
     "ornaments / technical / glissando / slide / fermata in notations",

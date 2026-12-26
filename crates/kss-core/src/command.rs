@@ -16,7 +16,8 @@ use crate::media::MediaId;
 use crate::model::{
     AutomationLane, AutomationLaneId, AutomationPoint, AutomationPointId, Clip, ClipId, ClipKind,
     Document, Marker, MarkerId, Note, NoteId, Region, RegionId, Track, TrackId,
-    validate_automation_value, validate_note_params, validate_region_params,
+    validate_automation_value, validate_gain_db, validate_note_params, validate_pan,
+    validate_region_params,
 };
 use crate::time::{MicroBpm, SamplePos, TempoMap, TickPos};
 
@@ -37,6 +38,20 @@ pub enum Command {
         muted: bool,
         /// 新しいソロ状態。
         solo: bool,
+    },
+    /// トラックの音量（dB）とパンを変更する。
+    SetTrackMix {
+        /// 対象トラック。
+        id: TrackId,
+        /// 新しい音量（dB）。
+        gain_db: f64,
+        /// 新しいパン（-1..=1）。
+        pan: f64,
+    },
+    /// マスターバス音量（dB）を変更する。
+    SetMasterGain {
+        /// 新しいマスター音量（dB）。
+        gain_db: f64,
     },
     /// クリップを追加する。オーディオクリップのメディアはストアに存在しなければならない。
     AddClip(Clip),
@@ -74,6 +89,24 @@ pub enum Command {
         fade_in_samples: u64,
         /// 新しい末尾フェード長。
         fade_out_samples: u64,
+    },
+    /// リージョンを別トラック／別開始位置へ移動する。
+    MoveRegion {
+        /// 対象リージョン。
+        id: RegionId,
+        /// 移動先トラック。
+        track_id: TrackId,
+        /// 新しいタイムライン開始サンプル。
+        start_sample: SamplePos,
+    },
+    /// リージョンを指定位置で 2 つに分割する（元は左側、新 ID が右側）。
+    SplitRegion {
+        /// 対象リージョン。
+        id: RegionId,
+        /// 右側リージョンの新 ID。
+        new_region_id: RegionId,
+        /// 分割位置（タイムラインのサンプル、start < at < end）。
+        at_sample: SamplePos,
     },
     /// リージョンの名前を変更する。
     RenameRegion {
@@ -162,6 +195,8 @@ impl Command {
             Command::AddTrack(t) => format!("add track {}", t.id().as_u64()),
             Command::RemoveTrack(id) => format!("remove track {}", id.as_u64()),
             Command::UpdateTrack { id, .. } => format!("update track {}", id.as_u64()),
+            Command::SetTrackMix { id, .. } => format!("mix track {}", id.as_u64()),
+            Command::SetMasterGain { .. } => "set master gain".to_string(),
             Command::AddClip(c) => format!("add clip {}", c.id().as_u64()),
             Command::RemoveClip(id) => format!("remove clip {}", id.as_u64()),
             Command::RenameClip { id, .. } => format!("rename clip {}", id.as_u64()),
@@ -169,6 +204,8 @@ impl Command {
             Command::AddRegion(r) => format!("add region {}", r.id().as_u64()),
             Command::RemoveRegion(id) => format!("remove region {}", id.as_u64()),
             Command::UpdateRegion { id, .. } => format!("update region {}", id.as_u64()),
+            Command::MoveRegion { id, .. } => format!("move region {}", id.as_u64()),
+            Command::SplitRegion { id, .. } => format!("split region {}", id.as_u64()),
             Command::RenameRegion { id, .. } => format!("rename region {}", id.as_u64()),
             Command::AddNote(n) => format!("add note {}", n.id().as_u64()),
             Command::RemoveNote(id) => format!("remove note {}", id.as_u64()),
@@ -225,6 +262,7 @@ enum Primitive {
     UpsertLane(AutomationLane),
     DeleteLane(AutomationLaneId),
     SetTempoMap(TempoMap),
+    SetMasterGain(f64),
 }
 
 fn apply_primitive(doc: &mut Document, p: &Primitive) {
@@ -242,6 +280,7 @@ fn apply_primitive(doc: &mut Document, p: &Primitive) {
         Primitive::UpsertLane(l) => doc.insert_lane(l.clone()),
         Primitive::DeleteLane(id) => doc.remove_lane_raw(*id),
         Primitive::SetTempoMap(m) => doc.set_tempo_map(m.clone()),
+        Primitive::SetMasterGain(g) => doc.set_master_gain_db(*g),
     }
 }
 
@@ -309,6 +348,120 @@ fn plan(doc: &Document, cmd: &Command) -> Result<(Vec<Primitive>, Vec<Primitive>
             Ok((
                 vec![Primitive::UpsertTrack(new)],
                 vec![Primitive::UpsertTrack(old)],
+            ))
+        }
+        Command::SetTrackMix { id, gain_db, pan } => {
+            validate_gain_db(*gain_db)?;
+            validate_pan(*pan)?;
+            let old = doc.track(*id).ok_or(CoreError::TrackNotFound(*id))?.clone();
+            let mut new = old.clone();
+            new.set_gain_db(*gain_db);
+            new.set_pan(*pan);
+            new.set_version(bumped(old.version()));
+            Ok((
+                vec![Primitive::UpsertTrack(new)],
+                vec![Primitive::UpsertTrack(old)],
+            ))
+        }
+        Command::SetMasterGain { gain_db } => {
+            validate_gain_db(*gain_db)?;
+            let old = doc.master_gain_db();
+            if old == *gain_db {
+                // 同一値でもコマンドとしては履歴に積む（Undo で同値に戻る）。
+            }
+            Ok((
+                vec![Primitive::SetMasterGain(*gain_db)],
+                vec![Primitive::SetMasterGain(old)],
+            ))
+        }
+        Command::MoveRegion {
+            id,
+            track_id,
+            start_sample,
+        } => {
+            let old = doc
+                .region(*id)
+                .ok_or(CoreError::RegionNotFound(*id))?
+                .clone();
+            if doc.track(*track_id).is_none() {
+                return Err(CoreError::TrackNotFound(*track_id));
+            }
+            // Region の track_id には直接 setter がないため、再構築して差し替える。
+            let mut moved = Region::new(
+                old.id(),
+                *track_id,
+                old.clip_id(),
+                old.name(),
+                *start_sample,
+                old.offset_samples(),
+                old.length_samples(),
+                old.fade_in_samples(),
+                old.fade_out_samples(),
+            )?;
+            moved.set_version(bumped(old.version()));
+            let new = moved;
+            Ok((
+                vec![Primitive::UpsertRegion(new)],
+                vec![Primitive::UpsertRegion(old)],
+            ))
+        }
+        Command::SplitRegion {
+            id,
+            new_region_id,
+            at_sample,
+        } => {
+            let old = doc
+                .region(*id)
+                .ok_or(CoreError::RegionNotFound(*id))?
+                .clone();
+            if doc.region(*new_region_id).is_some() {
+                return Err(CoreError::DuplicateId(format!(
+                    "region {} already exists",
+                    new_region_id.as_u64()
+                )));
+            }
+            if *new_region_id == *id {
+                return Err(CoreError::InvalidRegion(
+                    "split source and destination region IDs must differ".into(),
+                ));
+            }
+            let start = old.start_sample().get();
+            let end = old.end_sample().get();
+            let at = at_sample.get();
+            if at <= start || at >= end {
+                return Err(CoreError::InvalidRegion(format!(
+                    "split point {at} must be strictly inside region {start}..{end}"
+                )));
+            }
+            let left_len = (at - start) as u64;
+            let right_len = old.length_samples() - left_len;
+            let mut left = old.clone();
+            left.set_length_samples(left_len);
+            left.set_fade_in_samples(old.fade_in_samples().min(left_len));
+            left.set_fade_out_samples(old.fade_out_samples().min(left_len));
+            left.set_version(bumped(old.version()));
+            let right_offset = old.offset_samples().get().saturating_add(left_len as i64);
+            let mut right = Region::new(
+                *new_region_id,
+                old.track_id(),
+                old.clip_id(),
+                old.name(),
+                *at_sample,
+                SamplePos(right_offset),
+                right_len,
+                old.fade_in_samples().min(right_len),
+                old.fade_out_samples().min(right_len),
+            )?;
+            right.set_version(1);
+            Ok((
+                vec![
+                    Primitive::UpsertRegion(left),
+                    Primitive::UpsertRegion(right),
+                ],
+                vec![
+                    Primitive::UpsertRegion(old),
+                    Primitive::DeleteRegion(*new_region_id),
+                ],
             ))
         }
         Command::AddClip(clip) => {

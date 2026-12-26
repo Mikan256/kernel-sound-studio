@@ -14,3 +14,5 @@
 | [ADR-0006](0006-licensing.md) | ライセンス方針（依存・フォント・プラグイン SDK・外部エングレーバ） | Accepted |
 | [ADR-0007](0007-audio-engine-sfz-clap.md) | 音声エンジンと SFZ/CLAP 統合（sfizz スパイク結果） | Accepted |
 | [ADR-0008](0008-sfz-playback-sfizz-render-worker.md) | SFZ 再生統合（外部 sfizz_render ワーカー）と Retro ワークフロー | Accepted |
+| [ADR-0009](0009-sfz-clap-worker-and-retro-pattern.md) | 実 SFZ CLAP ワーカー統合と Retro ステップパターン | Accepted |
+| [ADR-0010](0010-distribution-and-sfizz-bundling.md) | 配布形態と sfizz 同梱方針（ダウンロード取得・都度ビルド） | Accepted |

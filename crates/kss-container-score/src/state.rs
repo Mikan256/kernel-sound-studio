@@ -5,6 +5,7 @@
 //! ヘッドレスエンジンに委譲し、GPUI 層（[`crate::canvas`]）は結果を描くだけにする。
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use kss_container_api::{
@@ -15,7 +16,7 @@ use kss_score_layout::{LayoutCursor, LayoutOptions, LayoutResult, layout_score};
 use kss_score_model::{
     Accidental, Clef, KeyMode, KeySignature, Lyric, Measure, MeasureId, Part, PartId,
     PlaybackEvent, Score, ScoreCommand, ScoreEditor, ScoreElementKind, ScoreNote, ScoreNoteId,
-    ScoreNoteInit, Step, TimeModification, written_ticks,
+    ScoreNoteInit, SlurKind, SlurMark, Step, TimeModification, written_ticks,
 };
 use kss_score_xml::{ImportReport, import_str, to_musicxml};
 
@@ -42,6 +43,8 @@ pub struct LyricImeState {
 pub struct ScoreEditorState {
     editor: ScoreEditor,
     selected_note: Option<ScoreNoteId>,
+    /// 複数選択（primary を含む）。空選択では空。
+    selected_notes: BTreeSet<ScoreNoteId>,
     active_part: Option<PartId>,
     active_staff: u32,
     active_voice: u32,
@@ -60,8 +63,10 @@ pub struct ScoreEditorState {
     layout: LayoutResult,
     /// 表示ページ・スクロール・ズーム（再生カーソル追従を含む）。
     view: crate::viewport::ScoreView,
-    /// コピーした音符（単一音符のクリップボード）。
-    clipboard: Option<ScoreNote>,
+    /// コピーした音符群（音符, コピー時の絶対ティック）。単一選択時は 1 件。
+    clipboard_notes: Vec<(ScoreNote, i64)>,
+    /// キーボード音符入力モード（ON のとき文字キーが音符入力になる）。
+    note_input_mode: bool,
     last_error: Option<String>,
     import_report: Option<ImportReport>,
 }
@@ -82,6 +87,7 @@ impl ScoreEditorState {
         Self {
             editor,
             selected_note: None,
+            selected_notes: BTreeSet::new(),
             active_part,
             active_staff: 1,
             active_voice: 1,
@@ -99,7 +105,8 @@ impl ScoreEditorState {
             layout_options,
             layout,
             view: crate::viewport::ScoreView::default(),
-            clipboard: None,
+            clipboard_notes: Vec::new(),
+            note_input_mode: false,
             last_error: None,
             import_report: None,
         }
@@ -115,6 +122,7 @@ impl ScoreEditorState {
         Self {
             editor,
             selected_note: None,
+            selected_notes: BTreeSet::new(),
             active_part,
             active_staff: 1,
             active_voice: 1,
@@ -132,7 +140,8 @@ impl ScoreEditorState {
             layout_options,
             layout,
             view: crate::viewport::ScoreView::default(),
-            clipboard: None,
+            clipboard_notes: Vec::new(),
+            note_input_mode: false,
             last_error: None,
             import_report: None,
         }
@@ -169,6 +178,32 @@ impl ScoreEditorState {
         self.import_report.as_ref()
     }
 
+    /// 取込レポートの未対応要素・警告を UI 表示用の行へまとめる。
+    /// 未対応要素が無ければ空。
+    pub fn import_warning_lines(&self) -> Vec<String> {
+        let Some(report) = &self.import_report else {
+            return Vec::new();
+        };
+        let mut lines = Vec::new();
+        if !report.unsupported_elements.is_empty() {
+            lines.push(format!(
+                "未対応要素（取込時に保持されません）: {}",
+                report.unsupported_elements.join(", ")
+            ));
+        }
+        for w in &report.warnings {
+            lines.push(format!("取込警告: {w}"));
+        }
+        lines
+    }
+
+    /// 取込時に未対応要素または警告があったか。
+    pub fn has_import_warnings(&self) -> bool {
+        self.import_report
+            .as_ref()
+            .is_some_and(|r| !r.unsupported_elements.is_empty() || !r.warnings.is_empty())
+    }
+
     fn rebuild_layout(&mut self) {
         self.layout = layout_score(self.editor.score(), &self.layout_options);
         self.view.clamp_to_layout(&self.layout);
@@ -199,6 +234,80 @@ impl ScoreEditorState {
     pub fn selected_note_ref(&self) -> Option<&ScoreNote> {
         self.selected_note
             .and_then(|id| self.editor.score().note(id))
+    }
+
+    /// 先頭の音符 ID（借用を保ったまま値を取り出す用）。
+    fn first_note_id(&self) -> Option<ScoreNoteId> {
+        self.editor.score().notes().map(|n| n.id()).next()
+    }
+
+    /// primary 選択を設定し、複数選択をその 1 件に寄せる。
+    fn set_primary_selection(&mut self, id: Option<ScoreNoteId>) {
+        self.selected_note = id;
+        self.selected_notes.clear();
+        if let Some(id) = id {
+            self.selected_notes.insert(id);
+        }
+    }
+
+    /// 複数選択を設定する（primary は最後に渡された有効な音符）。
+    fn set_selection(&mut self, ids: &[ScoreNoteId]) {
+        self.selected_notes.clear();
+        for id in ids {
+            if self.editor.score().note(*id).is_some() {
+                self.selected_notes.insert(*id);
+            }
+        }
+        self.selected_note = ids
+            .iter()
+            .copied()
+            .find(|id| self.selected_notes.contains(id));
+        if self.selected_note.is_none() {
+            self.selected_note = self.selected_notes.iter().next().copied();
+        }
+    }
+
+    /// 存在しなくなった選択を取り除く（primary が消えたら残りの先頭へ）。
+    fn prune_selection(&mut self) {
+        let score = self.editor.score();
+        self.selected_notes.retain(|id| score.note(*id).is_some());
+        if self
+            .selected_note
+            .is_none_or(|id| self.editor.score().note(id).is_none())
+        {
+            self.selected_note = self.selected_notes.iter().next().copied();
+            if self.selected_note.is_none() {
+                self.selected_notes.clear();
+            }
+        } else if let Some(id) = self.selected_note {
+            self.selected_notes.insert(id);
+        }
+    }
+
+    /// 現在の複数選択（ID 順）。
+    pub fn selected_notes(&self) -> Vec<ScoreNoteId> {
+        self.selected_notes.iter().copied().collect()
+    }
+
+    /// 指定音符が選択中か。
+    pub fn is_selected(&self, id: ScoreNoteId) -> bool {
+        self.selected_notes.contains(&id) || self.selected_note == Some(id)
+    }
+
+    /// キーボード音符入力モードか。
+    pub fn note_input_mode(&self) -> bool {
+        self.note_input_mode
+    }
+
+    /// キーボード音符入力モードを設定する。
+    pub fn set_note_input_mode(&mut self, on: bool) {
+        self.note_input_mode = on;
+    }
+
+    /// 音符入力モードを切り替える。新しい状態を返す。
+    pub fn toggle_note_input_mode(&mut self) -> bool {
+        self.note_input_mode = !self.note_input_mode;
+        self.note_input_mode
     }
 
     /// 現在の入力対象パート（無ければ先頭パート）。
@@ -381,11 +490,7 @@ impl ScoreEditorState {
             self.active_part = self.editor.score().parts().next().map(|p| p.id());
             self.active_staff = 1;
         }
-        if let Some(id) = self.selected_note
-            && self.editor.score().note(id).is_none()
-        {
-            self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
-        }
+        self.prune_selection();
         Ok(())
     }
 
@@ -440,6 +545,58 @@ impl ScoreEditorState {
             .ok_or_else(|| format!("part {} not found", part_id.as_u64()))?;
         let name = old.name().to_string();
         self.rename_part(part_id, name, abbreviation.map(str::to_string))
+    }
+
+    /// パートを指定位置へ移動する（Undo 可能）。範囲外はクランプ。移動しなければ何もしない。
+    pub fn move_part(&mut self, part_id: PartId, new_index: usize) -> Result<bool> {
+        let mut order: Vec<PartId> = self.editor.score().part_order().to_vec();
+        let Some(pos) = order.iter().position(|p| *p == part_id) else {
+            return Err(format!("part {} not found", part_id.as_u64()));
+        };
+        let target = new_index.min(order.len().saturating_sub(1));
+        if pos == target {
+            return Ok(false);
+        }
+        order.remove(pos);
+        order.insert(target, part_id);
+        self.execute(ScoreCommand::ReorderParts(order))?;
+        Ok(true)
+    }
+
+    /// パートを 1 つ上（前）へ移動する。
+    pub fn move_part_up(&mut self, part_id: PartId) -> Result<bool> {
+        let order = self.editor.score().part_order().to_vec();
+        let Some(pos) = order.iter().position(|p| *p == part_id) else {
+            return Err(format!("part {} not found", part_id.as_u64()));
+        };
+        if pos == 0 {
+            return Ok(false);
+        }
+        self.move_part(part_id, pos - 1)
+    }
+
+    /// パートを 1 つ下（後）へ移動する。
+    pub fn move_part_down(&mut self, part_id: PartId) -> Result<bool> {
+        let order = self.editor.score().part_order().to_vec();
+        let Some(pos) = order.iter().position(|p| *p == part_id) else {
+            return Err(format!("part {} not found", part_id.as_u64()));
+        };
+        if pos + 1 >= order.len() {
+            return Ok(false);
+        }
+        self.move_part(part_id, pos + 1)
+    }
+
+    /// アクティブパートを上へ移動する。
+    pub fn move_active_part_up(&mut self) -> Result<bool> {
+        let id = self.active_part_id()?;
+        self.move_part_up(id)
+    }
+
+    /// アクティブパートを下へ移動する。
+    pub fn move_active_part_down(&mut self) -> Result<bool> {
+        let id = self.active_part_id()?;
+        self.move_part_down(id)
     }
 
     pub fn active_staff(&self) -> u32 {
@@ -542,7 +699,7 @@ impl ScoreEditorState {
         )
         .map_err(err)?;
         self.execute(ScoreCommand::AddNote(note))?;
-        self.selected_note = Some(note_id);
+        self.set_primary_selection(Some(note_id));
         self.cursor_tick += duration;
         Ok(note_id)
     }
@@ -569,12 +726,101 @@ impl ScoreEditorState {
         res
     }
 
+    /// キーボードアクションを適用する。処理したら true。
+    /// 歌詞 IME 中は一切処理せず false（IME と衝突させない）。
+    /// 音符挿入系（音名・休符）は音符入力モード ON のときだけ有効。
+    pub fn apply_key_action(&mut self, action: crate::key_input::ScoreKeyAction) -> Result<bool> {
+        use crate::key_input::ScoreKeyAction as A;
+        if self.lyric.is_some() {
+            return Ok(false);
+        }
+        match action {
+            A::EnterNoteInput => {
+                self.note_input_mode = true;
+                Ok(true)
+            }
+            A::ExitNoteInput => {
+                self.note_input_mode = false;
+                Ok(true)
+            }
+            A::InsertStep { step, accidental } => {
+                if !self.note_input_mode {
+                    return Ok(false);
+                }
+                let acc = accidental.unwrap_or(self.input_accidental);
+                let octave = self.input_octave;
+                self.insert_pitch(step, octave, acc)?;
+                Ok(true)
+            }
+            A::InsertRest => {
+                if !self.note_input_mode {
+                    return Ok(false);
+                }
+                self.set_input_rest(true);
+                let res = self.insert_at_cursor();
+                self.set_input_rest(false);
+                res?;
+                Ok(true)
+            }
+            A::SetDuration(note_type) => {
+                let dots = self.input_dots;
+                self.set_input_duration(note_type, dots);
+                Ok(true)
+            }
+            A::ToggleDot => {
+                let next = if self.input_dots == 0 { 1 } else { 0 };
+                self.input_dots = next;
+                Ok(true)
+            }
+            A::ShiftOctave(delta) => {
+                self.input_octave = (self.input_octave + delta).clamp(0, 8);
+                Ok(true)
+            }
+            A::ToggleTie => {
+                self.toggle_tie_selected()?;
+                Ok(true)
+            }
+            A::ToggleSlur => {
+                self.toggle_slur_selected()?;
+                Ok(true)
+            }
+            A::PitchStep(delta) => {
+                self.nudge_selected_pitch_steps(delta)?;
+                Ok(true)
+            }
+            A::PitchSemitone(delta) => {
+                self.transpose_selected_semitones(delta)?;
+                Ok(true)
+            }
+            A::SelectStep(delta) => {
+                self.select_step(delta)?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// GPUI のキー文字列＋修飾キーから音符入力キー操作を処理する。
+    /// 歌詞 IME 中・対象外のキーでは false を返し、何もしない。
+    pub fn handle_score_key(
+        &mut self,
+        key: &str,
+        modifiers: crate::key_input::KeyModifiers,
+    ) -> Result<bool> {
+        if self.lyric.is_some() {
+            return Ok(false);
+        }
+        let Some(action) = crate::key_input::map_score_key(key, modifiers) else {
+            return Ok(false);
+        };
+        self.apply_key_action(action)
+    }
+
     /// 音符を選択する（存在しない ID はエラー）。
     pub fn select_note(&mut self, id: ScoreNoteId) -> Result<()> {
         if self.editor.score().note(id).is_none() {
             return Err(format!("note {} not found", id.as_u64()));
         }
-        self.selected_note = Some(id);
+        self.set_primary_selection(Some(id));
         if let Some(n) = self.editor.score().note(id) {
             self.active_staff = n.staff();
             self.active_voice = n.voice();
@@ -596,7 +842,92 @@ impl ScoreEditorState {
 
     /// 選択をクリアする。
     pub fn clear_selection(&mut self) {
-        self.selected_note = None;
+        self.set_primary_selection(None);
+    }
+
+    /// 指定音符を選択へ追加する（Shift+クリック相当）。
+    /// primary は追加した音符になる。選択済みの音符は primary のみ移す。
+    pub fn add_to_selection(&mut self, id: ScoreNoteId) -> Result<()> {
+        if self.editor.score().note(id).is_none() {
+            return Err(format!("note {} not found", id.as_u64()));
+        }
+        self.selected_notes.insert(id);
+        self.selected_note = Some(id);
+        Ok(())
+    }
+
+    /// 指定音符の選択を切り替える（Shift+クリック相当、選択中なら外す）。
+    pub fn toggle_selection(&mut self, id: ScoreNoteId) -> Result<()> {
+        if self.editor.score().note(id).is_none() {
+            return Err(format!("note {} not found", id.as_u64()));
+        }
+        if self.selected_notes.contains(&id) {
+            self.selected_notes.remove(&id);
+            if self.selected_note == Some(id) {
+                self.selected_note = self.selected_notes.iter().next().copied();
+            }
+        } else {
+            self.selected_notes.insert(id);
+            self.selected_note = Some(id);
+        }
+        Ok(())
+    }
+
+    /// ページ矩形内の音符を選択する（矩形選択）。選択された音符 ID を返す。
+    pub fn select_notes_in_page_rect(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    ) -> Vec<ScoreNoteId> {
+        let ids =
+            crate::viewport::hit_test_notes_in_rect(&self.layout, self.view.page, x1, y1, x2, y2);
+        self.set_selection(&ids);
+        ids
+    }
+
+    /// primary と指定音符の間（譜面順）にある音符を選択する（Shift+クリック範囲相当）。
+    pub fn select_range_to(&mut self, id: ScoreNoteId) -> Result<Vec<ScoreNoteId>> {
+        let anchor = self
+            .selected_note
+            .ok_or_else(|| "no note selected".to_string())?;
+        let mut ids: Vec<ScoreNoteId> = self.editor.score().notes().map(|n| n.id()).collect();
+        ids.sort_by_key(|n| n.as_u64());
+        let a = ids
+            .iter()
+            .position(|n| *n == anchor)
+            .ok_or_else(|| "anchor note no longer exists".to_string())?;
+        let b = ids
+            .iter()
+            .position(|n| *n == id)
+            .ok_or_else(|| format!("note {} not found", id.as_u64()))?;
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        let range: Vec<ScoreNoteId> = ids[lo..=hi].to_vec();
+        self.set_selection(&range);
+        Ok(range)
+    }
+
+    /// ページ座標をクリックしたものとして扱う。`extend` 時は Shift+クリック相当の
+    /// 複数選択（選択中をトグル）にする。
+    pub fn select_at_page_point_extended(
+        &mut self,
+        page_x: f64,
+        page_y: f64,
+        extend: bool,
+    ) -> Result<Option<ScoreNoteId>> {
+        let hit = self.note_at_page_point(page_x, page_y);
+        match hit {
+            Some(id) if extend => {
+                self.toggle_selection(id)?;
+                Ok(Some(id))
+            }
+            Some(id) => {
+                self.select_note(id)?;
+                Ok(Some(id))
+            }
+            None => self.select_at_page_point(page_x, page_y),
+        }
     }
 
     /// 全音符／休符を ID 順で並べた上で、選択を前後に移動する。
@@ -629,6 +960,56 @@ impl ScoreEditorState {
         mutate(&mut fields);
         let updated = fields.build(id).map_err(err)?;
         self.execute(ScoreCommand::UpdateNote(updated))
+    }
+
+    /// 音符の絶対ティック（小節開始＋オフセット）。
+    fn absolute_tick(&self, note: &ScoreNote) -> Option<i64> {
+        let measure = self.editor.score().measure(note.measure_id())?;
+        let starts: std::collections::BTreeMap<u32, i64> = self
+            .editor
+            .score()
+            .measure_start_ticks()
+            .into_iter()
+            .collect();
+        starts
+            .get(&measure.index())
+            .map(|s| s + note.offset_ticks())
+    }
+
+    /// 複数音符を 1 回の Undo/Redo 単位（Batch）で更新する。
+    /// 変更が無い音符は含めない。全て無ければ何もしない。
+    fn update_notes<F>(&mut self, ids: &[ScoreNoteId], mut mutate: F) -> Result<bool>
+    where
+        F: FnMut(&ScoreNote, &mut NoteFields),
+    {
+        let mut cmds = Vec::new();
+        for id in ids {
+            let Some(old) = self.editor.score().note(*id).cloned() else {
+                continue;
+            };
+            let mut fields = NoteFields::from_note(&old);
+            let before = fields.clone();
+            mutate(&old, &mut fields);
+            if fields == before {
+                continue;
+            }
+            let updated = fields.build(*id).map_err(err)?;
+            cmds.push(ScoreCommand::UpdateNote(updated));
+        }
+        if cmds.is_empty() {
+            return Ok(false);
+        }
+        self.execute(ScoreCommand::Batch(cmds))?;
+        Ok(true)
+    }
+
+    /// 選択中の全音符（複数選択。無ければ primary のみ）に対して処理する IDs。
+    fn effective_selection(&self) -> Vec<ScoreNoteId> {
+        if self.selected_notes.is_empty() {
+            self.selected_note.into_iter().collect()
+        } else {
+            self.selected_notes.iter().copied().collect()
+        }
     }
 
     /// 選択中音符の音高を変更する。
@@ -706,14 +1087,212 @@ impl ScoreEditorState {
         })
     }
 
-    /// 選択中音符を削除する（Undo 可能）。
-    pub fn delete_selected(&mut self) -> Result<()> {
+    /// 選択中の音符群を段階（音名）単位で上下へ動かす（臨時記号は保持）。
+    /// MIDI 21..=108（ピアノ範囲）の外へ出る音符はその場に残す。
+    /// 1 回の呼び出しは 1 回の Undo/Redo 単位。移動したら true。
+    pub fn nudge_selected_pitch_steps(&mut self, delta_steps: i32) -> Result<bool> {
+        if delta_steps == 0 || self.effective_selection().is_empty() {
+            return Ok(false);
+        }
+        let ids = self.effective_selection();
+        self.update_notes(&ids, |old, f| {
+            if let ScoreElementKind::Note {
+                step,
+                alter_centi,
+                octave,
+                accidental,
+            } = old.kind()
+            {
+                let (nstep, noct) = shift_step(step, octave, delta_steps);
+                let cand = ScoreElementKind::Note {
+                    step: nstep,
+                    alter_centi,
+                    octave: noct,
+                    accidental,
+                };
+                if let Some(midi) = cand.midi_pitch()
+                    && (21..=108).contains(&midi)
+                {
+                    f.kind = cand;
+                    // 音高が変わるタイは意味を保てないため外す。
+                    f.tie_start = false;
+                    f.tie_stop = false;
+                }
+            }
+        })
+    }
+
+    /// 選択中の音符群を半音単位で移調する（シャープ綴りへ正規化）。
+    /// MIDI 21..=108 の外へ出る音符はその場に残す。
+    pub fn transpose_selected_semitones(&mut self, delta: i32) -> Result<bool> {
+        if delta == 0 || self.effective_selection().is_empty() {
+            return Ok(false);
+        }
+        let ids = self.effective_selection();
+        self.update_notes(&ids, |old, f| {
+            if let Some(midi) = old.kind().midi_pitch() {
+                let next = midi + delta;
+                if (21..=108).contains(&next) {
+                    let (step, octave, acc) = spell_sharp(next);
+                    f.kind = ScoreElementKind::Note {
+                        step,
+                        alter_centi: alter_centi_for(step, acc),
+                        octave,
+                        accidental: acc,
+                    };
+                    f.tie_start = false;
+                    f.tie_stop = false;
+                }
+            }
+        })
+    }
+
+    /// primary 音符をページ座標 y へ縦ドラッグし、音高（段階）を追随させる。
+    /// 五線の半間隔（staff_space/2）で段階換算し、選択中の全音符へ同じ段階を適用する。
+    /// （マウス移動イベントごとに呼ぶ増分API。1 回の呼び出しが 1 Undo 単位。）
+    pub fn drag_selected_to_page_y(&mut self, page_y: f64) -> Result<bool> {
         let id = self
             .selected_note
             .ok_or_else(|| "no note selected".to_string())?;
-        self.execute(ScoreCommand::RemoveNote(id))?;
-        self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
+        let Some(anchor) = self
+            .layout
+            .notes
+            .iter()
+            .find(|n| n.note_id == id && n.page == self.view.page)
+        else {
+            return Err("selected note is not laid out on the current page".into());
+        };
+        let half = (self.layout.options.staff_space * 0.5).max(0.1);
+        let steps = ((anchor.y - page_y) / half).round() as i32;
+        self.nudge_selected_pitch_steps(steps)
+    }
+
+    /// primary 音符のタイを切り替える。ON にした場合は同一小節・スタッフ・声部で
+    /// 終端に続く同一 MIDI 音高の音符へ tie_stop を付け、1 回の Undo 単位にする。
+    pub fn toggle_tie_selected(&mut self) -> Result<bool> {
+        let id = self
+            .selected_note
+            .ok_or_else(|| "no note selected".to_string())?;
+        let note = self
+            .editor
+            .score()
+            .note(id)
+            .cloned()
+            .ok_or_else(|| "selected note no longer exists".to_string())?;
+        if note.is_rest() {
+            return Err("cannot tie a rest".into());
+        }
+        let turning_on = !note.tie_start();
+        let mut updates: Vec<ScoreNoteId> = vec![id];
+        let mut succ: Option<ScoreNoteId> = None;
+        if turning_on {
+            // 同一小節に限らず、終端の絶対ティックに続く同一音高の音符（小節跨ぎ可）を探す。
+            let end_abs = self.absolute_tick(&note).map(|a| a + note.duration_ticks());
+            let part_id = self
+                .editor
+                .score()
+                .measure(note.measure_id())
+                .map(|m| m.part_id());
+            succ = self
+                .editor
+                .score()
+                .notes()
+                .find(|n| {
+                    n.id() != id
+                        && !n.is_chord_tone()
+                        && n.staff() == note.staff()
+                        && n.voice() == note.voice()
+                        && n.midi_pitch() == note.midi_pitch()
+                        && self
+                            .editor
+                            .score()
+                            .measure(n.measure_id())
+                            .map(|m| m.part_id())
+                            == part_id
+                        && Some(self.absolute_tick(n).unwrap_or(i64::MIN)) == end_abs
+                })
+                .map(|n| n.id());
+            if let Some(s) = succ {
+                updates.push(s);
+            }
+        }
+        let changed = self.update_notes(&updates, |old, f| {
+            if old.id() == id {
+                f.tie_start = turning_on;
+            }
+            if Some(old.id()) == succ {
+                f.tie_stop = turning_on;
+            }
+        })?;
+        Ok(changed)
+    }
+
+    /// 選択範囲の最初と最後の音符にスラー開始／終了を付け外しする（1 Undo 単位）。
+    /// 既に両方に付けられていれば外す。音符が 1 件でも開始・終了を付ける。
+    pub fn toggle_slur_selected(&mut self) -> Result<bool> {
+        let mut ids = self.effective_selection();
+        if ids.is_empty() {
+            return Err("no note selected".into());
+        }
+        // 譜面順（絶対ティック→ID）へ並べる。
+        let mut keyed: Vec<(i64, ScoreNoteId)> = Vec::new();
+        for id in &ids {
+            let n = self
+                .editor
+                .score()
+                .note(*id)
+                .ok_or_else(|| "selected note no longer exists".to_string())?;
+            keyed.push((self.absolute_tick(n).unwrap_or(0), *id));
+        }
+        keyed.sort();
+        ids = keyed.into_iter().map(|(_, id)| id).collect();
+        let first = ids[0];
+        let last = *ids.last().unwrap();
+        let first_slurs = self.editor.score().note(first).unwrap().slurs().to_vec();
+        let has_start = first_slurs
+            .iter()
+            .any(|s| s.kind == SlurKind::Start && s.number == 1);
+        let turning_on = !has_start;
+        let mut targets = vec![first];
+        if last != first {
+            targets.push(last);
+        }
+        self.update_notes(&targets, |old, f| {
+            f.slurs.retain(|s| s.number != 1);
+            if old.id() == first && turning_on {
+                f.slurs.push(SlurMark {
+                    number: 1,
+                    kind: SlurKind::Start,
+                });
+            }
+            if old.id() == last && turning_on {
+                f.slurs.push(SlurMark {
+                    number: 1,
+                    kind: SlurKind::Stop,
+                });
+            }
+        })
+    }
+
+    /// 選択中音符（複数選択時は全件）を削除する（Undo 可能）。
+    pub fn delete_selected(&mut self) -> Result<()> {
+        self.delete_selected_notes()?;
         Ok(())
+    }
+
+    /// 選択中の全音符を 1 回の Undo 単位で削除し、削除件数を返す。
+    pub fn delete_selected_notes(&mut self) -> Result<usize> {
+        let ids = self.effective_selection();
+        if ids.is_empty() {
+            return Err("no note selected".into());
+        }
+        let cmds: Vec<ScoreCommand> = ids.iter().map(|id| ScoreCommand::RemoveNote(*id)).collect();
+        self.execute(ScoreCommand::Batch(cmds))?;
+        {
+            let first = self.first_note_id();
+            self.set_primary_selection(first);
+        }
+        Ok(ids.len())
     }
 
     // ---- 表示（ページ・スクロール・ズーム・再生追従） ----
@@ -787,7 +1366,7 @@ impl ScoreEditorState {
             self.select_note(id)?;
             return Ok(Some(id));
         }
-        self.selected_note = None;
+        self.set_primary_selection(None);
         if let Some(measure) =
             crate::viewport::hit_test_measure(&self.layout, self.view.page, page_x, page_y).cloned()
         {
@@ -806,24 +1385,6 @@ impl ScoreEditorState {
             v = v.min(max);
         }
         v
-    }
-
-    fn set_selected_offset(&mut self, desired: i64) -> Result<bool> {
-        let id = self
-            .selected_note
-            .ok_or_else(|| "no note selected".to_string())?;
-        let note = self
-            .editor
-            .score()
-            .note(id)
-            .cloned()
-            .ok_or_else(|| "selected note no longer exists".to_string())?;
-        let target = self.clamp_offset(&note, desired);
-        if target == note.offset_ticks() {
-            return Ok(false);
-        }
-        self.update_selected(|f| f.offset_ticks = target)?;
-        Ok(true)
     }
 
     /// ドラッグ: 選択中音符をページ座標 x へ横移動する（16分グリッドへスナップ、
@@ -865,72 +1426,139 @@ impl ScoreEditorState {
         let start = starts.get(&measure_index).copied().unwrap_or(0);
         let abs_tick = crate::viewport::tick_at_measure_x(&measure_layout, page_x);
         let snapped = crate::viewport::snap_tick(abs_tick - start, PPQ / 4);
-        self.set_selected_offset(snapped)
-    }
-
-    /// 選択中音符をティック分だけ横移動する（Undo 可能）。
-    pub fn nudge_selected_offset(&mut self, delta_ticks: i64) -> Result<bool> {
-        let id = self
-            .selected_note
-            .ok_or_else(|| "no note selected".to_string())?;
+        // primary の移動量を複数選択の全音符へ適用する（単一選択時は従来通り）。
         let current = self
             .editor
             .score()
             .note(id)
             .map(|n| n.offset_ticks())
-            .ok_or_else(|| "selected note no longer exists".to_string())?;
-        self.set_selected_offset(current + delta_ticks)
+            .unwrap_or(0);
+        let delta = snapped - current;
+        if delta == 0 {
+            return Ok(false);
+        }
+        self.nudge_selected_offset(delta)
     }
 
-    // ---- コピー／ペースト（単一音符） ----
+    /// 選択中の全音符をティック分だけ横移動する（Undo 可能、複数選択時は一括）。
+    pub fn nudge_selected_offset(&mut self, delta_ticks: i64) -> Result<bool> {
+        let ids = self.effective_selection();
+        if ids.is_empty() {
+            return Err("no note selected".into());
+        }
+        let score = self.editor.score().clone();
+        let mut targets: std::collections::BTreeMap<ScoreNoteId, i64> =
+            std::collections::BTreeMap::new();
+        for id in &ids {
+            let note = score
+                .note(*id)
+                .ok_or_else(|| "selected note no longer exists".to_string())?;
+            targets.insert(*id, note.offset_ticks() + delta_ticks);
+        }
+        // clamp_offset は &self（現在のスコア）を参照するため、各音符ごとに求める。
+        let mut clamped: std::collections::BTreeMap<ScoreNoteId, i64> =
+            std::collections::BTreeMap::new();
+        for (id, desired) in &targets {
+            let note = self.editor.score().note(*id).unwrap();
+            clamped.insert(*id, self.clamp_offset(note, *desired));
+        }
+        self.update_notes(&ids, |old, f| {
+            if let Some(t) = clamped.get(&old.id()) {
+                f.offset_ticks = *t;
+            }
+        })
+    }
 
-    /// 選択中音符をクリップボードへコピーする（コピー元 ID を返す）。
+    // ---- コピー／ペースト（複数音符可） ----
+
+    /// 選択中の全音符をクリップボードへコピーする（primary の ID を返す）。
     pub fn copy_selected(&mut self) -> Result<ScoreNoteId> {
-        let id = self
+        let primary = self
             .selected_note
             .ok_or_else(|| "no note selected".to_string())?;
-        let note = self
-            .editor
-            .score()
-            .note(id)
-            .cloned()
-            .ok_or_else(|| "selected note no longer exists".to_string())?;
-        self.clipboard = Some(note);
-        Ok(id)
+        let ids = self.effective_selection();
+        let mut notes: Vec<(ScoreNote, i64)> = Vec::new();
+        for id in &ids {
+            let note = self
+                .editor
+                .score()
+                .note(*id)
+                .cloned()
+                .ok_or_else(|| "selected note no longer exists".to_string())?;
+            let abs = self.absolute_tick(&note).unwrap_or(note.offset_ticks());
+            notes.push((note, abs));
+        }
+        notes.sort_by_key(|(n, abs)| (*abs, n.id().as_u64()));
+        self.clipboard_notes = notes;
+        Ok(primary)
     }
 
     /// クリップボードに音符があるか。
     pub fn has_clipboard(&self) -> bool {
-        self.clipboard.is_some()
+        !self.clipboard_notes.is_empty()
+    }
+
+    /// クリップボードの音符群を入力カーソル位置へ相対配置で貼り付ける（Undo 可能）。
+    /// 新しい ID を採番し、タイ／ビーム／スラー／連符の記号は引き継がない。
+    /// 貼付けた音符が全て選択状態になり、新しい ID 列を返す。
+    /// 貼付け先が譜面の外にある場合は何も変更しない。
+    pub fn paste_selection(&mut self) -> Result<Vec<ScoreNoteId>> {
+        if self.clipboard_notes.is_empty() {
+            return Err("clipboard is empty".into());
+        }
+        let anchor_abs = self
+            .clipboard_notes
+            .iter()
+            .map(|(_, abs)| *abs)
+            .min()
+            .unwrap_or(0);
+        let cursor = self.cursor_tick;
+        let mut built: Vec<ScoreNote> = Vec::new();
+        let mut new_ids: Vec<ScoreNoteId> = Vec::new();
+        let mut max_end_rel: i64 = 0;
+        for (src, src_abs) in &self.clipboard_notes {
+            let target_abs = cursor + (src_abs - anchor_abs);
+            let src_part = self
+                .editor
+                .score()
+                .measure(src.measure_id())
+                .map(|m| m.part_id())
+                .or_else(|| self.active_part());
+            let part_id = src_part.ok_or_else(|| "score has no part".to_string())?;
+            let (measure_id, offset) = self
+                .measure_and_offset_at_for(part_id, target_abs)
+                .ok_or_else(|| "paste target is outside the score".to_string())?;
+            let new_id = self.editor.score().alloc_note_id();
+            let mut fields = NoteFields::from_note(src);
+            fields.measure_id = measure_id;
+            fields.offset_ticks = offset;
+            fields.is_chord_tone = false;
+            fields.tie_start = false;
+            fields.tie_stop = false;
+            fields.beams.clear();
+            fields.slurs.clear();
+            fields.tuplet_marks.clear();
+            let note = fields.build(new_id).map_err(err)?;
+            max_end_rel = max_end_rel.max(src_abs - anchor_abs + src.duration_ticks());
+            new_ids.push(new_id);
+            built.push(note);
+        }
+        let cmds: Vec<ScoreCommand> = built.into_iter().map(ScoreCommand::AddNote).collect();
+        self.execute(ScoreCommand::Batch(cmds))?;
+        self.set_selection(&new_ids);
+        self.cursor_tick = cursor + max_end_rel;
+        Ok(new_ids)
     }
 
     /// クリップボードの音符を入力カーソル位置へ貼り付ける（Undo 可能）。
+    /// 先頭の貼付け音符 ID を返す（従来の単一音符 API と互換）。
     /// 新しい ID を採番し、タイ／ビーム／スラー／連符の記号は引き継がない
     /// （貼り付け先で意味が壊れるため）。カーソルは貼付けた音符の終端へ進む。
     pub fn paste_at_cursor(&mut self) -> Result<ScoreNoteId> {
-        let src = self
-            .clipboard
-            .clone()
-            .ok_or_else(|| "clipboard is empty".to_string())?;
-        let (measure_id, offset) = self
-            .measure_and_offset_at(self.cursor_tick)
-            .ok_or_else(|| "cursor is outside the score".to_string())?;
-        let new_id = self.editor.score().alloc_note_id();
-        let mut fields = NoteFields::from_note(&src);
-        fields.measure_id = measure_id;
-        fields.offset_ticks = offset;
-        fields.is_chord_tone = false;
-        fields.tie_start = false;
-        fields.tie_stop = false;
-        fields.beams.clear();
-        fields.slurs.clear();
-        fields.tuplet_marks.clear();
-        let note = fields.build(new_id).map_err(err)?;
-        let duration = note.duration_ticks();
-        self.execute(ScoreCommand::AddNote(note))?;
-        self.selected_note = Some(new_id);
-        self.cursor_tick += duration;
-        Ok(new_id)
+        let ids = self.paste_selection()?;
+        ids.into_iter()
+            .next()
+            .ok_or_else(|| "clipboard is empty".to_string())
     }
 
     /// [`Self::paste_at_cursor`] の短い別名。
@@ -1100,7 +1728,10 @@ impl ScoreEditorState {
         }
         self.execute(ScoreCommand::Batch(cmds))?;
         if selected_in_removed {
-            self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
+            {
+                let first = self.first_note_id();
+                self.set_primary_selection(first);
+            }
         }
         Ok(())
     }
@@ -1195,7 +1826,7 @@ impl ScoreEditorState {
             text.push_str(&state.composition);
         }
         let id = state.note_id;
-        self.selected_note = Some(id);
+        self.set_primary_selection(Some(id));
         let text_clone = text.clone();
         let res = self.update_selected(|f| {
             f.lyrics = vec![Lyric {
@@ -1250,11 +1881,7 @@ impl ScoreEditorState {
             self.active_part = self.editor.score().parts().next().map(|p| p.id());
             self.active_staff = 1;
         }
-        if let Some(id) = self.selected_note
-            && self.editor.score().note(id).is_none()
-        {
-            self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
-        }
+        self.prune_selection();
         if let Some(lyric) = &self.lyric
             && self.editor.score().note(lyric.note_id).is_none()
         {
@@ -1453,7 +2080,10 @@ impl ScoreEditorState {
     /// プロジェクト読込で譜面を丸ごと差し替える（履歴は空に戻る）。
     pub fn replace_score_document(&mut self, score: Score) {
         self.editor = ScoreEditor::new(score);
-        self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
+        {
+            let first = self.first_note_id();
+            self.set_primary_selection(first);
+        }
         self.active_part = self.editor.score().parts().next().map(|p| p.id());
         self.active_staff = 1;
         self.active_voice = 1;
@@ -1472,7 +2102,10 @@ impl ScoreEditorState {
         let bpm = MicroBpm::from_bpm_f64(120.0).map_err(err)?;
         let _ = (sr, bpm);
         self.editor = ScoreEditor::new(score);
-        self.selected_note = self.editor.score().notes().map(|n| n.id()).next();
+        {
+            let first = self.first_note_id();
+            self.set_primary_selection(first);
+        }
         self.active_part = self.editor.score().parts().next().map(|p| p.id());
         self.active_staff = 1;
         self.active_voice = 1;
@@ -1490,10 +2123,16 @@ impl ScoreEditorState {
     // ---- ヘルパー ----
 
     fn measure_and_offset_at(&self, tick: i64) -> Option<(kss_score_model::MeasureId, i64)> {
+        let part_id = self.active_part()?;
+        self.measure_and_offset_at_for(part_id, tick)
+    }
+
+    fn measure_and_offset_at_for(
+        &self,
+        part_id: PartId,
+        tick: i64,
+    ) -> Option<(kss_score_model::MeasureId, i64)> {
         let score = self.editor.score();
-        let part_id = self
-            .active_part()
-            .or_else(|| score.parts().next().map(|p| p.id()))?;
         let measures = score.measures_of_part(part_id);
         let starts: std::collections::BTreeMap<u32, i64> =
             score.measure_start_ticks().into_iter().collect();
@@ -1514,6 +2153,47 @@ impl ScoreEditorState {
     }
 }
 
+const STEPS: [Step; 7] = [
+    Step::C,
+    Step::D,
+    Step::E,
+    Step::F,
+    Step::G,
+    Step::A,
+    Step::B,
+];
+
+/// 音名を段階単位でずらす（B→C でオクターブが上がる）。
+fn shift_step(step: Step, octave: i32, delta: i32) -> (Step, i32) {
+    let idx = STEPS.iter().position(|s| *s == step).unwrap_or(0) as i32;
+    let total = idx + delta;
+    let new_idx = total.rem_euclid(7);
+    let oct_delta = total.div_euclid(7);
+    (STEPS[new_idx as usize], octave + oct_delta)
+}
+
+/// MIDI 音高をシャープ綴り（C, C#, D, ...）へ変換する。
+fn spell_sharp(midi: i32) -> (Step, i32, Option<Accidental>) {
+    const SPELL: [(Step, Option<Accidental>); 12] = [
+        (Step::C, None),
+        (Step::C, Some(Accidental::Sharp)),
+        (Step::D, None),
+        (Step::D, Some(Accidental::Sharp)),
+        (Step::E, None),
+        (Step::F, None),
+        (Step::F, Some(Accidental::Sharp)),
+        (Step::G, None),
+        (Step::G, Some(Accidental::Sharp)),
+        (Step::A, None),
+        (Step::A, Some(Accidental::Sharp)),
+        (Step::B, None),
+    ];
+    let pc = midi.rem_euclid(12) as usize;
+    let octave = midi.div_euclid(12) - 1;
+    let (step, acc) = SPELL[pc];
+    (step, octave, acc)
+}
+
 fn alter_centi_for(_step: Step, accidental: Option<Accidental>) -> i32 {
     match accidental {
         None | Some(Accidental::Natural) => 0,
@@ -1529,6 +2209,7 @@ fn alter_centi_for(_step: Step, accidental: Option<Accidental>) -> i32 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
 struct NoteFields {
     measure_id: kss_score_model::MeasureId,
     staff: u32,

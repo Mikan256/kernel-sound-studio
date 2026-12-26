@@ -109,13 +109,37 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 
 ## 8. 音声エンジンとプラグインホスト
 
-根拠: [ADR-0007](decisions/0007-audio-engine-sfz-clap.md)、[ADR-0002](decisions/0002-compile-time-container-profiles-external-worker.md)
+根拠: [ADR-0007](decisions/0007-audio-engine-sfz-clap.md)、[ADR-0002](decisions/0002-compile-time-container-profiles-external-worker.md)、[ADR-0008](decisions/0008-sfz-playback-sfizz-render-worker.md)、[ADR-0009](decisions/0009-sfz-clap-worker-and-retro-pattern.md)
 
 - 共通エンジン（`kss-engine`）は GPUI 非依存のヘッドレス実装とし、WAV 入出力、非破壊トリム／フェード／ゲイン、決定論的オフラインレンダ、MIDI イベント／テンポ変換、サンプル正確なトランスポートを担います。ヘッドレスレンダ CLI（`kss-cli`）がその実行経路です。
-- SFZ 再生は T4 ではスパイクまででしたが、T13 で **外部 `sfizz_render` を別プロセスワーカーとする決定的オフライン SFZ 合成** をエンジンへ接続しました（[ADR-0008](decisions/0008-sfz-playback-sfizz-render-worker.md)）。`sfizz.clap` を外部 C++ ワーカーでロードする第 1 候補は、C++ ホストのビルド／配布・CLAP ヘッダ同梱・nightly 状態形式の制約から未統合であり、将来の差し替え経路として保持します。`libsfizz` は Rust ワークスペースへ直結しません（ADR-0007）。
+- SFZ 再生は T13 で **外部 `sfizz_render` を別プロセスワーカーとする決定的オフライン SFZ 合成** をエンジンへ接続しました（[ADR-0008](decisions/0008-sfz-playback-sfizz-render-worker.md)）。T19 で **実 `sfizz.clap` を外部 C++ ワーカー（`native/clap-worker/kss-clap-worker`、g++ のみでビルド可能、CLAP ヘッダ MIT 同梱）で別プロセスロードする経路** を追加し（[ADR-0009](decisions/0009-sfz-clap-worker-and-retro-pattern.md)）、統一レンダ `render_sfz_offline_ex` が CLAP を優先して `sfizz_render` へフォールバックします。ワーカーはレンダごとに子プロセス起動され、状態保存→復元・レイテンシ報告・クラッシュ時の明示エラーを担います。パス探索は `KSS_SFIZZ_CLAP`/`KSS_CLAP_WORKER` → 実行ファイル隣/`plugins/` です。`libsfizz` は Rust ワークスペースへ直結しません（ADR-0007）。
+- Retro のステップパターン（16 ステップ、ON/OFF・音高・ベロシティ、スナップショット Undo/Redo、ループ変換、ライブスケジュール変換）は `kss-container-retro::pattern` が持ち、Retro パネルのグリッドとコマンド経由で操作します。試聴は SFZ オフライン描画（CLAP 優先）で音を確認し、ライブ試聴キューへは簡易シンセ発音を投入します。パターンはプロジェクト v2 の `retro_settings.pattern` に保存します（欠落互換）。
 - プラグインホスト（`kss-plugin-host`）は CLAP 優先・プロセス隔離を基本とし、状態保存／復元、クラッシュ復旧、レイテンシ／PDC を担います。VST3 は SDK のライセンス方針が確定するまで製品同梱せず、CI では同じワーカー境界で動く決定的な参照モックで検証します。
 
-## 9. ライセンス方針
+### 8.1 DAW マルチトラック・タイムライン＋ミキサー（T17）
+
+- ヘッドレス状態は `kss-container-daw::timeline`（`DawState` 拡張）が持ち、GPUI 層（`kss-app::ui` の `DawTimelinePanel`／`DawMixerPanel`）は描画とポインタ操作だけを担います。矩形写像（`layout_timeline`）もヘッドレス側に置き、単体テスト可能にします。
+- 真実は `kss-core` の `Track`／`Clip`／`Region`／`Document` です。配置・移動（トラック間含む）・トリム（オフセット／長さ・右端ドラッグ）・分割・削除、トラック追加／削除／名前、音量（`gain_db`）／パン／ミュート／ソロ、マスターバス（`Document::master_gain_db`）はすべてコマンド経由で Undo/Redo 対象にします（`SetTrackMix`／`SetMasterGain`／`MoveRegion`／`SplitRegion` 等）。WAV／メディア取り込みは非破壊で、検証（形式・サンプルレート・チャンネル数・空でないこと）を失敗時は状態を変えずに行います。
+- オフライン・ミックス（`mix_buffer`／`mix_wav_bytes`／`export_mix_wav_file`）はエンジンの決定論的レンダに委ね、ミュート／ソロ・音量／パン・マスターを反映します。再生位置は共有トランスポートと同期し、プロジェクト保存（v2 JSON、v1 互換の既定値読込）へトラック mix とマスターが含まれます。
+- 残課題: ドラッグ先の重なり自動回避、クロスフェード編集 UI、オートメーション UI、パン law（等電力等）の選択肢、フェードのハンドル編集。ドラッグ移動・末尾トリム・ボタン経由の分割／トリム／削除は実装済みです。
+
+### 8.2 リアルタイム音声スレッド＋試聴（T18）
+
+- スレッド構成は従来どおり「UI → mpsc コマンド → ポンプスレッド（ブロックレンダ）→ SPSC リング → cpal コールバック（読むだけ）」です。T18 で追加したのは、UI／MIDI スレッドからポンプ側の試聴シンセへノートとパラメータを届けるロックフリー制御キュー（`kss-audio-output::live::ControlQueue`、事前確保の `AtomicU64` リング、CAS 予約＋原子的ストア、満杯時はドロップして詰まらせない）です。cpal コールバックはこのキューにも触らず、ロック・ヒープ割当なしの根拠は「コールバックは事前確保リングの読出しと、固定状態のフェード計算のみ」です。ポンプ側の試聴シンセも固定長ボイス配列で割当を行いません。
+- 試聴経路: すべての実時間音源は `ShellState::push_output_source` で `LiveAuditionSource` にラップされ、内側のタイムライン／音声編集／Score／Retro 再生へ、画面鍵盤（DAW／Retro の「画面鍵盤」パネル）と外部 MIDI 入力（`midir`、feature `midi-input`）のノートを重ねます。イベント適用とゲインランプはフレーム単位のためブロック分割に依存しません。MIDI 入力はデバイス不在・機能無効・`KSS_MIDI_INPUT=off` でも起動を継続し、状態ラベルだけを残します。試聴シンセは簡易正弦波です。T19 で SFZ 音そのものは CLAP ワーカー優先のオフライン描画経路（§8）から到達できるようになりましたが、ライブキューへの投入は簡易シンセ発音であり、SFZ の完全リアルタイム発音（長寿命ワーカー）は残課題です。
+- クリック抑制: ポンプ側 `Fader`（再生開始 512 フレームのフェードイン、停止・シーク・差し替え前の 512 フレームのフェードアウト後に遷移を実行）、ループ境界前後のマイクロフェード（64 フレーム）、およびリングフラッシュ世代番号を検知するコールバック側フェードイン（128 フレーム）を組み合わせます。シーク・差し替え時は即時性を優先してリングをフラッシュし、両側のフェードインで不連続を抑えます。停止時はフラッシュせずフェードアウト末尾をリングに残します。`KSS_AUDIO_OUTPUT=null` でも同じポンプ／フェード経路を通ります。
+- 残課題: SFZ の完全リアルタイム化（長寿命 CLAP ワーカー。通常のノード再生/パターン試聴は CLAP 優先オフライン描画で到達）、コンピュータキーボードからの演奏（現状は画面鍵盤と外部 MIDI のみ）、画面鍵盤のオクターブ移動（現状 MIDI 48〜72 固定）、実 MIDI デバイスでの接続・発音確認、ループフェード適用範囲がブロック境界を跨ぐ場合に境界を含むブロック内だけへ適用される点、内側エンジン（`MidiSynth`）のノートオフにリリースランプが無い点（試聴シンセ側には有り）等。
+
+## 9. 配布・回帰検証・性能ベースライン（T22）
+
+根拠: [ADR-0010](decisions/0010-distribution-and-sfizz-bundling.md)、詳細は [配布](distribution.md) / [パフォーマンス](performance.md) / [手動検証チェックリスト](manual-checklist.md)
+
+- 配布物は `scripts/package.sh` が生成します（Linux tar.gz、任意で AppImage、Windows ZIP）。`.github/workflows/release.yml` はタグ push（`v*`）または `workflow_dispatch` で両 OS の成果物をビルドしてアップロードし、タグ時は GitHub Release へ添付します。既存 CI（fmt / clippy / test / Verovio オラクル）は不変です。
+- sfizz バイナリ（`sfizz_render` / `sfizz.clap`）はリポジトリへコミットせず、パッケージング時に取得できた場合のみ BSD-2-Clause ライセンスと一緒に同梱します。取得できない場合は SKIP を明示して継続します。`kss-clap-worker` は `native/clap-worker/build.sh`（g++ のみ）で都度ソースビルドします。Windows 向けワーカーは未整備です。
+- ヘッドレス Wayland 回帰は `scripts/screenshot-wayland.sh`（weston headless＋grim、ソフトウェアレンダリング）が担当し、ツールが無い環境では理由付きでスキップします。CI の `wayland-screenshot` ジョブは `continue-on-error` で、成果物をアップロードします。
+- 性能ベースラインは `scripts/perf-baseline.sh` がスモークの `startup+smoke elapsed` / `peak_rss` / `latency` を集計し、緩めの閾値（既定 1.5 倍）でレポート／任意で退行チェックを行います。Wayland 実機の目視・IME・マウス、実オーディオ聴取、Windows 実機、MuseScore オラクル、sfizz 実機の確認は [手動検証チェックリスト](manual-checklist.md) に残します。
+
+## 10. ライセンス方針
 
 根拠: [ADR-0006](decisions/0006-licensing.md)
 

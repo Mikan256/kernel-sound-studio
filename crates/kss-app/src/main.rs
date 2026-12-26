@@ -175,6 +175,12 @@ fn run_smoke(profile: ProfileId) -> i32 {
         return 1;
     }
     if state.daw_state().is_some()
+        && let Err(e) = run_timeline_smoke(&mut state)
+    {
+        eprintln!("[kss-smoke] timeline/mixer failed ({e})");
+        return 1;
+    }
+    if state.daw_state().is_some()
         && let Err(e) = run_daw_smoke(&mut state)
     {
         eprintln!("[kss-smoke] daw failed ({e})");
@@ -231,8 +237,113 @@ fn run_realtime_smoke(state: &mut ShellState) -> Result<(), String> {
     }
     state.execute_command("transport.stop")?;
     let end_position = state.host().transport().position.get();
+    // 画面鍵盤のライブ試聴（押下→ポンプ側で発音公開→離す）と MIDI 状態確認。
+    // MIDI 不在・機能無効でもスモークは継続する。
+    state.keyboard_press(60, 100)?;
+    if !state.keyboard().is_pressed(60) {
+        state.keyboard_release_all();
+        state.detach_audio_output();
+        return Err("keyboard press was not registered".into());
+    }
+    {
+        let kstart = Instant::now();
+        while !state.live_active_notes().contains(&60) {
+            state.tick_preview(0)?;
+            if kstart.elapsed() > std::time::Duration::from_secs(2) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let audition_active = state.live_active_notes().contains(&60);
+    state.keyboard_release(60)?;
+    let midi_status = state.try_start_midi_input();
+    state.set_live_gain_db(-6.0)?;
+    state.set_live_gain_db(0.0)?;
     state.detach_audio_output();
     println!("[kss-smoke] realtime output kind={kind} position={end_position} advanced={advanced}");
+    println!("[kss-smoke] keyboard audition active60={audition_active} (midi: {midi_status})");
+    if !audition_active {
+        return Err("keyboard audition note did not reach the pump".into());
+    }
+    Ok(())
+}
+
+/// DAW タイムライン＋ミキサーのヘッドレス・スモーク:
+/// 2 トラック配置 → ミックス → WAV 再読込一致 → 分割/Undo を一巡させる。
+fn run_timeline_smoke(state: &mut ShellState) -> Result<(), String> {
+    use kss_core::SamplePos;
+    use kss_engine::{AudioBuffer, decode_wav, encode_wav_pcm16};
+
+    fn constant_wav(value: f32, frames: usize) -> Vec<u8> {
+        let mut buf = AudioBuffer::new(48_000, 1, frames).unwrap();
+        buf.samples_mut().fill(value);
+        encode_wav_pcm16(&buf)
+    }
+
+    println!("[kss-smoke] timeline: two-track mix -> wav reload -> split/undo");
+    let (track_count, region_count, frames) = {
+        let daw = state.daw_state_mut().ok_or("daw not initialized")?;
+        let t1 = daw.add_track("Smoke Left")?;
+        daw.import_wav_bytes_into_track(
+            t1,
+            "smoke-left.wav",
+            constant_wav(0.5, 480),
+            None,
+            SamplePos::ZERO,
+        )?;
+        let r2 =
+            daw.import_wav_new_track("smoke-right.wav", constant_wav(-0.25, 480), SamplePos::ZERO)?;
+        let t2 = daw
+            .document()
+            .region(r2)
+            .ok_or("region missing")?
+            .track_id();
+        daw.set_track_mix(t1, -6.020_599_913_279_624, -1.0)?;
+        daw.set_track_mix(t2, 0.0, 1.0)?;
+        daw.set_master_gain(-6.020_599_913_279_624)?;
+        let mix = daw.mix_buffer()?;
+        let wav = daw.mix_wav_bytes()?;
+        let decoded = decode_wav(&wav).map_err(|e| format!("decode mix: {e}"))?;
+        if decoded.frames() != mix.frames() || decoded.channels() != 2 {
+            return Err(format!(
+                "mix reload mismatch: frames {} vs {}, channels {}",
+                decoded.frames(),
+                mix.frames(),
+                decoded.channels()
+            ));
+        }
+        // 左は 0.125、右は -0.125 が再読込でも保たれる。
+        for f in [0usize, 240] {
+            if (decoded.sample(f, 0) - 0.125).abs() > 2.0 / 32_768.0
+                || (decoded.sample(f, 1) + 0.125).abs() > 2.0 / 32_768.0
+            {
+                return Err(format!(
+                    "mix reload sample mismatch at frame {f}: L={} R={}",
+                    decoded.sample(f, 0),
+                    decoded.sample(f, 1)
+                ));
+            }
+        }
+        let new_id = daw.split_region(daw.timeline_regions()[0].id, SamplePos(240))?;
+        let after_split = daw.timeline_regions().len();
+        daw.undo()?;
+        if daw.timeline_regions().len() != after_split - 1 {
+            return Err("timeline split undo did not restore region count".into());
+        }
+        // 分割でできた右リージョンは Undo で消えている。
+        if daw.document().region(new_id).is_some() {
+            return Err("timeline split undo kept right region".into());
+        }
+        (
+            daw.document().track_count(),
+            daw.timeline_regions().len(),
+            mix.frames(),
+        )
+    };
+    println!(
+        "[kss-smoke] timeline tracks={track_count} regions={region_count} mix_frames={frames}"
+    );
     Ok(())
 }
 
@@ -299,6 +410,45 @@ fn run_daw_smoke(state: &mut ShellState) -> Result<(), String> {
             .unwrap_or(0),
         latency
     );
+    // v2 永続化: SFZ パス・ビット低減・プラグイン状態が保存→再起動想定→復元される。
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "kss-daw-persist-smoke-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e}"))?;
+        let sfz = dir.join("smoke.sfz");
+        std::fs::write(&sfz, "<region> sample=x.wav\n").map_err(|e| format!("write sfz: {e}"))?;
+        state.set_daw_sfz_file(&sfz)?;
+        state.execute_command("daw.toggle_bit_reduction")?;
+        let text = kss_app::project::project_to_json_string(state)?;
+        let mut fresh = ShellState::new(ProfileId::Daw)?;
+        fresh.load_project_str(&text, Some(&dir))?;
+        let fresh_sfz = fresh
+            .daw_state()
+            .and_then(|d| d.sfz_path())
+            .map(|p| p.to_path_buf());
+        let expected_sfz = std::fs::canonicalize(&sfz).unwrap_or(sfz.clone());
+        if fresh_sfz.as_deref() != Some(expected_sfz.as_path()) {
+            return Err(format!(
+                "daw v2 sfz path not restored: {fresh_sfz:?} != {expected_sfz:?}"
+            ));
+        }
+        if fresh.daw_state().and_then(|d| d.bit_reduction()).is_none() {
+            return Err("daw v2 bit reduction not restored".into());
+        }
+        if fresh.daw_state().map(|d| d.plugin_chain().len()) != Some(1) {
+            return Err("daw v2 plugin chain not restored".into());
+        }
+        println!("[kss-smoke] daw v2 persistence round-trip ok (sfz/bit-reduction/plugin)");
+        state.clear_daw_sfz()?;
+        state.execute_command("daw.toggle_bit_reduction")?;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     // 後続の実時間スモークが音声編集のデモ音源へフォールバックできるようノートを片付ける。
     while let Some(first) = state
         .daw_state()
@@ -373,8 +523,29 @@ fn run_retro_smoke(state: &mut ShellState) -> Result<(), String> {
         .and_then(|r| r.bit_reduction())
         .ok_or_else(|| "retro.toggle_bit_reduction did not enable FX".to_string())?;
 
-    match kss_engine::resolve_sfizz_render() {
-        Ok(exe) => {
+    // パターン編集（SFZ 無しで可能）: toggle -> undo/redo -> クリア往復。
+    state.execute_command("retro.pattern_toggle.0")?;
+    state.execute_command("retro.pattern_toggle.4")?;
+    state.execute_command("retro.pattern_note_up")?;
+    state.execute_command("retro.pattern_velocity_up")?;
+    let pat = state
+        .retro_state()
+        .map(|r| r.pattern().clone())
+        .ok_or_else(|| "retro container not initialized".to_string())?;
+    if !pat.step(0).map(|s| s.on).unwrap_or(false) || pat.step(4).map(|s| s.on) != Some(true) {
+        return Err("retro pattern toggle did not enable steps 0/4".into());
+    }
+    state.execute_command("retro.pattern_undo")?; // velocity 戻し
+    state.execute_command("retro.pattern_redo")?;
+    println!("[kss-smoke] retro pattern edit/undo/redo ok");
+
+    match (
+        kss_engine::resolve_sfizz_render(),
+        kss_engine::resolve_sfizz_clap(),
+        kss_engine::resolve_clap_worker(),
+    ) {
+        (render, clap, worker) if render.is_ok() || (clap.is_ok() && worker.is_ok()) => {
+            let exe = render.unwrap_or_else(|_| clap.unwrap());
             let dir = std::env::temp_dir().join(format!(
                 "kss-retro-smoke-{}-{}",
                 std::process::id(),
@@ -414,6 +585,50 @@ fn run_retro_smoke(state: &mut ShellState) -> Result<(), String> {
                 exe.display()
             );
 
+            // パターン試聴（CLAP 優先レンダ）＋ライブキュー投入まで確認。
+            let preview_label = state.execute_command("retro.pattern_preview")?;
+            println!("[kss-smoke] retro pattern preview: {preview_label}");
+            if !preview_label.contains("sfizz") {
+                return Err(format!(
+                    "unexpected pattern preview backend: {preview_label}"
+                ));
+            }
+
+            // v2 永続化: SFZ パス・ビット低減が保存→再起動想定→復元される。
+            {
+                let text = kss_app::project::project_to_json_string(state)?;
+                let mut fresh = ShellState::new(ProfileId::Retro)?;
+                fresh.load_project_str(&text, Some(&dir))?;
+                let fresh_sfz = fresh
+                    .retro_state()
+                    .and_then(|r| r.sfz_path())
+                    .map(|p| p.to_path_buf());
+                let expected_sfz = std::fs::canonicalize(&sfz).unwrap_or(sfz.clone());
+                if fresh_sfz.as_deref() != Some(expected_sfz.as_path()) {
+                    return Err(format!(
+                        "retro v2 sfz path not restored: {fresh_sfz:?} != {expected_sfz:?}"
+                    ));
+                }
+                if fresh
+                    .retro_state()
+                    .and_then(|r| r.bit_reduction())
+                    .is_none()
+                {
+                    return Err("retro v2 bit reduction not restored".into());
+                }
+                let fresh_pat_on = fresh
+                    .retro_state()
+                    .and_then(|r| r.pattern().step(0))
+                    .map(|s| s.on)
+                    .unwrap_or(false);
+                if !fresh_pat_on {
+                    return Err("retro v2 pattern step0 not restored".into());
+                }
+                println!(
+                    "[kss-smoke] retro v2 persistence round-trip ok (sfz/bit-reduction/pattern)"
+                );
+            }
+
             // Null 出力経由の再生で位置が進むことまで確認。
             state.attach_audio_output(kss_audio_output::RealTimeOutput::new_null());
             state.execute_command("transport.play")?;
@@ -435,8 +650,10 @@ fn run_retro_smoke(state: &mut ShellState) -> Result<(), String> {
             state.clear_retro_sfz()?;
             let _ = std::fs::remove_dir_all(&dir);
         }
-        Err(e) => {
-            println!("[kss-smoke] retro sfizz render skipped (environment-dependent): {e}");
+        _ => {
+            println!(
+                "[kss-smoke] retro sfizz render skipped (environment-dependent): no sfizz_render and no sfizz.clap/kss-clap-worker"
+            );
         }
     }
 
@@ -661,6 +878,20 @@ fn main() {
                 return;
             }
         };
+        // 自動保存を有効化し、前回の自動保存があれば復旧する（起動時復旧）。
+        // 復旧に失敗しても初期状態で起動を続ける（編集中の状態は壊さない）。
+        if let Some(path) = shell_state.enable_default_autosave() {
+            eprintln!("[kss] autosave: {}", path.display());
+        }
+        match shell_state.recover_autosave_if_present() {
+            Ok(Some(report)) => {
+                eprintln!("[kss] autosave recovered ({})", report.summary());
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("[kss] autosave recovery failed; starting fresh ({e})");
+            }
+        }
         // 実時間オーディオ出力（cpal 既定デバイス、無ければ Null）。
         // KSS_AUDIO_OUTPUT=off の場合は接続せずバッファプレビューで動く。
         let output_env = std::env::var("KSS_AUDIO_OUTPUT").unwrap_or_default();
@@ -669,6 +900,9 @@ fn main() {
             if let Some(kind) = shell_state.audio_output_kind() {
                 eprintln!("[kss] audio output: {}", kind.label());
             }
+            // 外部 MIDI キーボード入力（任意）。不在・失敗でも起動を継続する。
+            let midi_status = shell_state.try_start_midi_input();
+            eprintln!("[kss] midi input: {midi_status}");
         }
         let state: SharedState = Rc::new(RefCell::new(shell_state));
 

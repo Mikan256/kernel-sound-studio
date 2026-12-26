@@ -4,13 +4,21 @@
 //! コンテナの遅延初期化、コマンド／ショートカットのルーティング、
 //! 共有選択・トランスポートの同期。GPUI の描画は [`ui`] モジュールが担う。
 
+pub mod keyboard;
 pub mod project;
 pub mod ui;
 
+pub use keyboard::{KeyRect, KeyboardKey, ScreenKeyboard, layout_keyboard, note_name};
+
 use std::fmt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use kss_audio_editor::{AudioEditorContainer, AudioEditorState};
-use kss_audio_output::{BlockSource, OutputKind, OutputSnapshot, RealTimeOutput};
+use kss_audio_output::{
+    BlockSource, LiveHandle, MidiInputSession, OutputKind, OutputSnapshot, RealTimeOutput,
+    schedule_pattern_events, try_start_midi_input as try_start_external_midi_input,
+};
 use kss_container_api::{
     AUDIO_EDITOR, ContainerHost, ContainerId, DAW_EDITOR, ProfileId, RETRO_EDITOR, SCORE_EDITOR,
     Selection, ThemeRef, TransportSnapshot,
@@ -107,6 +115,35 @@ pub struct ShellState {
     output: Option<RealTimeOutput>,
     output_source: Option<OutputSourceKind>,
     last_output_position: i64,
+    /// 画面鍵盤の押下状態。
+    keyboard: ScreenKeyboard,
+    /// ライブ試聴ハンドル（出力接続時のみ有効）。
+    live_handle: Option<LiveHandle>,
+    /// ライブバス音量（dB。音源差し替え時にも再適用する）。
+    live_gain_db: f64,
+    /// 外部 MIDI 入力セッション（接続時のみ）。
+    midi_session: Option<MidiInputSession>,
+    /// 外部 MIDI 入力の状態ラベル（起動継続のための表示用）。
+    midi_status: String,
+    /// 現在のプロジェクトの保存先（未保存なら `None`）。
+    project_path: Option<PathBuf>,
+    /// 最後にプロジェクトへ保存/読込した時点の内容指紋。`None` は未保存扱い
+    /// （自動保存からの復旧直後など）。
+    saved_fingerprint: Option<String>,
+    /// 自動保存ファイルのパス（未設定なら自動保存しない）。
+    autosave_path: Option<PathBuf>,
+    /// 自動保存の間隔（編集検知後の猶予）。
+    autosave_interval: Duration,
+    /// 直近の自動保存時刻。
+    last_autosave_at: Option<Instant>,
+    /// 未保存の編集を初めて検知した時刻（自動保存の起算点）。
+    dirty_since: Option<Instant>,
+    /// `note_edit` 等で検知した未保存ヒント（表示用。権威判定は指紋比較）。
+    edit_hint_dirty: bool,
+    /// 未保存確認（終了ダイアログ）を表示中か。
+    exit_confirmation_pending: bool,
+    /// 未保存確認を経て強制終了が確定したか（ウィンドウ終了許可用）。
+    force_exit: bool,
 }
 
 impl ShellState {
@@ -125,6 +162,20 @@ impl ShellState {
             output: None,
             output_source: None,
             last_output_position: 0,
+            keyboard: ScreenKeyboard::new(),
+            live_handle: None,
+            live_gain_db: 0.0,
+            midi_session: None,
+            midi_status: "midi: not started".to_string(),
+            project_path: None,
+            saved_fingerprint: None,
+            autosave_path: None,
+            autosave_interval: project::DEFAULT_AUTOSAVE_INTERVAL,
+            last_autosave_at: None,
+            dirty_since: None,
+            edit_hint_dirty: false,
+            exit_confirmation_pending: false,
+            force_exit: false,
         }
     }
 
@@ -161,6 +212,10 @@ impl ShellState {
         }
         self.output_source = None;
         self.last_output_position = 0;
+        let _ = self.keyboard.release_all();
+        if let Some(handle) = &self.live_handle {
+            handle.all_notes_off(0);
+        }
         self.host
             .activate_profile(profile)
             .map_err(|e| e.to_string())?;
@@ -169,6 +224,15 @@ impl ShellState {
             .map_err(|e| e.to_string())?;
         self.daw_saved_plugin_states = 0;
         self.sync_from_audio();
+        // プロファイル切替で作り直した初期状態を「保存済み」基準にする
+        // （従来どおり切替自体は未保存確認の対象にしない）。
+        self.project_path = None;
+        self.saved_fingerprint = Some(self.content_fingerprint());
+        self.dirty_since = None;
+        self.last_autosave_at = None;
+        self.edit_hint_dirty = false;
+        self.exit_confirmation_pending = false;
+        self.force_exit = false;
         Ok(())
     }
 
@@ -263,7 +327,12 @@ impl ShellState {
 
     /// 実時間オーディオ出力を接続する（未接続時は従来のバッファプレビュー）。
     pub fn attach_audio_output(&mut self, output: RealTimeOutput) {
+        let handle = output.live_handle();
+        if self.live_gain_db != 0.0 {
+            let _ = handle.set_master_gain_db(self.live_gain_db);
+        }
         self.output = Some(output);
+        self.live_handle = Some(handle);
     }
 
     /// 実時間オーディオ出力を外して返す（再生は停止する）。
@@ -274,6 +343,9 @@ impl ShellState {
         }
         self.output_source = None;
         self.last_output_position = 0;
+        self.midi_session = None;
+        self.live_handle = None;
+        let _ = self.keyboard.release_all();
         self.output.take()
     }
 
@@ -319,10 +391,21 @@ impl ShellState {
             Some(out) => out.snapshot(),
             None => return Ok(()),
         };
+        let daw_has_audio = self
+            .daw_state()
+            .map(|d| {
+                d.document().regions().any(|r| {
+                    d.document()
+                        .clip(r.clip_id())
+                        .is_some_and(|c| matches!(c.kind(), kss_core::ClipKind::Audio { .. }))
+                })
+            })
+            .unwrap_or(false);
         let daw_has_notes = self
             .daw_state()
             .map(|d| !d.notes().is_empty())
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || daw_has_audio;
         let retro_has_notes = self
             .retro_state()
             .map(|r| !r.notes().is_empty())
@@ -367,6 +450,19 @@ impl ShellState {
         } else if autoplay {
             source.play();
         }
+        // ライブ試聴（画面鍵盤・外部 MIDI）を重ねる。
+        // 試聴シンセは簡易音源であり、SFZ の完全リアルタイム発音（T19）までの
+        // 即時試聴経路として扱う（既存の SFZ オフライン経路は不変）。
+        let source = match &self.output {
+            Some(out) => {
+                let handle = out.live_handle();
+                if self.live_gain_db != 0.0 {
+                    let _ = handle.set_master_gain_db(self.live_gain_db);
+                }
+                handle.wrap_source(source)
+            }
+            None => source,
+        };
         if let Some(out) = &self.output {
             out.set_source(source);
         }
@@ -417,6 +513,7 @@ impl ShellState {
             .daw_state_mut()
             .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
         state.set_sfz_path(path)?;
+        self.note_edit(Instant::now());
         self.refresh_output_source_forced();
         Ok(format!("DAW SFZ 音源: {}", path.display()))
     }
@@ -427,6 +524,7 @@ impl ShellState {
             .daw_state_mut()
             .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
         state.clear_sfz_path();
+        self.note_edit(Instant::now());
         self.refresh_output_source_forced();
         Ok("DAW SFZ 音源を解除しました".into())
     }
@@ -437,8 +535,98 @@ impl ShellState {
             .retro_state_mut()
             .ok_or_else(|| "Retro コンテナが初期化されていません".to_string())?;
         state.set_sfz_path(path)?;
+        self.note_edit(Instant::now());
         self.refresh_output_source_forced();
         Ok(format!("Retro SFZ 音源: {}", path.display()))
+    }
+
+    /// Retro パターンの指定ステップを反転し、選択ステップにする。
+    pub fn retro_pattern_toggle(&mut self, index: usize) -> Result<String> {
+        let state = self
+            .retro_state_mut()
+            .ok_or_else(|| "Retro コンテナが初期化されていません".to_string())?;
+        let on = state.pattern_toggle(index)?;
+        state.set_pattern_selected_step(index)?;
+        self.note_edit(Instant::now());
+        Ok(format!(
+            "パターン ステップ {} {}",
+            index + 1,
+            if on { "ON" } else { "OFF" }
+        ))
+    }
+
+    /// 選択中パターンステップのノート番号を増減する（Undo 対象）。
+    pub fn retro_pattern_nudge_note(&mut self, delta: i16) -> Result<String> {
+        let state = self
+            .retro_state_mut()
+            .ok_or_else(|| "Retro コンテナが初期化されていません".to_string())?;
+        let index = state.pattern_selected_step();
+        let current = state
+            .pattern()
+            .step(index)
+            .ok_or_else(|| format!("pattern step {index} not found"))?
+            .note as i16;
+        let next = (current + delta).clamp(0, 127) as u8;
+        state.pattern_set_note(index, next)?;
+        self.note_edit(Instant::now());
+        Ok(format!("パターン ステップ {} ノート {}", index + 1, next))
+    }
+
+    /// 選択中パターンステップのベロシティを増減する（Undo 対象）。
+    pub fn retro_pattern_nudge_velocity(&mut self, delta: i16) -> Result<String> {
+        let state = self
+            .retro_state_mut()
+            .ok_or_else(|| "Retro コンテナが初期化されていません".to_string())?;
+        let index = state.pattern_selected_step();
+        let current = state
+            .pattern()
+            .step(index)
+            .ok_or_else(|| format!("pattern step {index} not found"))?
+            .velocity as i16;
+        let next = (current + delta).clamp(1, 127) as u8;
+        state.pattern_set_velocity(index, next)?;
+        self.note_edit(Instant::now());
+        Ok(format!(
+            "パターン ステップ {} ベロシティ {}",
+            index + 1,
+            next
+        ))
+    }
+
+    /// Retro パターンを SFZ 音源で試聴レンダし、ライブキューへも投入する。
+    ///
+    /// SFZ 音そのものは CLAP ワーカー優先のオフラインレンダで検証し、
+    /// ライブ試聴キューへの投入は簡易シンセ発音として行う（ADR-0009）。
+    /// ライブハンドル未接続時は投入 0 件として報告する（エラーにはしない）。
+    pub fn retro_pattern_preview(&mut self, loops: usize) -> Result<String> {
+        let (outcome, schedule) = {
+            let state = self
+                .retro_state()
+                .ok_or_else(|| "Retro コンテナが初期化されていません".to_string())?;
+            let outcome = state.render_pattern_preview_outcome(loops)?;
+            let schedule: Vec<(u32, u8, u8)> = state
+                .pattern_live_schedule(loops)
+                .iter()
+                .map(|e| (e.offset_frames, e.note, e.velocity))
+                .collect();
+            (outcome, schedule)
+        };
+        let peak = outcome
+            .buffer
+            .samples()
+            .iter()
+            .fold(0.0f32, |a, s| a.max(s.abs()));
+        let pushed = match &self.live_handle {
+            Some(handle) => schedule_pattern_events(handle, &schedule),
+            None => 0,
+        };
+        Ok(format!(
+            "パターン試聴 {} ループ: {} / peak {:.6} / ライブ投入 {} 件",
+            loops.max(1),
+            outcome.backend.label(),
+            peak,
+            pushed
+        ))
     }
 
     /// Retro の SFZ 音源設定を解除する。
@@ -447,6 +635,7 @@ impl ShellState {
             .retro_state_mut()
             .ok_or_else(|| "Retro コンテナが初期化されていません".to_string())?;
         state.clear_sfz_path();
+        self.note_edit(Instant::now());
         self.refresh_output_source_forced();
         Ok("Retro SFZ 音源を解除しました".into())
     }
@@ -490,6 +679,111 @@ impl ShellState {
         Ok(())
     }
 
+    /// 画面鍵盤の状態。
+    pub fn keyboard(&self) -> &ScreenKeyboard {
+        &self.keyboard
+    }
+
+    /// 画面鍵盤を押す（ライブ試聴で即時発音する）。
+    ///
+    /// 実時間出力が未接続の場合は押下状態だけを保持する。
+    /// `velocity` が 0 の場合はノートオフとして扱う。
+    pub fn keyboard_press(&mut self, note: u8, velocity: u8) -> Result<String> {
+        if note > 127 {
+            return Err(format!("MIDI note out of range: {note}"));
+        }
+        if velocity == 0 {
+            return self.keyboard_release(note);
+        }
+        // 出力はあるが音源が未接続なら、先に試聴可能な音源を接続する。
+        if self.output.is_some() && self.output_source.is_none() {
+            let _ = self.push_output_source(false);
+        }
+        if !self.keyboard.press(note) && !self.keyboard.contains(note) {
+            return Err(format!("note {note} is outside the on-screen keyboard"));
+        }
+        if let Some(handle) = &self.live_handle {
+            handle.note_on(note, velocity, 0);
+        }
+        Ok(format!("鍵盤 {} ON (vel {})", note_name(note), velocity))
+    }
+
+    /// 画面鍵盤を離す。
+    pub fn keyboard_release(&mut self, note: u8) -> Result<String> {
+        if note > 127 {
+            return Err(format!("MIDI note out of range: {note}"));
+        }
+        self.keyboard.release(note);
+        if let Some(handle) = &self.live_handle {
+            handle.note_off(note, 0);
+        }
+        Ok(format!("鍵盤 {} OFF", note_name(note)))
+    }
+
+    /// 押下中の全鍵を離す。
+    pub fn keyboard_release_all(&mut self) -> Vec<u8> {
+        let released = self.keyboard.release_all();
+        if let Some(handle) = &self.live_handle {
+            handle.all_notes_off(0);
+        }
+        released
+    }
+
+    /// ライブ試聴バスの音量を設定する（dB、-60..=+24）。
+    pub fn set_live_gain_db(&mut self, gain_db: f64) -> Result<String> {
+        let gain_db = gain_db.clamp(-60.0, 24.0);
+        self.live_gain_db = gain_db;
+        if let Some(handle) = &self.live_handle {
+            handle.set_master_gain_db(gain_db);
+        }
+        Ok(format!("ライブ音量 {gain_db:.1} dB"))
+    }
+
+    /// 現在のライブバス音量（dB）。
+    pub fn live_gain_db(&self) -> f64 {
+        self.live_gain_db
+    }
+
+    /// 現在発音中の試聴ノート（ポンプ側の公開マスク）。
+    pub fn live_active_notes(&self) -> Vec<u8> {
+        match &self.live_handle {
+            Some(handle) => handle.active_notes(),
+            None => Vec::new(),
+        }
+    }
+
+    /// 外部 MIDI 入力を試行接続する。
+    ///
+    /// デバイス不在・機能無効・出力未接続でもエラーにせず、状態ラベルを
+    /// 返して起動を継続する。`KSS_MIDI_INPUT=off` で明示無効化できる。
+    pub fn try_start_midi_input(&mut self) -> String {
+        if self.midi_session.is_some() {
+            return self.midi_status.clone();
+        }
+        if std::env::var("KSS_MIDI_INPUT").is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+            self.midi_status = "midi disabled (KSS_MIDI_INPUT=off)".to_string();
+            return self.midi_status.clone();
+        }
+        let Some(handle) = self.live_handle.clone() else {
+            self.midi_status = "midi unavailable (live audio output not attached)".to_string();
+            return self.midi_status.clone();
+        };
+        let (status, session) = try_start_external_midi_input(&handle);
+        self.midi_status = status.label();
+        self.midi_session = session;
+        self.midi_status.clone()
+    }
+
+    /// 外部 MIDI 入力の状態ラベル。
+    pub fn midi_input_status(&self) -> &str {
+        &self.midi_status
+    }
+
+    /// 外部 MIDI 入力セッションを閉じる。
+    pub fn stop_midi_input(&mut self) {
+        self.midi_session = None;
+    }
+
     /// コマンドを実行する（コマンドバス）。
     ///
     /// 対応するコンテナが現在のプロファイルで初期化済みの場合にだけ
@@ -515,26 +809,55 @@ impl ShellState {
                     | "score.remove_measure"
                     | "score.nudge_left"
                     | "score.nudge_right"
+                    | "score.move_part_up"
+                    | "score.move_part_down"
+                    | "score.toggle_tie"
+                    | "score.toggle_slur"
+                    | "score.pitch_up"
+                    | "score.pitch_down"
+                    | "daw.add_track"
+                    | "daw.delete_track"
+                    | "daw.toggle_mute"
+                    | "daw.toggle_solo"
+                    | "daw.split_region"
+                    | "daw.delete_region"
+                    | "daw.trim_region_end"
                     | "daw.add_note"
                     | "daw.delete_note"
                     | "daw.undo"
                     | "daw.redo"
                     | "daw.toggle_bit_reduction"
+                    | "daw.insert_plugin"
                     | "daw.clear_sfz"
                     | "retro.add_note"
                     | "retro.delete_note"
                     | "retro.undo"
                     | "retro.redo"
                     | "retro.toggle_bit_reduction"
+                    | "retro.pattern_clear"
+                    | "retro.pattern_undo"
+                    | "retro.pattern_redo"
+                    | "retro.pattern_note_up"
+                    | "retro.pattern_note_down"
+                    | "retro.pattern_velocity_up"
+                    | "retro.pattern_velocity_down"
                     | "retro.clear_sfz"
             )
         {
+            self.note_edit(Instant::now());
             self.refresh_output_source_forced();
         }
         result
     }
 
     fn execute_command_inner(&mut self, command_id: &str) -> Result<String> {
+        // パターンステップ単位のコマンド（retro.pattern_toggle.<index> 等）。
+        if let Some(rest) = command_id.strip_prefix("retro.pattern_toggle.") {
+            let index: usize = rest
+                .parse()
+                .map_err(|_| format!("unknown command: {command_id}"))?;
+            return self.retro_pattern_toggle(index);
+        }
         match command_id {
             "transport.play" => {
                 if self.output.is_some() {
@@ -615,6 +938,106 @@ impl ShellState {
                 state.apply_fade_ms(100)?;
                 self.sync_from_audio();
                 Ok("フェードを適用".into())
+            }
+            "daw.add_track" => {
+                let state = self
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
+                let n = state.document().track_count() + 1;
+                let id = state.add_track(format!("Track {n}"))?;
+                Ok(format!("トラック追加 ({})", id.as_u64()))
+            }
+            "daw.delete_track" => {
+                let state = self
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
+                let id = state.selected_track().ok_or("no track selected")?;
+                state.delete_track(id)?;
+                Ok(format!("トラック削除 ({})", id.as_u64()))
+            }
+            "daw.toggle_mute" => {
+                let state = self
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
+                let id = state.selected_track().ok_or("no track selected")?;
+                let next = !state
+                    .document()
+                    .track(id)
+                    .ok_or("selected track missing")?
+                    .muted();
+                state.set_track_muted(id, next)?;
+                Ok(if next {
+                    "ミュート ON".into()
+                } else {
+                    "ミュート OFF".into()
+                })
+            }
+            "daw.toggle_solo" => {
+                let state = self
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
+                let id = state.selected_track().ok_or("no track selected")?;
+                let next = !state
+                    .document()
+                    .track(id)
+                    .ok_or("selected track missing")?
+                    .solo();
+                state.set_track_solo(id, next)?;
+                Ok(if next {
+                    "ソロ ON".into()
+                } else {
+                    "ソロ OFF".into()
+                })
+            }
+            "daw.split_region" => {
+                let playhead = self.host().transport().position.get();
+                let state = self
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
+                let id = state.selected_region().ok_or("no region selected")?;
+                let region = state
+                    .document()
+                    .region(id)
+                    .ok_or("selected region missing")?
+                    .clone();
+                let start = region.start_sample().get();
+                let end = region.end_sample().get();
+                let at = if playhead > start && playhead < end {
+                    playhead
+                } else {
+                    start + (end - start) / 2
+                };
+                let new_id = state.split_region(id, SamplePos(at))?;
+                Ok(format!(
+                    "リージョン分割 ({}+{})",
+                    id.as_u64(),
+                    new_id.as_u64()
+                ))
+            }
+            "daw.delete_region" => {
+                let state = self
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
+                let id = state.selected_region().ok_or("no region selected")?;
+                state.delete_region(id)?;
+                Ok(format!("リージョン削除 ({})", id.as_u64()))
+            }
+            "daw.trim_region_end" => {
+                let state = self
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
+                let id = state.selected_region().ok_or("no region selected")?;
+                let region = state
+                    .document()
+                    .region(id)
+                    .ok_or("selected region missing")?
+                    .clone();
+                let delta = (state.sample_rate() as u64 / 10).max(1);
+                if region.length_samples() <= delta {
+                    return Err("trim delta must be smaller than region length".into());
+                }
+                state.trim_region_end(id, region.length_samples() - delta)?;
+                Ok("リージョン末尾をトリム".into())
             }
             "daw.add_note" => {
                 let state = self
@@ -850,6 +1273,75 @@ impl ShellState {
                 state.nudge_selected_offset(kss_core::PPQ / 4)?;
                 Ok("選択音符を右へ移動".into())
             }
+            "score.move_part_up" => {
+                let state = self
+                    .score_state_mut()
+                    .ok_or("score editor not initialized")?;
+                let moved = state.move_active_part_up()?;
+                Ok(if moved {
+                    "パートを上へ移動".into()
+                } else {
+                    "パートは先頭です".into()
+                })
+            }
+            "score.move_part_down" => {
+                let state = self
+                    .score_state_mut()
+                    .ok_or("score editor not initialized")?;
+                let moved = state.move_active_part_down()?;
+                Ok(if moved {
+                    "パートを下へ移動".into()
+                } else {
+                    "パートは末尾です".into()
+                })
+            }
+            "score.rename_part" => {
+                // 名前・略称の入力欄はパネル側にあり、コマンドは現在値を再適用しない。
+                if self.host.is_initialized(SCORE_EDITOR) {
+                    Ok("パート名・略称はパネルの入力欄から適用します".into())
+                } else {
+                    Err("container score-editor is not initialized".into())
+                }
+            }
+            "score.toggle_tie" => {
+                let state = self
+                    .score_state_mut()
+                    .ok_or("score editor not initialized")?;
+                state.toggle_tie_selected()?;
+                Ok("タイを切替".into())
+            }
+            "score.toggle_slur" => {
+                let state = self
+                    .score_state_mut()
+                    .ok_or("score editor not initialized")?;
+                state.toggle_slur_selected()?;
+                Ok("スラーを切替".into())
+            }
+            "score.toggle_note_input" => {
+                let state = self
+                    .score_state_mut()
+                    .ok_or("score editor not initialized")?;
+                let on = state.toggle_note_input_mode();
+                Ok(if on {
+                    "キーボード音符入力モード ON".into()
+                } else {
+                    "キーボード音符入力モード OFF".into()
+                })
+            }
+            "score.pitch_up" => {
+                let state = self
+                    .score_state_mut()
+                    .ok_or("score editor not initialized")?;
+                state.nudge_selected_pitch_steps(1)?;
+                Ok("選択音符の音高を上げました".into())
+            }
+            "score.pitch_down" => {
+                let state = self
+                    .score_state_mut()
+                    .ok_or("score editor not initialized")?;
+                state.nudge_selected_pitch_steps(-1)?;
+                Ok("選択音符の音高を下げました".into())
+            }
             "retro.open" => {
                 if self.host.is_initialized(RETRO_EDITOR) {
                     Ok("Retro（ピアノロール＋SFZ音源＋ビット低減）を開く".into())
@@ -907,6 +1399,39 @@ impl ShellState {
                     Ok("Retro ビット低減 ON".into())
                 }
             }
+            "retro.pattern_clear" => {
+                let state = self
+                    .retro_state_mut()
+                    .ok_or("retro container not initialized")?;
+                state.pattern_clear();
+                self.note_edit(Instant::now());
+                Ok("Retro パターンクリア".into())
+            }
+            "retro.pattern_undo" => {
+                let state = self
+                    .retro_state_mut()
+                    .ok_or("retro container not initialized")?;
+                if state.pattern_undo() {
+                    Ok("Retro パターン Undo".into())
+                } else {
+                    Err("パターン Undo 対象がありません".into())
+                }
+            }
+            "retro.pattern_redo" => {
+                let state = self
+                    .retro_state_mut()
+                    .ok_or("retro container not initialized")?;
+                if state.pattern_redo() {
+                    Ok("Retro パターン Redo".into())
+                } else {
+                    Err("パターン Redo 対象がありません".into())
+                }
+            }
+            "retro.pattern_note_up" => self.retro_pattern_nudge_note(1),
+            "retro.pattern_note_down" => self.retro_pattern_nudge_note(-1),
+            "retro.pattern_velocity_up" => self.retro_pattern_nudge_velocity(10),
+            "retro.pattern_velocity_down" => self.retro_pattern_nudge_velocity(-10),
+            "retro.pattern_preview" => self.retro_pattern_preview(1),
             "retro.clear_sfz" => self.clear_retro_sfz(),
             _ => Err(format!("unknown command: {command_id}")),
         }

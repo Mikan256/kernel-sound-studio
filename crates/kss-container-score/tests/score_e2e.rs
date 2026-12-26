@@ -3,7 +3,7 @@
 
 use kss_container_api::{Container, SCORE_EDITOR_MANIFEST};
 use kss_container_score::{
-    CanvasTransform, ScoreEditorContainer, ScoreEditorState, ScoreView, hit_test_note,
+    CanvasTransform, KeyModifiers, ScoreEditorContainer, ScoreEditorState, ScoreView, hit_test_note,
 };
 use kss_core::{MicroBpm, PPQ, SamplePos, SampleRate};
 use kss_score_layout::{GlyphRole, LayoutOptions, LineKind};
@@ -618,4 +618,282 @@ fn multipart_create_edit_play_and_musicxml_roundtrip() {
     assert!(report2.unsupported_elements.is_empty(), "{report2:?}");
     assert_eq!(again.score().part_count(), 3);
     assert_eq!(again.score().note_count(), 4);
+}
+
+fn plain() -> KeyModifiers {
+    KeyModifiers::default()
+}
+
+#[test]
+fn keyboard_note_input_mode_durations_rest_and_lyric_guard() {
+    let mut state = ScoreEditorState::new_score_with("Keys", 4);
+    state.set_input_duration(NoteType::Quarter, 0);
+    // 音符入力モード OFF では文字キーは音符を入れない。
+    assert!(!state.handle_score_key("c", plain()).unwrap());
+    assert_eq!(state.score().note_count(), 0);
+    // `n` でモード ON。以後は音名キーで入力できる。
+    assert!(state.handle_score_key("n", plain()).unwrap());
+    assert!(state.note_input_mode());
+    assert!(state.handle_score_key("c", plain()).unwrap());
+    assert!(
+        state
+            .handle_score_key(
+                "f",
+                KeyModifiers {
+                    shift: true,
+                    ..plain()
+                }
+            )
+            .unwrap()
+    );
+    // 付点切替後に音符を入れると付点音価になる。
+    assert!(state.handle_score_key(".", plain()).unwrap());
+    assert_eq!(state.input_duration(), (NoteType::Quarter, 1));
+    assert!(state.handle_score_key("e", plain()).unwrap());
+    assert!(state.handle_score_key("r", plain()).unwrap());
+    assert_eq!(state.score().note_count(), 4);
+    let notes: Vec<_> = state.score().notes().collect();
+    assert_eq!(notes[0].midi_pitch(), Some(60));
+    assert_eq!(notes[1].midi_pitch(), Some(66), "Shift+F は F#");
+    assert_eq!(notes[2].duration_ticks(), PPQ + PPQ / 2, "付点4分音符");
+    assert!(notes[3].is_rest(), "`r` は休符");
+    // 歌詞 IME 中はキー入力を一切受け付けない（IME との衝突回避）。
+    let first = notes[0].id();
+    state.select_note(first).unwrap();
+    state.begin_lyric_input(None).unwrap();
+    assert!(!state.handle_score_key("g", plain()).unwrap());
+    assert!(!state.handle_score_key("escape", plain()).unwrap());
+    assert_eq!(state.score().note_count(), 4);
+    state.cancel_lyric_input();
+    // Escape でモード OFF。
+    assert!(state.handle_score_key("escape", plain()).unwrap());
+    assert!(!state.note_input_mode());
+    assert!(!state.handle_score_key("a", plain()).unwrap());
+}
+
+#[test]
+fn tie_and_slur_toggle_with_undo() {
+    let mut state = ScoreEditorState::new_score_with("TieSlur", 4);
+    state.set_input_duration(NoteType::Quarter, 0);
+    let n1 = state.insert_pitch(Step::C, 4, None).unwrap();
+    let n2 = state.insert_pitch(Step::C, 4, None).unwrap();
+    // タイ: n1 に開始、直後の同一音高 n2 に終了を付け、Undo で戻る。
+    state.select_note(n1).unwrap();
+    assert!(state.toggle_tie_selected().unwrap());
+    assert!(state.score().note(n1).unwrap().tie_start());
+    assert!(state.score().note(n2).unwrap().tie_stop());
+    state.undo().unwrap();
+    assert!(!state.score().note(n1).unwrap().tie_start());
+    assert!(!state.score().note(n2).unwrap().tie_stop());
+    state.redo().unwrap();
+    assert!(state.score().note(n1).unwrap().tie_start());
+    // スラー: 複数選択の最初と最後に開始／終了を付け、もう一度で外す。
+    state.select_note(n1).unwrap();
+    state.add_to_selection(n2).unwrap();
+    assert!(state.toggle_slur_selected().unwrap());
+    let sl1 = state.score().note(n1).unwrap().slurs().to_vec();
+    let sl2 = state.score().note(n2).unwrap().slurs().to_vec();
+    assert!(
+        sl1.iter()
+            .any(|s| s.kind == kss_score_model::SlurKind::Start),
+        "{sl1:?}"
+    );
+    assert!(
+        sl2.iter()
+            .any(|s| s.kind == kss_score_model::SlurKind::Stop),
+        "{sl2:?}"
+    );
+    state.undo().unwrap();
+    assert!(state.score().note(n1).unwrap().slurs().is_empty());
+    assert!(state.score().note(n2).unwrap().slurs().is_empty());
+}
+
+#[test]
+fn multi_selection_rect_nudge_pitch_drag_delete_copy_paste() {
+    let mut state = ScoreEditorState::new_score_with("Multi", 6);
+    state.set_input_duration(NoteType::Quarter, 0);
+    // 同一小節へ入れるため後ろから入れる（小節長は内容量基準のため）。
+    state.set_cursor_tick(PPQ * 2);
+    let n3 = state.insert_pitch(Step::E, 4, None).unwrap();
+    state.set_cursor_tick(PPQ);
+    let n2 = state.insert_pitch(Step::D, 4, None).unwrap();
+    state.set_cursor_tick(0);
+    let n1 = state.insert_pitch(Step::C, 4, None).unwrap();
+
+    // 矩形選択で 3 件すべてを選択。
+    let pos = |state: &ScoreEditorState, id: kss_score_model::ScoreNoteId| {
+        state
+            .layout()
+            .notes
+            .iter()
+            .find(|n| n.note_id == id)
+            .map(|n| (n.x, n.y))
+            .unwrap()
+    };
+    let (x1, y1) = pos(&state, n1);
+    let (x2, y2) = pos(&state, n2);
+    let (x3, y3) = pos(&state, n3);
+    let lo_x = x1.min(x2).min(x3) - 2.0;
+    let hi_x = x1.max(x2).max(x3) + 2.0;
+    let lo_y = y1.min(y2).min(y3) - 2.0;
+    let hi_y = y1.max(y2).max(y3) + 2.0;
+    let selected = state.select_notes_in_page_rect(lo_x, lo_y, hi_x, hi_y);
+    assert_eq!(selected.len(), 3);
+    assert_eq!(state.selected_notes().len(), 3);
+    assert!(state.is_selected(n2));
+    // Shift 相当のトグルで 1 件外す／戻す。
+    state.toggle_selection(n2).unwrap();
+    assert_eq!(state.selected_notes().len(), 2);
+    state.toggle_selection(n2).unwrap();
+    assert_eq!(state.selected_notes().len(), 3);
+
+    // 横 nudge は全件へ一括（1 Undo 単位）。
+    let before: Vec<i64> = [n1, n2, n3]
+        .iter()
+        .map(|id| state.score().note(*id).unwrap().offset_ticks())
+        .collect();
+    assert!(state.nudge_selected_offset(PPQ / 4).unwrap());
+    for (i, id) in [n1, n2, n3].iter().enumerate() {
+        assert_eq!(
+            state.score().note(*id).unwrap().offset_ticks(),
+            before[i] + PPQ / 4
+        );
+    }
+    state.undo().unwrap();
+
+    // 音高 nudge（段階）と半音移調。
+    assert!(state.nudge_selected_pitch_steps(1).unwrap());
+    let pitches: Vec<Option<u8>> = [n1, n2, n3]
+        .iter()
+        .map(|id| state.score().note(*id).unwrap().midi_pitch())
+        .collect();
+    assert_eq!(pitches, vec![Some(62), Some(64), Some(65)]);
+    state.undo().unwrap();
+    assert!(state.transpose_selected_semitones(-1).unwrap());
+    let pitches: Vec<Option<u8>> = [n1, n2, n3]
+        .iter()
+        .map(|id| state.score().note(*id).unwrap().midi_pitch())
+        .collect();
+    assert_eq!(pitches, vec![Some(59), Some(61), Some(63)]);
+    state.undo().unwrap();
+
+    // 縦ドラッグ: primary の符頭から staff_space 上へドラッグすると 2 段階上がる。
+    let primary = state.selected_note().unwrap();
+    let anchor = pos(&state, primary);
+    let sp = state.layout().options.staff_space;
+    assert!(state.drag_selected_to_page_y(anchor.1 - sp).unwrap());
+    assert_eq!(
+        state.score().note(n1).unwrap().midi_pitch(),
+        Some(64),
+        "C4 -> E4"
+    );
+    assert_eq!(
+        state.score().note(n3).unwrap().midi_pitch(),
+        Some(67),
+        "E4 -> G4"
+    );
+    state.undo().unwrap();
+    assert_eq!(state.score().note(n1).unwrap().midi_pitch(), Some(60));
+
+    // 複数コピー→貼付け（相対配置を保持し、1 Undo で戻る）。
+    let count_before = state.score().note_count();
+    state.copy_selected().unwrap();
+    state.set_cursor_tick(0);
+    let pasted = state.paste_selection().unwrap();
+    assert_eq!(pasted.len(), 3);
+    assert_eq!(state.score().note_count(), count_before + 3);
+    assert_eq!(state.selected_notes().len(), 3);
+    state.undo().unwrap();
+    assert_eq!(state.score().note_count(), count_before);
+
+    // 複数削除は 1 Undo で全件戻る。
+    state.select_note(n1).unwrap();
+    state.add_to_selection(n2).unwrap();
+    state.add_to_selection(n3).unwrap();
+    assert_eq!(state.delete_selected_notes().unwrap(), 3);
+    assert_eq!(state.score().note_count(), count_before - 3);
+    state.undo().unwrap();
+    assert_eq!(state.score().note_count(), count_before);
+}
+
+#[test]
+fn part_reorder_rename_and_musicxml_and_project_order() {
+    let mut state = ScoreEditorState::new_score_with("Order", 2);
+    let piano = state.score().parts().next().unwrap().id();
+    let violin = state.add_part("Violin", Some("Vln."), 1).unwrap();
+    let cello = state.add_part("Violoncello", Some("Vc."), 1).unwrap();
+    let names = |s: &ScoreEditorState| -> Vec<String> {
+        s.score().parts().map(|p| p.name().to_string()).collect()
+    };
+    assert_eq!(names(&state), vec!["Piano", "Violin", "Violoncello"]);
+    // ピアノを下へ移動 → Violin, Piano, Violoncello（Undo/Redo 可）。
+    assert!(state.move_part_down(piano).unwrap());
+    assert_eq!(names(&state), vec!["Violin", "Piano", "Violoncello"]);
+    assert_eq!(state.score().part_order(), &[violin, piano, cello][..]);
+    state.undo().unwrap();
+    assert_eq!(names(&state), vec!["Piano", "Violin", "Violoncello"]);
+    state.redo().unwrap();
+    assert_eq!(names(&state)[0], "Violin");
+    // 先頭からの上移動と末尾の下移動は no-op。
+    assert!(!state.move_part_up(violin).unwrap());
+    assert!(!state.move_part_down(cello).unwrap());
+    // MusicXML の part-list 順も並べ替えに従う。
+    let xml = state.export_musicxml();
+    let vln_pos = xml.find("<part-name>Violin</part-name>").unwrap();
+    let pno_pos = xml.find("<part-name>Piano</part-name>").unwrap();
+    assert!(vln_pos < pno_pos, "part-list order must follow reorder");
+    // プロジェクト JSON の part_order も往復する。
+    let json = kss_score_model::project::score_to_json_string(state.score()).unwrap();
+    let loaded = kss_score_model::project::score_from_json_str(&json).unwrap();
+    let loaded_names: Vec<String> = loaded.parts().map(|p| p.name().to_string()).collect();
+    assert_eq!(loaded_names, vec!["Violin", "Piano", "Violoncello"]);
+    let mut reimported = ScoreEditorState::new_score();
+    reimported.import_musicxml(&xml).unwrap();
+    assert_eq!(
+        reimported
+            .score()
+            .parts()
+            .map(|p| p.name())
+            .collect::<Vec<_>>(),
+        vec!["Violin", "Piano", "Violoncello"]
+    );
+}
+
+#[test]
+fn import_unsupported_elements_are_visible_in_state() {
+    let xml = r#"<?xml version="1.0"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>X</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <harmony><root><root-step>C</root-step></root></harmony>
+      <note>
+        <grace/>
+        <pitch><step>C</step><octave>4</octave></pitch>
+        <voice>1</voice>
+        <type>eighth</type>
+      </note>
+      <note>
+        <pitch><step>C</step><octave>4</octave></pitch>
+        <duration>480</duration>
+        <voice>1</voice>
+        <type>quarter</type>
+      </note>
+    </measure>
+  </part>
+</score-partwise>"#;
+    let mut state = ScoreEditorState::new_score();
+    let report = state.import_musicxml(xml).unwrap();
+    assert!(!report.unsupported_elements.is_empty());
+    assert!(state.has_import_warnings());
+    let lines = state.import_warning_lines();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("未対応要素"), "{lines:?}");
+    assert!(lines[0].contains("harmony"), "{lines:?}");
+    assert!(lines[0].contains("grace"), "{lines:?}");
+    // 警告のない取込では空になる。
+    let clean = state.export_musicxml();
+    state.import_musicxml(&clean).unwrap();
+    assert!(!state.has_import_warnings());
+    assert!(state.import_warning_lines().is_empty());
 }

@@ -52,8 +52,8 @@ line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,176.00)-(257.8
 line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,184.00)-(257.84,184.00) t=0.96
 line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,192.00)-(257.84,192.00) t=0.96
 line page=0 system=0 measure=Some(1) note=None kind=Staff (120.00,200.00)-(257.84,200.00) t=0.96
-line page=0 system=0 measure=Some(1) note=None kind=Barline (257.84,88.00)-(257.84,200.00) t=1.44
-line page=0 system=0 measure=Some(1) note=None kind=Barline (120.00,88.00)-(120.00,200.00) t=0.96
+line page=0 system=0 measure=Some(1) note=None kind=Barline (257.84,88.00)-(257.84,200.00) t=1.28
+line page=0 system=0 measure=Some(1) note=None kind=Barline (120.00,88.00)-(120.00,200.00) t=1.28
 line page=0 system=0 measure=Some(1) note=Some(1) kind=Stem (171.20,101.28)-(171.20,128.00) t=0.96
 line page=0 system=0 measure=Some(1) note=Some(2) kind=Stem (192.80,97.28)-(192.80,124.00) t=0.96
 line page=0 system=0 measure=Some(1) note=Some(3) kind=Stem (214.40,93.28)-(214.40,120.00) t=0.96
@@ -65,8 +65,8 @@ line page=0 system=0 measure=Some(3) note=None kind=Staff (120.00,288.00)-(257.8
 line page=0 system=0 measure=Some(3) note=None kind=Staff (120.00,296.00)-(257.84,296.00) t=0.96
 line page=0 system=0 measure=Some(3) note=None kind=Staff (120.00,304.00)-(257.84,304.00) t=0.96
 line page=0 system=0 measure=Some(3) note=None kind=Staff (120.00,312.00)-(257.84,312.00) t=0.96
-line page=0 system=0 measure=Some(3) note=None kind=Barline (257.84,280.00)-(257.84,312.00) t=1.44
-line page=0 system=0 measure=Some(3) note=None kind=Barline (120.00,280.00)-(120.00,312.00) t=0.96
+line page=0 system=0 measure=Some(3) note=None kind=Barline (257.84,280.00)-(257.84,312.00) t=1.28
+line page=0 system=0 measure=Some(3) note=None kind=Barline (120.00,280.00)-(120.00,312.00) t=1.28
 line page=0 system=0 measure=Some(3) note=Some(12) kind=Stem (179.68,302.72)-(179.68,276.00) t=0.96
 line page=0 system=0 measure=Some(3) note=Some(13) kind=Stem (203.68,298.72)-(203.68,272.00) t=0.96
 line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,392.00)-(257.84,392.00) t=0.96
@@ -74,8 +74,8 @@ line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,400.00)-(257.8
 line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,408.00)-(257.84,408.00) t=0.96
 line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,416.00)-(257.84,416.00) t=0.96
 line page=0 system=0 measure=Some(5) note=None kind=Staff (120.00,424.00)-(257.84,424.00) t=0.96
-line page=0 system=0 measure=Some(5) note=None kind=Barline (257.84,392.00)-(257.84,424.00) t=1.44
-line page=0 system=0 measure=Some(5) note=None kind=Barline (120.00,392.00)-(120.00,424.00) t=0.96
+line page=0 system=0 measure=Some(5) note=None kind=Barline (257.84,392.00)-(257.84,424.00) t=1.28
+line page=0 system=0 measure=Some(5) note=None kind=Barline (120.00,392.00)-(120.00,424.00) t=1.28
 line page=0 system=0 measure=Some(5) note=Some(16) kind=Stem (179.68,410.72)-(179.68,384.00) t=0.96
 line page=0 system=0 measure=Some(5) note=Some(17) kind=Stem (195.20,409.28)-(195.20,436.00) t=0.96
 line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,88.00)-(363.44,88.00) t=0.96
@@ -88,7 +88,7 @@ line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,176.00)-(363.4
 line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,184.00)-(363.44,184.00) t=0.96
 line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,192.00)-(363.44,192.00) t=0.96
 line page=0 system=0 measure=Some(2) note=None kind=Staff (257.84,200.00)-(363.44,200.00) t=0.96
-line page=0 system=0 measure=Some(2) note=None kind=Barline (363.44,88.00)-(363.44,200.00) t=1.44
+line page=0 system=0 measure=Some(2) note=None kind=Barline (363.44,88.00)-(363.44,200.00) t=1.28
 line page=0 system=0 measure=Some(2) note=Some(7) kind=Stem (277.60,89.28)-(277.60,116.00) t=0.96
 line page=0 system=0 measure=Some(2) note=Some(8) kind=Stem (303.20,93.28)-(303.20,120.00) t=0.96
 line page=0 system=0 measure=Some(2) note=Some(9) kind=Stem (322.40,97.28)-(322.40,124.00) t=0.96
@@ -98,7 +98,7 @@ line page=0 system=0 measure=Some(4) note=None kind=Staff (257.84,288.00)-(363.4
 line page=0 system=0 measure=Some(4) note=None kind=Staff (257.84,296.00)-(363.44,296.00) t=0.96
 line page=0 system=0 measure=Some(4) note=None kind=Staff (257.84,304.00)-(363.44,304.00) t=0.96
 line page=0 system=0 measure=Some(4) note=None kind=Staff (257.84,312.00)-(363.44,312.00) t=0.96
-line page=0 system=0 measure=Some(4) note=None kind=Barline (363.44,280.00)-(363.44,312.00) t=1.44
+line page=0 system=0 measure=Some(4) note=None kind=Barline (363.44,280.00)-(363.44,312.00) t=1.28
 line page=0 system=0 measure=Some(4) note=Some(14) kind=Stem (273.60,297.28)-(273.60,324.00) t=0.96
 line page=0 system=0 measure=Some(4) note=Some(15) kind=Stem (297.60,293.28)-(297.60,320.00) t=0.96
 line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,392.00)-(363.44,392.00) t=0.96
@@ -106,7 +106,7 @@ line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,400.00)-(363.4
 line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,408.00)-(363.44,408.00) t=0.96
 line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,416.00)-(363.44,416.00) t=0.96
 line page=0 system=0 measure=Some(6) note=None kind=Staff (257.84,424.00)-(363.44,424.00) t=0.96
-line page=0 system=0 measure=Some(6) note=None kind=Barline (363.44,392.00)-(363.44,424.00) t=1.44
+line page=0 system=0 measure=Some(6) note=None kind=Barline (363.44,392.00)-(363.44,424.00) t=1.28
 line page=0 system=0 measure=Some(6) note=Some(18) kind=Stem (273.60,405.28)-(273.60,432.00) t=0.96
 line page=0 system=0 measure=Some(6) note=Some(19) kind=Stem (297.60,401.28)-(297.60,428.00) t=0.96
 line page=0 system=0 measure=None note=None kind=Bracket (112.80,88.00)-(112.80,424.00) t=1.76

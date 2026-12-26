@@ -10,8 +10,9 @@ use std::collections::BTreeMap;
 
 use kss_core::{PPQ, TempoMap, TimeSignature};
 use kss_score_model::{
-    Clef, DirectionKind, KeySignature, Lyric, MeasureId, NoteType, Part, PartId, Score,
-    ScoreElementKind, ScoreNote, ScoreNoteId, SlurKind, Stem, Step,
+    Barline, BarlineKind, Clef, DirectionKind, KeySignature, Lyric, MeasureId, NoteType, Part,
+    PartGroup, PartId, RepeatDirection, Score, ScoreElementKind, ScoreNote, ScoreNoteId, SlurKind,
+    Stem, Step, TimeModification, TupletKind, TupletMark,
 };
 
 use crate::engrave::{
@@ -39,6 +40,8 @@ pub struct LayoutOptions {
     pub staff_gap_spaces: f64,
     /// パート間の追加距離（staff spaces）。複数パートのときだけ使う。
     pub part_gap_spaces: f64,
+    /// 異なる `<part-group>` 間（または未グループのパートとの間）に追加する距離。
+    pub part_group_gap_spaces: f64,
     /// マルチパートでパート名を置く左余白（staff spaces）。
     pub part_label_space_spaces: f64,
     /// 段間の追加余白（staff spaces）。
@@ -63,6 +66,7 @@ impl Default for LayoutOptions {
             staff_space: 8.0,
             staff_gap_spaces: 6.0,
             part_gap_spaces: 4.0,
+            part_group_gap_spaces: 4.0,
             part_label_space_spaces: 8.0,
             system_gap_spaces: 8.0,
             measure_padding_spaces: 1.0,
@@ -85,6 +89,7 @@ pub enum GlyphRole {
     Flag,
     Articulation,
     Dynamic,
+    RepeatDot,
 }
 
 /// 配置済みグリフ（Bravura の SMuFL コードポイント + ベースライン原点）。
@@ -119,6 +124,10 @@ pub enum LineKind {
     Bracket,
     /// 複数スタッフのパートを束ねる中括弧（縦線で表現）。
     Brace,
+    /// 連符の括弧。
+    TupletBracket,
+    /// クレシェンド／デクレシェンドのヘアピン（2 本の線分）。
+    Hairpin,
 }
 
 /// ページ座標上の線分。
@@ -170,6 +179,8 @@ pub enum TextRole {
     Rehearsal,
     PartName,
     PartAbbreviation,
+    PartGroupName,
+    TupletNumber,
 }
 
 /// 配置済みテキスト（歌詞・テンポ・強弱フォールバック・小節番号など）。
@@ -179,6 +190,8 @@ pub struct PlacedText {
     pub system: usize,
     pub measure: Option<MeasureId>,
     pub note_id: Option<ScoreNoteId>,
+    /// 付着するスタッフ番号（衝突回避のため）。
+    pub staff: u32,
     pub role: TextRole,
     pub text: String,
     pub x: f64,
@@ -551,6 +564,8 @@ struct CoreNote {
     kind: ScoreElementKind,
     note_type: Option<NoteType>,
     dots: u8,
+    time_modification: Option<TimeModification>,
+    tuplet_marks: Vec<TupletMark>,
     tie_start: bool,
     tie_stop: bool,
     slurs: Vec<kss_score_model::SlurMark>,
@@ -573,6 +588,8 @@ impl CoreNote {
             kind: n.kind(),
             note_type: n.note_type(),
             dots: n.dots(),
+            time_modification: n.time_modification(),
+            tuplet_marks: n.tuplet_marks().to_vec(),
             tie_start: n.tie_start(),
             tie_stop: n.tie_stop(),
             slurs: n.slurs().to_vec(),
@@ -599,6 +616,8 @@ impl CoreNote {
                 kind: Some(kind),
                 note_type: self.note_type,
                 dots: self.dots,
+                time_modification: self.time_modification,
+                tuplet_marks: self.tuplet_marks.clone(),
                 tie_start: self.tie_start,
                 tie_stop: self.tie_stop,
                 beams: self.beams.clone(),
@@ -606,7 +625,6 @@ impl CoreNote {
                 articulations: self.articulations.clone(),
                 lyrics: self.lyrics.clone(),
                 stem: self.stem,
-                ..Default::default()
             },
         )
         .expect("core note validated from model")
@@ -625,6 +643,8 @@ struct CoreMeasure {
     key_fifths: BTreeMap<u32, i32>,
     notes: Vec<CoreNote>,
     directions: Vec<kss_score_model::Direction>,
+    left_barline: Option<Barline>,
+    right_barline: Option<Barline>,
     rel_x: BTreeMap<i64, f64>,
     content_width: f64,
     attr_width: f64,
@@ -771,6 +791,8 @@ fn build_part_core_measures(
             key_fifths,
             notes,
             directions,
+            left_barline: m.left_barline().cloned(),
+            right_barline: m.right_barline().cloned(),
             rel_x,
             content_width,
             attr_width: 0.0,
@@ -829,12 +851,20 @@ fn build_core_groups(
     groups
 }
 
+type GroupSpan = (usize, usize, usize);
+
+fn group_symbol(g: &PartGroup) -> &str {
+    g.group_symbol.as_deref().unwrap_or("bracket")
+}
+
 /// 段内の全パートのスタッフ縦位置を求める。
 /// 返値: (パート別配置, 全スタッフを連結した最上線 y, システムの譜面高さ)。
 fn build_system_parts(
     system_y: f64,
     parts: &[Part],
     options: &LayoutOptions,
+    groups: &[PartGroup],
+    group_spans: &[GroupSpan],
 ) -> (Vec<SystemPartLayout>, Vec<f64>, f64) {
     let sp = options.staff_space;
     let multi_part = parts.len() > 1;
@@ -844,7 +874,16 @@ fn build_system_parts(
     let mut last_bottom = system_y + 4.0 * sp;
     for (pi, part) in parts.iter().enumerate() {
         if pi > 0 {
-            y += options.part_gap_spaces * sp;
+            let prev_covered = group_spans.iter().any(|(_, s, e)| *s < pi && pi - 1 <= *e);
+            let curr_covered = group_spans.iter().any(|(_, s, e)| *s <= pi && pi <= *e);
+            let same_group = group_spans.iter().any(|(_, s, e)| *s < pi && pi <= *e);
+            let extra = if !group_spans.is_empty() && !same_group && (prev_covered || curr_covered)
+            {
+                options.part_group_gap_spaces
+            } else {
+                0.0
+            };
+            y += (options.part_gap_spaces + extra) * sp;
         }
         let staves = part.staff_count().max(1) as usize;
         let start = y;
@@ -853,14 +892,26 @@ fn build_system_parts(
             .collect();
         let bottom = *local.last().unwrap_or(&start) + 4.0 * sp;
         all_tops.extend(local.iter().copied());
+        let group_bracket = group_spans.iter().any(|(gi, s, e)| {
+            *s <= pi
+                && pi <= *e
+                && matches!(group_symbol(&groups[*gi]), "bracket" | "square" | "line")
+        });
+        let group_brace = group_spans
+            .iter()
+            .any(|(gi, s, e)| *s <= pi && pi <= *e && group_symbol(&groups[*gi]) == "brace");
         part_layouts.push(SystemPartLayout {
             part_id: part.id(),
             name: part.name().to_string(),
             abbreviation: part.abbreviation().map(str::to_string),
             staff_count: staves as u32,
             staff_tops: local,
-            bracket: multi_part,
-            brace: multi_part && staves > 1,
+            bracket: if group_spans.is_empty() {
+                multi_part
+            } else {
+                group_bracket
+            },
+            brace: (multi_part && staves > 1) || group_brace,
         });
         last_bottom = bottom;
         y = bottom + options.staff_gap_spaces * sp;
@@ -878,14 +929,44 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
     let parts: Vec<Part> = score.parts().cloned().collect();
     let multi_part = parts.len() > 1;
     let groups = build_core_groups(score, &parts, options);
+    let part_pos_by_xml: BTreeMap<&str, usize> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.xml_id(), i))
+        .collect();
+    let group_spans: Vec<GroupSpan> = score
+        .part_groups()
+        .iter()
+        .enumerate()
+        .filter_map(|(gi, g)| {
+            let start = *part_pos_by_xml.get(g.start_part.as_str())?;
+            let end = *part_pos_by_xml.get(g.end_part.as_str())?;
+            if start <= end {
+                Some((gi, start, end))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let max_label_chars = parts
+        .iter()
+        .map(|p| {
+            let n = p.name().chars().count();
+            let a = p.abbreviation().map(|a| a.chars().count()).unwrap_or(0);
+            n.max(a)
+        })
+        .max()
+        .unwrap_or(0);
     let label_space = if multi_part {
-        options.part_label_space_spaces * sp
+        let needed = max_label_chars as f64 * 0.62 * sp + 0.8 * sp;
+        (options.part_label_space_spaces * sp).max(needed)
     } else {
         0.0
     };
     let system_content_x = options.margin_left + label_space;
     let content_width = (options.page_width - system_content_x - options.margin_right).max(sp);
-    let (_, _, system_staff_height) = build_system_parts(0.0, &parts, options);
+    let (_, _, system_staff_height) =
+        build_system_parts(0.0, &parts, options, score.part_groups(), &group_spans);
     let system_height = system_staff_height + options.system_gap_spaces * sp;
     let page_content_height =
         (options.page_height - options.margin_top - options.margin_bottom).max(sp);
@@ -964,7 +1045,8 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
         let page = current_page;
         let system_y = options.margin_top + used_height;
         used_height += system_height;
-        let (sys_parts, staff_tops, _) = build_system_parts(system_y, &parts, options);
+        let (sys_parts, staff_tops, _) =
+            build_system_parts(system_y, &parts, options, score.part_groups(), &group_spans);
         let mut sys_measure_indices = Vec::new();
         let mut sys_x = system_content_x;
         let sys_index = result.systems.len();
@@ -1012,6 +1094,7 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
                         system: sys_index,
                         measure: Some(core.measure_id),
                         note_id: None,
+                        staff: 1,
                         role: TextRole::MeasureNumber,
                         text: core.number.clone(),
                         x: measure_x + 0.2 * sp,
@@ -1038,32 +1121,31 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
                         });
                     }
                 }
-                result.lines.push(PlacedLine {
+                let _ = (bar_top, bar_bottom);
+                emit_barline(
+                    &mut result,
                     page,
-                    system: sys_index,
-                    measure: Some(core.measure_id),
-                    note_id: None,
-                    kind: LineKind::Barline,
-                    x1: measure_x + width,
-                    y1: bar_top,
-                    x2: measure_x + width,
-                    y2: bar_bottom,
-                    thickness: 0.18 * sp,
-                });
-                // 段頭の左小節線（パートごと）。
-                if first_in_system {
-                    result.lines.push(PlacedLine {
+                    sys_index,
+                    Some(core.measure_id),
+                    measure_x + width,
+                    &staff_y,
+                    core.right_barline.as_ref(),
+                    false,
+                    options,
+                );
+                // 段頭の左小節線（パートごと）。小節途中の明示左小節線も描く。
+                if first_in_system || core.left_barline.is_some() {
+                    emit_barline(
+                        &mut result,
                         page,
-                        system: sys_index,
-                        measure: Some(core.measure_id),
-                        note_id: None,
-                        kind: LineKind::Barline,
-                        x1: measure_x,
-                        y1: bar_top,
-                        x2: measure_x,
-                        y2: bar_bottom,
-                        thickness: 0.12 * sp,
-                    });
+                        sys_index,
+                        Some(core.measure_id),
+                        measure_x,
+                        &staff_y,
+                        core.left_barline.as_ref(),
+                        true,
+                        options,
+                    );
                 }
 
                 // 属性（クレフ・調号・拍子）を段頭に置く。
@@ -1086,6 +1168,7 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
                     page,
                     sys_index,
                     content_x,
+                    group.content_width,
                     &staff_y,
                     options,
                 );
@@ -1095,9 +1178,95 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
             sys_x += width;
         }
 
-        // マルチパート: システム括弧・複数スタッフの中括弧・パート名を置く。
-        if multi_part {
-            let bracket_x = system_content_x - 0.9 * sp;
+        // マルチパート／パートグループ: 括弧・中括弧・名前を置く。
+        let bracket_x = system_content_x - 0.9 * sp;
+        let brace_x = system_content_x - 0.35 * sp;
+        let has_groups = !group_spans.is_empty();
+        if has_groups {
+            for (gi, start_pi, end_pi) in &group_spans {
+                let Some(group) = score.part_groups().get(*gi) else {
+                    continue;
+                };
+                let symbol = group_symbol(group);
+                if symbol == "none" {
+                    continue;
+                }
+                let Some(first) = sys_parts.get(*start_pi) else {
+                    continue;
+                };
+                let Some(last) = sys_parts.get(*end_pi) else {
+                    continue;
+                };
+                let top = first.staff_tops.first().copied().unwrap_or(system_y);
+                let bottom = last
+                    .staff_tops
+                    .last()
+                    .map(|t| t + 4.0 * sp)
+                    .unwrap_or(system_y + 4.0 * sp);
+                if symbol == "brace" {
+                    result.lines.push(PlacedLine {
+                        page,
+                        system: sys_index,
+                        measure: None,
+                        note_id: None,
+                        kind: LineKind::Brace,
+                        x1: brace_x,
+                        y1: top,
+                        x2: brace_x,
+                        y2: bottom,
+                        thickness: 0.28 * sp,
+                    });
+                } else {
+                    result.lines.push(PlacedLine {
+                        page,
+                        system: sys_index,
+                        measure: None,
+                        note_id: None,
+                        kind: LineKind::Bracket,
+                        x1: bracket_x,
+                        y1: top,
+                        x2: bracket_x,
+                        y2: bottom,
+                        thickness: 0.22 * sp,
+                    });
+                    if symbol != "line" {
+                        for cap_y in [top, bottom] {
+                            result.lines.push(PlacedLine {
+                                page,
+                                system: sys_index,
+                                measure: None,
+                                note_id: None,
+                                kind: LineKind::Bracket,
+                                x1: bracket_x,
+                                y1: cap_y,
+                                x2: bracket_x + 0.65 * sp,
+                                y2: cap_y,
+                                thickness: 0.22 * sp,
+                            });
+                        }
+                    }
+                }
+                let label = if si == 0 || group.group_abbreviation.is_none() {
+                    group.group_name.clone()
+                } else {
+                    group.group_abbreviation.clone()
+                };
+                if let Some(label) = label.filter(|l| !l.is_empty()) {
+                    result.texts.push(PlacedText {
+                        page,
+                        system: sys_index,
+                        measure: None,
+                        note_id: None,
+                        staff: 1,
+                        role: TextRole::PartGroupName,
+                        text: label,
+                        x: options.margin_left,
+                        y: top - 1.2 * sp,
+                        size_px: 1.0 * sp,
+                    });
+                }
+            }
+        } else if multi_part {
             let top = sys_parts
                 .first()
                 .and_then(|p| p.staff_tops.first())
@@ -1134,9 +1303,16 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
                     thickness: 0.22 * sp,
                 });
             }
-            for sp_layout in &sys_parts {
-                if sp_layout.brace && sp_layout.staff_tops.len() > 1 {
-                    let bx = system_content_x - 0.35 * sp;
+        }
+        if multi_part {
+            for (spi, sp_layout) in sys_parts.iter().enumerate() {
+                let brace_group_covers = group_spans.iter().any(|(gi, s, e)| {
+                    *s <= spi
+                        && spi <= *e
+                        && *s != *e
+                        && group_symbol(&score.part_groups()[*gi]) == "brace"
+                });
+                if sp_layout.brace && sp_layout.staff_tops.len() > 1 && !brace_group_covers {
                     let b_top = sp_layout.staff_tops[0];
                     let b_bottom = sp_layout.staff_tops[sp_layout.staff_tops.len() - 1] + 4.0 * sp;
                     result.lines.push(PlacedLine {
@@ -1145,9 +1321,9 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
                         measure: None,
                         note_id: None,
                         kind: LineKind::Brace,
-                        x1: bx,
+                        x1: brace_x,
                         y1: b_top,
-                        x2: bx,
+                        x2: brace_x,
                         y2: b_bottom,
                         thickness: 0.28 * sp,
                     });
@@ -1166,6 +1342,7 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
                         system: sys_index,
                         measure: None,
                         note_id: None,
+                        staff: 1,
                         role,
                         text: label,
                         x: options.margin_left,
@@ -1197,6 +1374,7 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
             system: 0,
             measure: None,
             note_id: None,
+            staff: 1,
             role: TextRole::Title,
             text: score.title().to_string(),
             x: options.margin_left,
@@ -1207,8 +1385,140 @@ pub fn layout_score(score: &Score, options: &LayoutOptions) -> LayoutResult {
 
     // タイ・スラーを配置する。
     render_ties_and_slurs(&mut result, score);
+    // 連符の括弧・数字、衝突回避、ヘアピン。
+    render_tuplets(&mut result, score);
+    resolve_collisions(&mut result);
+    render_hairpins(&mut result, score);
 
     result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_barline(
+    result: &mut LayoutResult,
+    page: usize,
+    system: usize,
+    measure_id: Option<MeasureId>,
+    x: f64,
+    staff_tops: &[f64],
+    barline: Option<&Barline>,
+    left: bool,
+    options: &LayoutOptions,
+) {
+    let sp = options.staff_space;
+    let em = sp * STAFF_SPACES_PER_EM;
+    let top = staff_tops.first().copied().unwrap_or(0.0);
+    let bottom = staff_tops.last().copied().unwrap_or(top) + 4.0 * sp;
+    let mut kind = barline.map(|b| b.kind).unwrap_or(BarlineKind::Regular);
+    let repeat = barline.and_then(|b| b.repeat);
+    if repeat.is_some() && kind == BarlineKind::Regular {
+        kind = match repeat.map(|r| r.direction) {
+            Some(RepeatDirection::Forward) => BarlineKind::HeavyLight,
+            _ => BarlineKind::LightHeavy,
+        };
+    }
+    let thin = 0.16 * sp;
+    let thick = 0.44 * sp;
+    let mut full_lines: Vec<(f64, f64)> = Vec::new();
+    let mut short_lines: Vec<(f64, f64, f64)> = Vec::new();
+    match kind {
+        BarlineKind::Regular => full_lines.push((0.0, thin)),
+        BarlineKind::LightLight => {
+            full_lines.push((-0.5 * sp, thin));
+            full_lines.push((0.0, thin));
+        }
+        BarlineKind::LightHeavy => {
+            full_lines.push((-0.62 * sp, thin));
+            full_lines.push((0.0, thick));
+        }
+        BarlineKind::HeavyLight => {
+            full_lines.push((-0.58 * sp, thick));
+            full_lines.push((0.0, thin));
+        }
+        BarlineKind::HeavyHeavy => {
+            full_lines.push((-0.68 * sp, thick));
+            full_lines.push((0.0, thick));
+        }
+        BarlineKind::Tick => short_lines.push((0.0, top + 1.2 * sp, bottom - 1.2 * sp)),
+        BarlineKind::Short => short_lines.push((0.0, top + 1.0 * sp, bottom - 1.0 * sp)),
+        BarlineKind::None | BarlineKind::Hidden => {}
+        BarlineKind::Dashed => {
+            let seg = (bottom - top) / 7.0;
+            for i in 0..4 {
+                let y1 = top + (i as f64 * 2.0) * seg;
+                let y2 = (y1 + seg).min(bottom);
+                if y1 < bottom {
+                    short_lines.push((0.0, y1, y2));
+                }
+            }
+        }
+        BarlineKind::Dotted => {
+            let seg = (bottom - top) / 9.0;
+            for i in 0..5 {
+                let y1 = top + (i as f64 * 2.0) * seg;
+                let y2 = (y1 + 0.5 * seg).min(bottom);
+                if y1 < bottom {
+                    short_lines.push((0.0, y1, y2));
+                }
+            }
+        }
+    }
+    for (dx, th) in full_lines {
+        result.lines.push(PlacedLine {
+            page,
+            system,
+            measure: measure_id,
+            note_id: None,
+            kind: LineKind::Barline,
+            x1: x + dx,
+            y1: top,
+            x2: x + dx,
+            y2: bottom,
+            thickness: th,
+        });
+    }
+    for (dx, y1, y2) in short_lines {
+        result.lines.push(PlacedLine {
+            page,
+            system,
+            measure: measure_id,
+            note_id: None,
+            kind: LineKind::Barline,
+            x1: x + dx,
+            y1,
+            x2: x + dx,
+            y2,
+            thickness: thin,
+        });
+    }
+    // リピート記号（2 点）は小節内側に置く。
+    if let Some(rep) = repeat {
+        let dots_x = match rep.direction {
+            RepeatDirection::Backward => x - 0.48 * sp,
+            RepeatDirection::Forward => x + 0.48 * sp,
+        };
+        let _ = left;
+        for (si, staff_top) in staff_tops.iter().enumerate() {
+            if let Some(g) = glyph_metrics(cp::AUGMENTATION_DOT) {
+                for yoff in [1.5, 2.5] {
+                    result.glyphs.push(PlacedGlyph {
+                        page,
+                        system,
+                        measure: measure_id,
+                        staff: (si + 1) as u32,
+                        note_id: None,
+                        role: GlyphRole::RepeatDot,
+                        code: cp::AUGMENTATION_DOT,
+                        name: g.name,
+                        x: dots_x - g.advance * sp * 0.5,
+                        y: staff_top + yoff * sp,
+                        em_px: em,
+                        advance_px: g.advance * sp,
+                    });
+                }
+            }
+        }
+    }
 }
 
 fn render_attributes(
@@ -1387,6 +1697,7 @@ fn render_measure_notes(
     page: usize,
     system: usize,
     content_x: f64,
+    measure_content_width: f64,
     staff_tops: &[f64],
     options: &LayoutOptions,
 ) {
@@ -1421,11 +1732,71 @@ fn render_measure_notes(
             .push(i);
     }
 
+    // 複数声部の衝突回避: 声部順と同時刻の声部別水平オフセット、声部別符幹方向。
+    let mut voices_by_staff: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for n in &core.notes {
+        let entry = voices_by_staff.entry(n.staff).or_default();
+        if !entry.contains(&n.voice) {
+            entry.push(n.voice);
+        }
+    }
+    for voices in voices_by_staff.values_mut() {
+        voices.sort_unstable();
+    }
+    let multi_voice_staff = |staff: u32| voices_by_staff.get(&staff).is_some_and(|v| v.len() > 1);
+    let mut voice_rank: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    for (staff, voices) in &voices_by_staff {
+        for (rank, v) in voices.iter().enumerate() {
+            voice_rank.insert((*staff, *v), rank);
+        }
+    }
+    let mut offsets_voices: BTreeMap<(u32, i64), Vec<u32>> = BTreeMap::new();
+    for n in core.notes.iter().filter(|n| !n.is_chord) {
+        let entry = offsets_voices.entry((n.staff, n.offset)).or_default();
+        if !entry.contains(&n.voice) {
+            entry.push(n.voice);
+        }
+    }
+    let mut note_dx: BTreeMap<ScoreNoteId, f64> = BTreeMap::new();
+    for ((staff, offset), mut voices) in offsets_voices {
+        if voices.len() <= 1 {
+            continue;
+        }
+        voices.sort_unstable();
+        for (rank, voice) in voices.iter().enumerate() {
+            let dx = rank as f64 * 0.75 * sp;
+            for n in &core.notes {
+                if n.staff == staff && n.offset == offset && n.voice == *voice {
+                    note_dx.insert(n.note_id, dx);
+                }
+            }
+        }
+    }
+    let measure_span = (core.tick_end - core.tick_start).max(1);
+    let is_full_bar_rest = |n: &CoreNote| -> bool {
+        n.is_rest
+            && n.offset == 0
+            && n.note_type == Some(NoteType::Whole)
+            && n.duration >= measure_span
+            && core
+                .notes
+                .iter()
+                .filter(|o| o.staff == n.staff && !o.is_chord)
+                .count()
+                == 1
+    };
+
     for (idx, n) in core.notes.iter().enumerate() {
         let Some(rel_x) = core.rel_x.get(&n.offset).copied() else {
             continue;
         };
-        let center_x = content_x + rel_x;
+        let full_bar_rest = is_full_bar_rest(n);
+        let base_center_x = if full_bar_rest {
+            content_x + measure_content_width * 0.5
+        } else {
+            content_x + rel_x + note_dx.get(&n.note_id).copied().unwrap_or(0.0)
+        };
+        let center_x = base_center_x;
         let staff_idx = (n.staff as usize).saturating_sub(1);
         let staff_top = staff_tops.get(staff_idx).copied().unwrap_or(staff_tops[0]);
         let clef = core.clefs.get(&n.staff).cloned().unwrap_or(Clef {
@@ -1439,7 +1810,11 @@ fn render_measure_notes(
         if n.is_rest {
             let code = rest_glyph(n.note_type);
             let g = glyph_metrics(code).unwrap_or(&BRAVURA_GLYPHS[0]);
-            let y = staff_top + 2.0 * sp;
+            let y = if full_bar_rest {
+                staff_top + 1.0 * sp
+            } else {
+                staff_top + 2.0 * sp
+            };
             result.glyphs.push(PlacedGlyph {
                 page,
                 system,
@@ -1558,8 +1933,18 @@ fn render_measure_notes(
             members.iter().filter_map(|i| core.notes.get(*i)).collect();
         let member_pseudo: Vec<ScoreNote> = member_refs.iter().map(|m| m.pseudo()).collect();
         let member_refs2: Vec<&ScoreNote> = member_pseudo.iter().collect();
-        let stem_dir = auto_stem_direction(&n.pseudo(), &clef, &member_refs2)
-            .unwrap_or(if y_sp < 2.0 { Stem::Down } else { Stem::Up });
+        let stem_dir = if let Some(stem) = n.stem {
+            stem
+        } else if multi_voice_staff(n.staff) {
+            let rank = voice_rank.get(&(n.staff, n.voice)).copied().unwrap_or(0);
+            if rank == 0 { Stem::Up } else { Stem::Down }
+        } else {
+            auto_stem_direction(&n.pseudo(), &clef, &member_refs2).unwrap_or(if y_sp < 2.0 {
+                Stem::Down
+            } else {
+                Stem::Up
+            })
+        };
 
         let is_whole_like = matches!(
             n.note_type,
@@ -1693,20 +2078,21 @@ fn render_measure_notes(
             }
         }
 
-        // 歌詞。
+        // 歌詞（スタッフ直下に置き、衝突は後段で解消する）。
         if let Some(lyric) = n.lyrics.first() {
             let text = lyric.text.clone();
             if !text.is_empty() {
-                let text_w = text.chars().count() as f64 * 0.55 * sp;
+                let text_w = text_width_estimate(&text, 1.25 * sp);
                 result.texts.push(PlacedText {
                     page,
                     system,
                     measure: Some(measure_id),
                     note_id: Some(n.note_id),
+                    staff: n.staff,
                     role: TextRole::Lyric,
                     text,
                     x: center_x - text_w * 0.5,
-                    y: staff_top + 4.0 * sp + 5.0 * sp,
+                    y: staff_top + 4.0 * sp + 1.4 * sp,
                     size_px: 1.25 * sp,
                 });
             }
@@ -1771,7 +2157,16 @@ fn render_measure_notes(
     }
 
     // 小節内の指示（強弱・テンポ・言葉）を配置する。
-    render_measure_directions(result, core, page, system, content_x, staff_tops, options);
+    render_measure_directions(
+        result,
+        core,
+        page,
+        system,
+        content_x,
+        measure_content_width,
+        staff_tops,
+        options,
+    );
     let _ = note_anchors;
 }
 
@@ -1825,26 +2220,30 @@ fn add_ledger_lines(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_measure_directions(
     result: &mut LayoutResult,
     core: &CoreMeasure,
     page: usize,
     system: usize,
     content_x: f64,
+    measure_content_width: f64,
     staff_tops: &[f64],
     options: &LayoutOptions,
 ) {
     let sp = options.staff_space;
-    // 1 em = STAFF_SPACES_PER_EM staff spaces（SMuFL）。描画側はこの em_px を
-    // そのままフォントサイズとして使い、計測表の staff space 単位と整合させる。
     let em = sp * STAFF_SPACES_PER_EM;
     let measure_id = core.measure_id;
-    let top = staff_tops[0];
-    let bottom = staff_tops.last().copied().unwrap_or(top) + 4.0 * sp;
     for d in &core.directions {
         let frac = (d.offset_ticks() as f64 / (core.tick_end - core.tick_start).max(1) as f64)
             .clamp(0.0, 1.0);
-        let x = content_x + core.content_width * frac;
+        let x = content_x + measure_content_width * frac;
+        let staff_idx = (d.staff() as usize).saturating_sub(1);
+        let top = staff_tops
+            .get(staff_idx)
+            .copied()
+            .unwrap_or_else(|| staff_tops.first().copied().unwrap_or(0.0));
+        let bottom = top + 4.0 * sp;
         match d.kind() {
             DirectionKind::Dynamics(dynamic) => {
                 if let Some(code) = dynamic_glyph(dynamic) {
@@ -1859,7 +2258,7 @@ fn render_measure_directions(
                             code,
                             name: g.name,
                             x,
-                            y: bottom + 2.4 * sp,
+                            y: bottom + 2.0 * sp,
                             em_px: em,
                             advance_px: g.advance * sp,
                         });
@@ -1870,10 +2269,11 @@ fn render_measure_directions(
                         system,
                         measure: Some(measure_id),
                         note_id: None,
+                        staff: d.staff(),
                         role: TextRole::DynamicText,
                         text: dynamic.as_str().to_string(),
                         x,
-                        y: bottom + 2.4 * sp,
+                        y: bottom + 2.0 * sp,
                         size_px: 1.2 * sp,
                     });
                 }
@@ -1884,6 +2284,7 @@ fn render_measure_directions(
                     system,
                     measure: Some(measure_id),
                     note_id: None,
+                    staff: d.staff(),
                     role: TextRole::Words,
                     text: w.clone(),
                     x,
@@ -1897,6 +2298,7 @@ fn render_measure_directions(
                     system,
                     measure: Some(measure_id),
                     note_id: None,
+                    staff: d.staff(),
                     role: TextRole::Rehearsal,
                     text: r.clone(),
                     x,
@@ -1916,6 +2318,7 @@ fn render_measure_directions(
                     system,
                     measure: Some(measure_id),
                     note_id: None,
+                    staff: d.staff(),
                     role: TextRole::Tempo,
                     text: format!("{beat_unit}{dots_s} = {bpm:.0}"),
                     x,
@@ -1923,19 +2326,435 @@ fn render_measure_directions(
                     size_px: 1.05 * sp,
                 });
             }
-            DirectionKind::Wedge { wedge_type, .. } => {
-                result.texts.push(PlacedText {
-                    page,
-                    system,
-                    measure: Some(measure_id),
+            // ヘアピンは小節を跨ぐ可能性があるため、全配置後に別パスで描く。
+            DirectionKind::Wedge { .. } => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LayoutRect {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+impl LayoutRect {
+    fn overlaps(&self, other: &LayoutRect) -> bool {
+        self.x0 < other.x1 - 1e-6
+            && self.x1 > other.x0 + 1e-6
+            && self.y0 < other.y1 - 1e-6
+            && self.y1 > other.y0 + 1e-6
+    }
+}
+
+fn text_width_estimate(text: &str, size_px: f64) -> f64 {
+    let units: f64 = text
+        .chars()
+        .map(|c| if c.is_ascii() { 0.58 } else { 1.0 })
+        .sum();
+    units * size_px
+}
+
+fn text_rect(t: &PlacedText, y: f64) -> LayoutRect {
+    let w = text_width_estimate(&t.text, t.size_px);
+    LayoutRect {
+        x0: t.x,
+        x1: t.x + w,
+        y0: y - t.size_px * 0.85,
+        y1: y + t.size_px * 0.28,
+    }
+}
+
+fn glyph_rect(g: &PlacedGlyph, sp: f64) -> Option<LayoutRect> {
+    let m = glyph_metrics(g.code)?;
+    Some(LayoutRect {
+        x0: g.x + m.bbox.0 * sp,
+        y0: g.y + m.bbox.1 * sp,
+        x1: g.x + m.bbox.2 * sp,
+        y1: g.y + m.bbox.3 * sp,
+    })
+}
+
+/// 歌詞・強弱・テキスト・連符数字の重なりを同一スタッフ内で縦へずらして解消する。
+fn resolve_collisions(result: &mut LayoutResult) {
+    let sp = result.options.staff_space;
+    #[derive(Clone, Copy)]
+    enum Target {
+        Text(usize),
+        Glyph(usize),
+    }
+    struct Item {
+        page: usize,
+        system: usize,
+        staff: u32,
+        below: bool,
+        base_y: f64,
+        x: f64,
+        seq: usize,
+        target: Target,
+        width: f64,
+        height: f64,
+    }
+    let text_base_y = |t: &PlacedText| t.y;
+    let mut items: Vec<Item> = Vec::new();
+    for (i, t) in result.texts.iter().enumerate() {
+        let below = matches!(t.role, TextRole::Lyric | TextRole::DynamicText);
+        let above = matches!(
+            t.role,
+            TextRole::Words | TextRole::Rehearsal | TextRole::Tempo | TextRole::TupletNumber
+        );
+        if !below && !above {
+            continue;
+        }
+        items.push(Item {
+            page: t.page,
+            system: t.system,
+            staff: t.staff,
+            below,
+            base_y: text_base_y(t),
+            x: t.x,
+            seq: i,
+            target: Target::Text(i),
+            width: text_width_estimate(&t.text, t.size_px),
+            height: t.size_px,
+        });
+    }
+    for (i, g) in result.glyphs.iter().enumerate() {
+        if g.role != GlyphRole::Dynamic {
+            continue;
+        }
+        let Some(rect) = glyph_rect(g, sp) else {
+            continue;
+        };
+        items.push(Item {
+            page: g.page,
+            system: g.system,
+            staff: g.staff,
+            below: true,
+            base_y: g.y,
+            x: rect.x0,
+            seq: result.texts.len() + i,
+            target: Target::Glyph(i),
+            width: rect.x1 - rect.x0,
+            height: rect.y1 - rect.y0,
+        });
+    }
+    items.sort_by(|a, b| {
+        (a.page, a.system, a.staff, a.below)
+            .cmp(&(b.page, b.system, b.staff, b.below))
+            .then_with(|| {
+                if a.below {
+                    a.base_y.total_cmp(&b.base_y)
+                } else {
+                    b.base_y.total_cmp(&a.base_y)
+                }
+            })
+            .then_with(|| a.x.total_cmp(&b.x))
+            .then_with(|| a.seq.cmp(&b.seq))
+    });
+    let mut occupied: Vec<(usize, usize, u32, bool, LayoutRect)> = Vec::new();
+    for item in &items {
+        let mut y = item.base_y;
+        let step = if item.below { 1.25 * sp } else { 1.15 * sp };
+        let mut rect = LayoutRect {
+            x0: item.x,
+            x1: item.x + item.width,
+            y0: y - item.height * 0.85,
+            y1: y + item.height * 0.28,
+        };
+        for _ in 0..32 {
+            let hit = occupied.iter().any(|(p, sy, st, below, other)| {
+                *p == item.page
+                    && *sy == item.system
+                    && *st == item.staff
+                    && *below == item.below
+                    && rect.overlaps(other)
+            });
+            if !hit {
+                break;
+            }
+            y += if item.below { step } else { -step };
+            rect = LayoutRect {
+                x0: item.x,
+                x1: item.x + item.width,
+                y0: y - item.height * 0.85,
+                y1: y + item.height * 0.28,
+            };
+        }
+        occupied.push((item.page, item.system, item.staff, item.below, rect));
+        let dy = y - item.base_y;
+        match item.target {
+            Target::Text(i) => result.texts[i].y += dy,
+            Target::Glyph(i) => result.glyphs[i].y += dy,
+        }
+    }
+}
+
+/// 連符の開始〜終了を括弧と数字で描く。
+fn render_tuplets(result: &mut LayoutResult, score: &Score) {
+    let sp = result.options.staff_space;
+    let layout_by_id: BTreeMap<ScoreNoteId, NoteLayout> = result
+        .notes
+        .iter()
+        .map(|n| (n.note_id, n.clone()))
+        .collect();
+    let measure_part: BTreeMap<MeasureId, PartId> =
+        score.measures().map(|m| (m.id(), m.part_id())).collect();
+    let part_of = |n: &ScoreNote| -> PartId {
+        measure_part
+            .get(&n.measure_id())
+            .copied()
+            .unwrap_or(PartId::from_raw(0))
+    };
+    let mut ordered: Vec<&ScoreNote> = score.notes().collect();
+    ordered.sort_by_key(|n| {
+        (
+            part_of(n),
+            n.staff(),
+            n.voice(),
+            layout_by_id.get(&n.id()).map(|l| l.tick_start).unwrap_or(0),
+            n.id().as_u64(),
+        )
+    });
+    struct OpenTuplet<'a> {
+        note: &'a ScoreNote,
+        mark: MarkCopy,
+    }
+    #[derive(Clone)]
+    struct MarkCopy {
+        bracket: Option<bool>,
+        show_number: Option<String>,
+        actual_notes: Option<u32>,
+        normal_notes: Option<u32>,
+    }
+    let mut open: BTreeMap<(PartId, u32, u32, u32), OpenTuplet> = BTreeMap::new();
+    for n in &ordered {
+        for mark in n.tuplet_marks() {
+            let key = (part_of(n), n.staff(), n.voice(), mark.number);
+            match mark.kind {
+                TupletKind::Start => {
+                    open.insert(
+                        key,
+                        OpenTuplet {
+                            note: n,
+                            mark: MarkCopy {
+                                bracket: mark.bracket,
+                                show_number: mark.show_number.clone(),
+                                actual_notes: mark.actual_notes,
+                                normal_notes: mark.normal_notes,
+                            },
+                        },
+                    );
+                }
+                TupletKind::Continue => {}
+                TupletKind::Stop => {
+                    let Some(start) = open.remove(&key) else {
+                        continue;
+                    };
+                    let Some(a) = layout_by_id.get(&start.note.id()) else {
+                        continue;
+                    };
+                    let Some(b) = layout_by_id.get(&n.id()) else {
+                        continue;
+                    };
+                    if a.page != b.page || a.system != b.system || a.staff != b.staff {
+                        continue;
+                    }
+                    let start_y = a.y.min(b.y);
+                    let bracket_y = start_y - 2.6 * sp;
+                    if start.mark.bracket != Some(false) {
+                        let x1 = a.x - 0.35 * sp;
+                        let x2 = b.x + 0.35 * sp;
+                        let hook = 0.65 * sp;
+                        for (lx1, ly1, lx2, ly2) in [
+                            (x1, bracket_y, x2, bracket_y),
+                            (x1, bracket_y, x1, bracket_y + hook),
+                            (x2, bracket_y, x2, bracket_y + hook),
+                        ] {
+                            result.lines.push(PlacedLine {
+                                page: a.page,
+                                system: a.system,
+                                measure: Some(start.note.measure_id()),
+                                note_id: Some(start.note.id()),
+                                kind: LineKind::TupletBracket,
+                                x1: lx1,
+                                y1: ly1,
+                                x2: lx2,
+                                y2: ly2,
+                                thickness: 0.14 * sp,
+                            });
+                        }
+                    }
+                    let show = start.mark.show_number.as_deref().unwrap_or("actual");
+                    if show == "none" {
+                        continue;
+                    }
+                    let tm = start
+                        .note
+                        .time_modification()
+                        .or_else(|| n.time_modification());
+                    let actual = start.mark.actual_notes.or(tm.map(|t| t.actual_notes));
+                    let normal = start.mark.normal_notes.or(tm.map(|t| t.normal_notes));
+                    let Some(actual) = actual else {
+                        continue;
+                    };
+                    let label = match show {
+                        "both" => match normal {
+                            Some(normal) if normal != actual => format!("{actual}:{normal}"),
+                            _ => actual.to_string(),
+                        },
+                        _ => actual.to_string(),
+                    };
+                    let mid_x = (a.x + b.x) * 0.5;
+                    let size = 1.05 * sp;
+                    let w = text_width_estimate(&label, size);
+                    result.texts.push(PlacedText {
+                        page: a.page,
+                        system: a.system,
+                        measure: Some(start.note.measure_id()),
+                        note_id: Some(start.note.id()),
+                        staff: start.note.staff(),
+                        role: TextRole::TupletNumber,
+                        text: label,
+                        x: mid_x - w * 0.5,
+                        y: bracket_y - 0.35 * sp,
+                        size_px: size,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// ヘアピン（クレシェンド／デクレシェンド）を 2 本の線で描く。
+fn render_hairpins(result: &mut LayoutResult, score: &Score) {
+    let sp = result.options.staff_space;
+    struct WedgeInfo {
+        id: u64,
+        measure_id: MeasureId,
+        part: PartId,
+        staff: u32,
+        page: usize,
+        system: usize,
+        x: f64,
+        staff_bottom: f64,
+        tick: i64,
+        wedge_type: String,
+    }
+    let measure_part: BTreeMap<MeasureId, PartId> =
+        score.measures().map(|m| (m.id(), m.part_id())).collect();
+    let layout_measure: BTreeMap<MeasureId, &MeasureLayout> =
+        result.measures.iter().map(|m| (m.id, m)).collect();
+    let mut infos: Vec<WedgeInfo> = Vec::new();
+    for d in score.directions() {
+        let DirectionKind::Wedge { wedge_type, .. } = d.kind() else {
+            continue;
+        };
+        let Some(m) = layout_measure.get(&d.measure_id()) else {
+            continue;
+        };
+        let Some(part) = measure_part.get(&d.measure_id()).copied() else {
+            continue;
+        };
+        let span = (m.tick_end - m.tick_start).max(1);
+        let frac = (d.offset_ticks() as f64 / span as f64).clamp(0.0, 1.0);
+        let x = m.content_x + (m.x + m.width - m.content_x) * frac;
+        let staff_top = m
+            .staff_tops
+            .get((d.staff() as usize).saturating_sub(1))
+            .copied()
+            .unwrap_or_else(|| m.staff_tops.first().copied().unwrap_or(m.x));
+        infos.push(WedgeInfo {
+            id: d.id().as_u64(),
+            measure_id: d.measure_id(),
+            part,
+            staff: d.staff(),
+            page: m.page,
+            system: m.system,
+            x,
+            staff_bottom: staff_top + 4.0 * sp,
+            tick: m.tick_start + d.offset_ticks(),
+            wedge_type: wedge_type.clone(),
+        });
+    }
+    infos.sort_by_key(|w| (w.part, w.staff, w.tick, w.id));
+    let mut open: BTreeMap<(PartId, u32), WedgeInfo> = BTreeMap::new();
+    let glyph_boxes: Vec<(usize, usize, u32, LayoutRect)> = result
+        .glyphs
+        .iter()
+        .filter(|g| matches!(g.role, GlyphRole::Dynamic))
+        .filter_map(|g| glyph_rect(g, sp).map(|r| (g.page, g.system, g.staff, r)))
+        .collect();
+    for info in infos {
+        let lower = info.wedge_type.to_ascii_lowercase();
+        if lower == "stop" {
+            let Some(start) = open.remove(&(info.part, info.staff)) else {
+                continue;
+            };
+            if start.page != info.page || start.system != info.system {
+                continue;
+            }
+            let x1 = start.x;
+            let x2 = info.x.max(x1 + 1.5 * sp);
+            let decresc = start.wedge_type.to_ascii_lowercase().contains("dim");
+            // 既存の歌詞・強弱・テキストと重ならないヘアピンの縦位置を探す。
+            let mut cy = start.staff_bottom + 1.4 * sp;
+            for _ in 0..24 {
+                let candidate = LayoutRect {
+                    x0: x1,
+                    x1: x2,
+                    y0: cy - 0.55 * sp,
+                    y1: cy + 0.55 * sp,
+                };
+                let text_hit = result.texts.iter().any(|t| {
+                    t.page == start.page
+                        && t.system == start.system
+                        && t.staff == start.staff
+                        && text_rect(t, t.y).overlaps(&candidate)
+                });
+                let glyph_hit = glyph_boxes.iter().any(|(p, sy, st, r)| {
+                    *p == start.page
+                        && *sy == start.system
+                        && *st == start.staff
+                        && r.overlaps(&candidate)
+                });
+                if !text_hit && !glyph_hit {
+                    break;
+                }
+                cy += 1.15 * sp;
+            }
+            let (wide_left, wide_right) = if decresc {
+                (true, false)
+            } else {
+                (false, true)
+            };
+            let half_low = 0.10 * sp;
+            let half_high = 0.55 * sp;
+            let h1 = if wide_left { half_high } else { half_low };
+            let h2 = if wide_right { half_high } else { half_low };
+            for (a, b) in [(-1.0, -1.0), (1.0, 1.0)] {
+                result.lines.push(PlacedLine {
+                    page: start.page,
+                    system: start.system,
+                    measure: Some(start.measure_id),
                     note_id: None,
-                    role: TextRole::Words,
-                    text: format!("wedge:{wedge_type}"),
-                    x,
-                    y: bottom + 1.4 * sp,
-                    size_px: 0.9 * sp,
+                    kind: LineKind::Hairpin,
+                    x1,
+                    y1: cy + a * h1,
+                    x2,
+                    y2: cy + b * h2,
+                    thickness: 0.16 * sp,
                 });
             }
+        } else if lower == "continue" {
+            // 継続指定は現在のヘアピンを維持する（開始位置の更新のみ）。
+            if let Some(current) = open.get_mut(&(info.part, info.staff)) {
+                current.x = info.x;
+            }
+        } else {
+            open.insert((info.part, info.staff), info);
         }
     }
 }

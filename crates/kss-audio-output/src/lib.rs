@@ -10,10 +10,23 @@
 //! オフライン／バッファ再生（`kss-engine` の `process_block`）の契約は
 //! 変更せず、本クレートはその上に実時間駆動を載せる。
 
+pub mod fade;
+pub mod live;
+pub mod midi_input;
 pub mod output;
 pub mod ring;
 pub mod source;
 
+pub use fade::{
+    CALLBACK_FADE_FRAMES, FADE_IN_FRAMES, FADE_OUT_FRAMES, Fader, LOOP_FADE_FRAMES,
+    apply_loop_boundary_fade,
+};
+pub use live::{
+    ControlEvent, ControlQueue, LiveAuditionSource, LiveHandle, LiveState, schedule_pattern_events,
+};
+pub use midi_input::{
+    MidiInputSession, MidiInputStatus, midi_bytes_to_event, try_start_midi_input,
+};
 pub use output::{
     DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE, OutputKind, OutputSnapshot, RealTimeOutput,
 };
@@ -129,6 +142,22 @@ mod tests {
             !s.playing && s.position.get() >= 2_400
         });
         assert!(snap.position.get() >= 2_400);
+    }
+
+    #[test]
+    fn null_output_live_audition_reaches_pump() {
+        let out = RealTimeOutput::new_null();
+        let handle = out.live_handle();
+        out.set_source(handle.audition_source(48_000, 2));
+        assert!(out.live_note_on(60, 100));
+        let _ = wait_until(&out, Duration::from_secs(5), |_| {
+            handle.active_notes().contains(&60)
+        });
+        assert!(out.live_note_off(60));
+        let _ = wait_until(&out, Duration::from_secs(5), |_| {
+            !handle.active_notes().contains(&60)
+        });
+        out.clear_source();
     }
 
     /// 実機確認用（既定では無効）。スピーカーから音が出る環境で実行する:

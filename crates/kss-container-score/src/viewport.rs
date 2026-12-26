@@ -216,6 +216,28 @@ pub fn hit_test_note(
     best.map(|(id, _)| id)
 }
 
+/// ページ矩形（左上・右下、順序は問わない）内の符頭中心を持つ音符を返す。
+pub fn hit_test_notes_in_rect(
+    layout: &LayoutResult,
+    page: usize,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+) -> Vec<ScoreNoteId> {
+    let (lox, hix) = (x1.min(x2), x1.max(x2));
+    let (loy, hiy) = (y1.min(y2), y1.max(y2));
+    let mut out: Vec<ScoreNoteId> = layout
+        .notes
+        .iter()
+        .filter(|n| n.page == page && n.x >= lox && n.x <= hix && n.y >= loy && n.y <= hiy)
+        .map(|n| n.note_id)
+        .collect();
+    out.sort_by_key(|id| id.as_u64());
+    out.dedup();
+    out
+}
+
 /// ページ座標を含む小節。y は段の範囲（上下の余白含む）で絞り、
 /// 該当が無ければ x 範囲だけで最も近い小節へフォールバックする。
 pub fn hit_test_measure(

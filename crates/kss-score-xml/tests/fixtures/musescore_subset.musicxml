@@ -114,7 +114,7 @@
         <staff>1</staff>
         <beam>end</beam>
         <notations>
-          <tuplet type="stop" number="1"/>
+          <tuplet type="stop" number="1" bracket="yes" show-number="actual"/>
           <slur type="stop" number="1"/>
         </notations>
       </note>

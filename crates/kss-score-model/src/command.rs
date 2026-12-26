@@ -20,6 +20,8 @@ pub enum ScoreCommand {
     RemovePart(PartId),
     /// パートを置き換える（同一 ID）。
     UpdatePart(Part),
+    /// パートの表示順を置き換える（全パートの置換順序でなければならない）。
+    ReorderParts(Vec<PartId>),
     AddMeasure(Measure),
     RemoveMeasure(MeasureId),
     /// 小節を置き換える（同一 ID。タイトル相当の小節線変更等）。
@@ -47,6 +49,7 @@ impl ScoreCommand {
             ScoreCommand::AddPart(p) => format!("add part {}", p.id().as_u64()),
             ScoreCommand::RemovePart(id) => format!("remove part {}", id.as_u64()),
             ScoreCommand::UpdatePart(p) => format!("update part {}", p.id().as_u64()),
+            ScoreCommand::ReorderParts(_) => "reorder parts".into(),
             ScoreCommand::AddMeasure(m) => format!("add measure {}", m.id().as_u64()),
             ScoreCommand::RemoveMeasure(id) => format!("remove measure {}", id.as_u64()),
             ScoreCommand::UpdateMeasure(m) => format!("update measure {}", m.id().as_u64()),
@@ -90,6 +93,7 @@ enum Primitive {
     UpsertAttributes(StaffAttributes),
     DeleteAttributes(StaffAttributesId),
     SetTempoMap(TempoMap),
+    SetPartOrder(Vec<PartId>),
 }
 
 fn apply_primitive(score: &mut Score, p: &Primitive) {
@@ -106,6 +110,7 @@ fn apply_primitive(score: &mut Score, p: &Primitive) {
         Primitive::UpsertAttributes(v) => score.insert_attributes(v.clone()),
         Primitive::DeleteAttributes(id) => score.remove_attributes_raw(*id),
         Primitive::SetTempoMap(m) => score.set_tempo_map_raw(m.clone()),
+        Primitive::SetPartOrder(o) => score.set_part_order_raw(o.clone()),
     }
 }
 
@@ -161,6 +166,22 @@ fn plan(score: &Score, cmd: &ScoreCommand) -> Result<(Vec<Primitive>, Vec<Primit
                 vec![Primitive::UpsertPart(old)],
             ))
         }
+        ScoreCommand::ReorderParts(order) => {
+            let current: Vec<PartId> = score.part_order().to_vec();
+            let mut sorted_new = order.clone();
+            sorted_new.sort_by_key(|id| id.as_u64());
+            let mut sorted_cur = current.clone();
+            sorted_cur.sort_by_key(|id| id.as_u64());
+            if sorted_new != sorted_cur {
+                return Err(ScoreError::InvalidInput(
+                    "reorder parts must be a permutation of all parts".into(),
+                ));
+            }
+            Ok((
+                vec![Primitive::SetPartOrder(order.clone())],
+                vec![Primitive::SetPartOrder(current)],
+            ))
+        }
         ScoreCommand::RemovePart(id) => {
             let part = score
                 .part(*id)
@@ -213,6 +234,7 @@ fn plan(score: &Score, cmd: &ScoreCommand) -> Result<(Vec<Primitive>, Vec<Primit
             inverse.extend(attributes.iter().cloned().map(Primitive::UpsertAttributes));
             forward.push(Primitive::SetTempoMap(tempo_map_after(score, &forward)));
             inverse.push(Primitive::SetTempoMap(tempo_map_after(score, &inverse)));
+            inverse.push(Primitive::SetPartOrder(score.part_order().to_vec()));
             Ok((forward, inverse))
         }
         ScoreCommand::AddMeasure(measure) => {

@@ -15,6 +15,14 @@ pub trait BlockSource: Send {
     fn position(&self) -> SamplePos;
     /// 再生中か。
     fn is_playing(&self) -> bool;
+    /// ポンプがレンダすべきか（既定は再生中と同義）。
+    ///
+    /// ライブ試聴音源は、トランスポート停止中でも試聴ノートの
+    /// 発音・リリースのためにレンダを続ける必要があるため上書きする。
+    /// 公開スナップショットの `playing` は引き続き [`Self::is_playing`] を使う。
+    fn needs_render(&self) -> bool {
+        self.is_playing()
+    }
     /// 再生開始。
     fn play(&mut self);
     /// 停止（位置は保持）。
@@ -44,6 +52,10 @@ impl BlockSource for Box<dyn BlockSource> {
 
     fn is_playing(&self) -> bool {
         (**self).is_playing()
+    }
+
+    fn needs_render(&self) -> bool {
+        (**self).needs_render()
     }
 
     fn play(&mut self) {

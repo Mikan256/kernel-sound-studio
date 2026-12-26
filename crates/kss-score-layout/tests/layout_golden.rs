@@ -349,7 +349,7 @@ fn pagination_and_cursor_sync() {
 #[test]
 fn optional_musescore_oracle_is_never_required() {
     // 外部エングレーバはテスト用オラクルとしてのみ扱う。
-    // 製品コード・必須テストには組み込まないため、ここではコマンド存在確認のみ。
+    // 製品コード・必須テストには組み込まないため、コマンド存在確認のみ。
     let has_oracle = std::process::Command::new("mscore")
         .arg("--version")
         .output()
@@ -363,9 +363,288 @@ fn optional_musescore_oracle_is_never_required() {
     if !has_oracle {
         eprintln!("MuseScore oracle not installed; skipping optional roundtrip check");
     }
-    // オラクルがあってもなくても、レイアウトはヘッドレスで完結する。
     let layout = layout_score(&fixture_score(), &LayoutOptions::default());
     assert!(!layout.glyphs.is_empty());
+}
+
+#[test]
+fn tuplet_bracket_number_and_repeat_barlines_are_laid_out() {
+    let score = fixture_score();
+    let layout = layout_score(&score, &LayoutOptions::default());
+    // 連符の括弧と数字（3連符の "3"）。
+    assert!(
+        !layout.lines_of(LineKind::TupletBracket).is_empty(),
+        "tuplet bracket"
+    );
+    let numbers = layout.texts_of(TextRole::TupletNumber);
+    assert_eq!(numbers.len(), 1, "{numbers:?}");
+    assert_eq!(numbers[0].text, "3");
+    // リピート記号のドットと小節線種別（太線／細線）が描画される。
+    assert!(
+        !layout.glyphs_of(GlyphRole::RepeatDot).is_empty(),
+        "repeat dots"
+    );
+    assert!(
+        layout
+            .lines_of(LineKind::Barline)
+            .iter()
+            .any(|l| l.thickness > 0.3 * layout.options.staff_space),
+        "repeat barline thick stroke"
+    );
+}
+
+#[test]
+fn multi_voice_lyric_and_dynamics_collisions_are_resolved() {
+    let mut score = Score::new("Collision", sr(), bpm(120.0));
+    let pid = score.alloc_part_id();
+    let mid = score.alloc_measure_id();
+    let part = Part::new(pid, "P1", "Singer", None, None, 1).unwrap();
+    let measure = Measure::new(mid, pid, 0, "1", None, None);
+    let attrs = kss_score_model::StaffAttributes::new(
+        score.alloc_attributes_id(),
+        mid,
+        1,
+        Some(480),
+        Some(KeySignature {
+            fifths: 0,
+            mode: None,
+        }),
+        Some(kss_core::TimeSignature::DEFAULT),
+        vec![Clef {
+            sign: "G".into(),
+            line: Some(2),
+            clef_octave_change: 0,
+        }],
+        None,
+    )
+    .unwrap();
+    let mut notes = Vec::new();
+    // 声部 1: 高い音 + 歌詞 + 強弱。
+    for (off, step) in [
+        (0, Step::C),
+        (PPQ, Step::D),
+        (2 * PPQ, Step::E),
+        (3 * PPQ, Step::F),
+    ] {
+        notes.push(
+            ScoreNote::new(
+                score.alloc_note_id(),
+                ScoreNoteInit {
+                    measure_id: Some(mid),
+                    staff: 1,
+                    voice: 1,
+                    offset_ticks: off,
+                    duration_ticks: PPQ,
+                    kind: Some(ScoreElementKind::Note {
+                        step,
+                        alter_centi: 0,
+                        octave: 5,
+                        accidental: None,
+                    }),
+                    note_type: Some(NoteType::Quarter),
+                    lyrics: if off == 0 {
+                        vec![Lyric {
+                            number: Some("1".into()),
+                            syllabic: Some("single".into()),
+                            text: "la".into(),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+    }
+    // 声部 2: 同時刻の低い音（符幹は下向き、水平オフセットが離れる）。
+    notes.push(
+        ScoreNote::new(
+            score.alloc_note_id(),
+            ScoreNoteInit {
+                measure_id: Some(mid),
+                staff: 1,
+                voice: 2,
+                offset_ticks: 0,
+                duration_ticks: PPQ,
+                kind: Some(ScoreElementKind::Note {
+                    step: Step::C,
+                    alter_centi: 0,
+                    octave: 4,
+                    accidental: None,
+                }),
+                note_type: Some(NoteType::Quarter),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    notes.push(
+        ScoreNote::new(
+            score.alloc_note_id(),
+            ScoreNoteInit {
+                measure_id: Some(mid),
+                staff: 1,
+                voice: 2,
+                offset_ticks: PPQ,
+                duration_ticks: PPQ,
+                kind: Some(ScoreElementKind::Note {
+                    step: Step::D,
+                    alter_centi: 0,
+                    octave: 4,
+                    accidental: None,
+                }),
+                note_type: Some(NoteType::Quarter),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let dyn_dir = Direction::new(
+        score.alloc_direction_id(),
+        mid,
+        1,
+        0,
+        DirectionKind::Dynamics(Dynamic::F),
+    )
+    .unwrap();
+    let dyn2 = Direction::new(
+        score.alloc_direction_id(),
+        mid,
+        1,
+        PPQ / 2,
+        DirectionKind::Dynamics(Dynamic::P),
+    )
+    .unwrap();
+    score = Score::from_collections(
+        "Collision",
+        score.tempo_map().clone(),
+        480,
+        vec![part],
+        vec![measure.clone()],
+        notes,
+        vec![dyn_dir, dyn2],
+        vec![attrs],
+    )
+    .unwrap();
+    let layout = layout_score(&score, &LayoutOptions::default());
+    let v1 = layout
+        .notes
+        .iter()
+        .find(|n| n.voice == 1 && n.tick_start == 0)
+        .unwrap();
+    let v2 = layout.notes.iter().find(|n| n.voice == 2).unwrap();
+    assert!(
+        (v2.x - v1.x).abs() > layout.options.staff_space * 0.4,
+        "voices same onset must be offset: v1={} v2={}",
+        v1.x,
+        v2.x
+    );
+    // 歌詞はスタッフ直下にあり、重なりがない。
+    let lyrics = layout.texts_of(TextRole::Lyric);
+    assert_eq!(lyrics.len(), 1);
+    let lyric = lyrics[0];
+    let sp = layout.options.staff_space;
+    let staff_top = layout.systems[0].staff_tops[0];
+    assert!(
+        lyric.y >= staff_top + 4.0 * sp && lyric.y < staff_top + 9.0 * sp,
+        "lyric y={}",
+        lyric.y
+    );
+    // 強弱グリフは歌詞や他の強弱と重ならない。
+    let dyns: Vec<_> = layout.glyphs_of(GlyphRole::Dynamic);
+    assert_eq!(dyns.len(), 2);
+    for w in dyns.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let overlap_y = (a.y - b.y).abs() < sp * 1.2;
+        let overlap_x = (a.x - b.x).abs() < sp * 1.5;
+        assert!(
+            !(overlap_x && overlap_y),
+            "dynamics collide: {:?} vs {:?}",
+            a,
+            b
+        );
+    }
+}
+
+#[test]
+fn hairpin_and_full_bar_rest_are_laid_out() {
+    let xml = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kss-score-xml/tests/fixtures/musescore_part_groups.musicxml"
+    ))
+    .unwrap();
+    let (score, report) = import_str(&xml, sr(), bpm(120.0)).unwrap();
+    assert!(report.unsupported_elements.is_empty(), "{report:?}");
+    let layout = layout_score(&score, &LayoutOptions::default());
+    // ヘアピンは crescendo の増分として 2 本線で描く。
+    assert!(
+        layout.lines_of(LineKind::Hairpin).len() >= 2,
+        "hairpin lines {}",
+        layout.lines_of(LineKind::Hairpin).len()
+    );
+    // 全小節休符は小節中央に置かれた全休符グリフとして描く。
+    let cello = score
+        .parts()
+        .find(|p| p.xml_id() == "P3")
+        .expect("cello part");
+    let measures = score.measures_of_part(cello.id());
+    let measure = measures.first().unwrap();
+    let rest_notes = score.notes_in_measure(measure.id());
+    let rest = rest_notes.first().expect("full bar rest");
+    assert!(rest.is_rest());
+    assert_eq!(rest.note_type(), Some(NoteType::Whole));
+    let anchor = layout
+        .notes
+        .iter()
+        .find(|n| n.note_id == rest.id())
+        .expect("rest layout");
+    let m = layout
+        .measures
+        .iter()
+        .find(|m| m.id == measure.id())
+        .unwrap();
+    let center = m.content_x + (m.width - (m.content_x - m.x)) * 0.5;
+    assert!(
+        (anchor.x - center).abs() < 0.01,
+        "full-bar rest must be centered: {} vs {center} (width {})",
+        anchor.x,
+        m.width
+    );
+    let rest_glyphs = layout.glyphs_of(GlyphRole::Rest);
+    let rest_glyph = rest_glyphs
+        .iter()
+        .find(|g| g.note_id == Some(rest.id()))
+        .expect("rest glyph");
+    assert_eq!(rest_glyph.code, '\u{E4E3}');
+    // グループ括弧（1 グループ）のみが横線で描かれ、パート名とグループ名がある。
+    assert_eq!(score.part_groups().len(), 1);
+    assert!(!layout.texts_of(TextRole::PartGroupName).is_empty());
+    let system = &layout.systems[0];
+    assert_eq!(system.parts.len(), 3);
+    // グループ内のパート間はグループなし/後続より詰まっている。
+    let d_in_group = system.parts[1].staff_tops[0] - system.parts[0].staff_tops[0];
+    let d_out_group = system.parts[2].staff_tops[0] - system.parts[1].staff_tops[0];
+    let expected = layout.options.part_group_gap_spaces * layout.options.staff_space;
+    assert!(
+        (d_out_group - d_in_group - expected).abs() < 1e-6,
+        "group gap: in={d_in_group} out={d_out_group} expected gap {expected}"
+    );
+    // グループ間スペーシングを広げるとグループ外の間隔だけが増える。
+    let wide = layout_score(
+        &score,
+        &LayoutOptions {
+            part_group_gap_spaces: 12.0,
+            ..LayoutOptions::default()
+        },
+    );
+    let wide_in = wide.systems[0].parts[1].staff_tops[0] - wide.systems[0].parts[0].staff_tops[0];
+    let wide_out = wide.systems[0].parts[2].staff_tops[0] - wide.systems[0].parts[1].staff_tops[0];
+    assert!((wide_in - d_in_group).abs() < 1e-6);
+    assert!(
+        (wide_out - d_out_group - 8.0 * layout.options.staff_space).abs() < 1e-6,
+        "group gap wide: in={wide_in} out={wide_out}"
+    );
 }
 
 fn multipart_fixture_score() -> Score {

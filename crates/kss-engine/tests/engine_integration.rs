@@ -502,3 +502,110 @@ fn reference_tone_is_deterministic_and_non_silent() {
     assert!(reference_tone(48_000, 2, 10, 0.0).is_err());
     assert!(reference_tone(48_000, 2, 10, 30_000.0).is_err());
 }
+
+#[test]
+fn offline_render_applies_track_gain_pan_master_and_mute_solo() {
+    use kss_core::Command as CoreCommand;
+    let mut ed = Editor::new(doc_with_tempo());
+    // 左に定数波 0.5、右に定数波 -0.25 を置く。
+    add_audio_region(
+        &mut ed,
+        "left.wav",
+        constant_wav_bytes(48_000, 1, 100, 0.5),
+        0,
+        0,
+        100,
+        0,
+        0,
+    );
+    add_audio_region(
+        &mut ed,
+        "right.wav",
+        constant_wav_bytes(48_000, 1, 100, -0.25),
+        0,
+        0,
+        100,
+        0,
+        0,
+    );
+    let tracks: Vec<kss_core::TrackId> = ed.document().tracks().map(|t| t.id()).collect();
+    assert_eq!(tracks.len(), 2);
+    // 1 本目を -6.0206dB（約 0.5倍）＋左パンのみに、2 本目を右パンのみに。
+    ed.execute(CoreCommand::SetTrackMix {
+        id: tracks[0],
+        gain_db: -6.020_599_913_279_624,
+        pan: -1.0,
+    })
+    .unwrap();
+    ed.execute(CoreCommand::SetTrackMix {
+        id: tracks[1],
+        gain_db: 0.0,
+        pan: 1.0,
+    })
+    .unwrap();
+
+    let engine = Engine::from_document(ed.document()).unwrap();
+    let out = engine.render_offline(100).unwrap();
+    // media 1: 0.5 * 0.5 = 0.25 左のみ; media 2: -0.25 右のみ。
+    for frame in 0..100 {
+        assert!(
+            (out.sample(frame, 0) - 0.25).abs() < 1e-5,
+            "frame {frame} left {}",
+            out.sample(frame, 0)
+        );
+        assert!(
+            (out.sample(frame, 1) + 0.25).abs() < 1e-5,
+            "frame {frame} right {}",
+            out.sample(frame, 1)
+        );
+    }
+
+    // マスター -6.0206dB で両方半分。
+    ed.execute(CoreCommand::SetMasterGain {
+        gain_db: -6.020_599_913_279_624,
+    })
+    .unwrap();
+    let engine = Engine::from_document(ed.document()).unwrap();
+    let out = engine.render_offline(10).unwrap();
+    for frame in 0..10 {
+        assert!(
+            (out.sample(frame, 0) - 0.125).abs() < 1e-5,
+            "master left {}",
+            out.sample(frame, 0)
+        );
+        assert!(
+            (out.sample(frame, 1) + 0.125).abs() < 1e-5,
+            "master right {}",
+            out.sample(frame, 1)
+        );
+    }
+
+    // ソロで 1 本目だけ。
+    ed.execute(CoreCommand::UpdateTrack {
+        id: tracks[0],
+        name: "left.wav".into(),
+        muted: false,
+        solo: true,
+    })
+    .unwrap();
+    let engine = Engine::from_document(ed.document()).unwrap();
+    assert_eq!(
+        engine.audio_region_count(),
+        1,
+        "solo excludes non-solo tracks"
+    );
+    // 両トラックとも solo=false の 2本目は非可聴、1本目のみ（total regions 1）。
+    let out = engine.render_offline(10).unwrap();
+    for frame in 0..10 {
+        assert!(
+            (out.sample(frame, 0) - 0.125).abs() < 1e-5,
+            "solo left {}",
+            out.sample(frame, 0)
+        );
+        assert!(
+            out.sample(frame, 1).abs() < 1e-9,
+            "solo right must be silent, got {}",
+            out.sample(frame, 1)
+        );
+    }
+}

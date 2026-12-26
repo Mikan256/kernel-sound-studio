@@ -18,6 +18,9 @@
 | T6 | DAW拡張コンテナ: ピアノロールMIDI編集＋VST3/CLAPプラグインホスト＋ビット低減FX | T4, T5 | done |
 | T7 | 譜面データモデル＋MusicXMLサブセット入出力＋再生イベント変換 | T3, T4 | done |
 | T8 | 譜面レイアウト/記譜整形エンジン(SMuFL/Bravura、純Rustヘッドレス)＋譜面コンテナ統合 | T5, T7 | done |
+| T9〜T20 | 実ファイル I/O・プロジェクト保存（T12）、実 SFZ 再生（T13）、譜面編集UX／マルチパート（T14/T15）、記譜整形とCIオラクル（T20）、DAWタイムライン（T17）、リアルタイム音声/MIDI（T18）、SFZ CLAPワーカー（T19）等 | — | done |
+| T21 | 譜面入力・パート編集UX | — | done |
+| T22 | 配布・回帰検証・性能ベースライン | T21 | done |
 
 ## 各タスクの要点
 
@@ -78,6 +81,11 @@
 ### T15 オーケストラ向けマルチパート譜面対応（実装済み）
 
 - 3 パート以上のスコア作成／編集／表示／再生、パート追加・削除・名称／略称、パート別スタッフ、複数パートの段組み・括弧・スペーシング、複数パート MusicXML 往復、マルチパート再生イベントを実装しました（詳細・残課題は [score-subset §2 / §8 / §9](score-subset.md)）。
+
+### T22 配布・回帰検証・性能ベースライン（実装済み）
+
+- Linux tar.gz（任意で AppImage）＋ Windows ZIP の配布スクリプト（`scripts/package.sh`）と GitHub Actions（`release.yml`、タグ push または手動実行で成果物を生成／アップロードし、タグ時は GitHub Release へ添付）を追加しました。sfizz バイナリはコミットせずパッケージング時に取得できた場合のみ同梱し（BSD-2-Clause 表示付き）、取得できない場合は SKIP して継続します。`kss-clap-worker` は `native/clap-worker/build.sh`（g++ のみ）で都度ビルドします（[distribution](distribution.md)、[ADR-0010](decisions/0010-distribution-and-sfizz-bundling.md)）。
+- ヘッドレス Wayland（weston headless＋grim）によるスクリーンショット回帰（`scripts/screenshot-wayland.sh`、ツール無し環境は理由付きスキップ）と、スモーク指標（`startup+smoke elapsed` / `peak_rss` / `latency`）の性能ベースライン＋退行チェック（`scripts/perf-baseline.sh`、閾値は緩め／レポート中心）を追加しました。手動検証項目は [manual-checklist](manual-checklist.md) にまとめました（[performance](performance.md)）。
 
 ## マイルストーン対応（企画書フェーズとの関係）
 

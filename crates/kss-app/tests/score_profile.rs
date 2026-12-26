@@ -187,3 +187,79 @@ fn score_multipart_commands_layout_playback_and_xml_via_shell() {
     assert!(report.unsupported_elements.is_empty(), "{report:?}");
     assert_eq!(imported.score().part_count(), 3);
 }
+
+#[test]
+fn score_t21_commands_part_reorder_pitch_tie_slur_and_input_mode() {
+    let mut state = ShellState::new(ProfileId::Score).unwrap();
+    state.execute_command("score.new").unwrap();
+    state.execute_command("score.add_part").unwrap();
+    state.execute_command("score.add_part").unwrap();
+    assert_eq!(state.score_state().unwrap().score().part_count(), 3);
+    // マニフェストに新コマンドが載っている。
+    let commands = state.host().commands_for_active_profile();
+    for id in [
+        "score.move_part_up",
+        "score.move_part_down",
+        "score.toggle_tie",
+        "score.toggle_slur",
+        "score.toggle_note_input",
+        "score.pitch_up",
+        "score.pitch_down",
+    ] {
+        assert!(commands.iter().any(|(_, c)| c.id == id), "{id} missing");
+    }
+    // パート並べ替え（アクティブは最後のパート）→ コマンドで先頭へ寄せ、Undo で戻る。
+    state.execute_command("score.move_part_up").unwrap();
+    state.execute_command("score.move_part_up").unwrap();
+    let first = state
+        .score_state()
+        .unwrap()
+        .score()
+        .parts()
+        .next()
+        .unwrap()
+        .id();
+    assert_eq!(state.score_state().unwrap().active_part(), Some(first));
+    state.execute_command("score.undo").unwrap();
+    let first_after_undo = state
+        .score_state()
+        .unwrap()
+        .score()
+        .parts()
+        .next()
+        .unwrap()
+        .id();
+    assert_ne!(
+        state.score_state().unwrap().active_part(),
+        Some(first_after_undo)
+    );
+
+    // 音符入力モード切替と、選択音符の音高コマンド。
+    state.execute_command("score.toggle_note_input").unwrap();
+    assert!(state.score_state().unwrap().note_input_mode());
+    {
+        let score = state.score_state_mut().unwrap();
+        score.set_input_duration(NoteType::Quarter, 0);
+        score.set_cursor_tick(0);
+        score.insert_pitch(Step::C, 4, None).unwrap();
+    }
+    state.execute_command("score.pitch_up").unwrap();
+    let n = state.score_state().unwrap().score().notes().next().unwrap();
+    assert_eq!(n.midi_pitch(), Some(62));
+    state.execute_command("score.pitch_down").unwrap();
+    let n = state.score_state().unwrap().score().notes().next().unwrap();
+    assert_eq!(n.midi_pitch(), Some(60));
+    // 次の同一音高へタイを付けられる（開始のみでもコマンドは通る）。
+    {
+        let score = state.score_state_mut().unwrap();
+        score.insert_pitch(Step::C, 4, None).unwrap();
+        let first_id = score.score().notes().map(|n| n.id()).next().unwrap();
+        score.select_note(first_id).unwrap();
+    }
+    state.execute_command("score.toggle_tie").unwrap();
+    let notes: Vec<_> = state.score_state().unwrap().score().notes().collect();
+    assert!(notes[0].tie_start());
+    state.execute_command("score.toggle_slur").unwrap();
+    let notes: Vec<_> = state.score_state().unwrap().score().notes().collect();
+    assert!(!notes[0].slurs().is_empty());
+}

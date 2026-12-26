@@ -18,7 +18,7 @@ use crate::hash::base64_decode;
 use crate::media::MediaId;
 use crate::model::{
     AutomationLane, AutomationPoint, AutomationPointId, Clip, ClipId, ClipKind, Document, Marker,
-    MarkerId, Note, NoteId, Region, RegionId, Track, TrackId,
+    MarkerId, Note, NoteId, Region, RegionId, Track, TrackId, validate_gain_db, validate_pan,
 };
 use crate::time::{MicroBpm, SamplePos, SampleRate, TempoEvent, TempoMap, TickPos};
 
@@ -138,11 +138,16 @@ pub fn document_to_json(doc: &Document) -> Value {
             })).collect::<Vec<_>>(),
         },
         "media": media,
+        "master": {
+            "gain_db": doc.master_gain_db(),
+        },
         "tracks": doc.tracks().map(|t| json!({
             "id": t.id().as_u64(),
             "name": t.name(),
             "muted": t.muted(),
             "solo": t.solo(),
+            "gain_db": t.gain_db(),
+            "pan": t.pan(),
             "version": t.version(),
         })).collect::<Vec<_>>(),
         "clips": doc.clips().map(|c| {
@@ -234,6 +239,15 @@ pub fn document_from_json(v: &Value) -> Result<Document> {
     let tempo_map = TempoMap::from_events(sample_rate, events).map_err(|e| invalid(ctx, e))?;
 
     let mut doc = Document::new_restored(title, revision, tempo_map);
+    // マスターバス（旧ドキュメントには無いので省略時は 0 dB）。
+    if let Some(master) = obj.get("master")
+        && !master.is_null()
+    {
+        let mo = req_obj(master, "master bus")?;
+        let gain_db = req_f64(req(mo, "gain_db", "master bus")?, "master bus")?;
+        validate_gain_db(gain_db).map_err(|e| invalid("master bus", e))?;
+        doc.set_master_gain_db(gain_db);
+    }
 
     // メディア（ハッシュ検証付きで先に取り込む）。
     let mut media_frames: std::collections::BTreeMap<MediaId, Option<u64>> =
@@ -290,9 +304,23 @@ pub fn document_from_json(v: &Value) -> Result<Document> {
         let to = req_obj(t, tc)?;
         let tid = id(req(to, "id", tc)?, tc, TrackId)?;
         let mut track = Track::new(tid, req_str(req(to, "name", tc)?, tc)?);
-        // Track::new は muted/solo を持たないため、構築後に復元する補助を使う。
         track.set_muted(req_bool(req(to, "muted", tc)?, tc)?);
         track.set_solo(req_bool(req(to, "solo", tc)?, tc)?);
+        // ゲイン・パンは後方互換のため省略時 0 / 中央として読む。
+        if let Some(v) = to.get("gain_db")
+            && !v.is_null()
+        {
+            let gain_db = req_f64(v, tc)?;
+            validate_gain_db(gain_db).map_err(|e| invalid(tc, e))?;
+            track.set_gain_db(gain_db);
+        }
+        if let Some(v) = to.get("pan")
+            && !v.is_null()
+        {
+            let pan = req_f64(v, tc)?;
+            validate_pan(pan).map_err(|e| invalid(tc, e))?;
+            track.set_pan(pan);
+        }
         track.set_version(req_u64(req(to, "version", tc)?, tc)?);
         if doc.track(tid).is_some() {
             return Err(CoreError::DuplicateId(format!(
