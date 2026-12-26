@@ -367,3 +367,21 @@ CI では Verovio オラクル（`verovio==6.5.0`）をダウンロードして 
 - Wayland 実機でのキー入力・Shift クリック・矩形／縦ドラッグ・OS IME の手動確認は未実施
   （headless の状態遷移と GPUI ケーブル配線のテストまで）。
 - `<part-group>` の入れ子合成、空スタッフの非表示、パート別 MIDI チャネル割当は引き続き後続範囲（§9）。
+
+### 11.6 T21 の検証確定（T26）
+
+- 事前検証（T21 実装時点、全 211 テスト）: キーボード音符入力（`key_input` 単体テストと
+  `score_e2e::keyboard_note_input_mode_durations_rest_and_lyric_guard`）、タイ／スラー、
+  矩形複数選択と一括操作・縦ドラッグ（`score_e2e::multi_selection_rect_nudge_pitch_drag_delete_copy_paste`）、
+  パート名・略称・並べ替えと MusicXML／プロジェクト順（`score_e2e::part_reorder_rename_and_musicxml_and_project_order`）、
+  取込警告表示（`score_e2e::import_unsupported_elements_are_visible_in_state`）を確認。
+- シェル経路: `kss-app/tests/score_profile.rs` の 6 テストで、プロファイル分離、マニフェストコマンド
+  （入力モード・パート並べ替え・音高・タイ・スラー）、3 パート MusicXML 往復、シェル再生カーソルを確認。
+- Score スモーク（`KSS_AUDIO_OUTPUT=null cargo run -p kss-app -- --smoke --profile score`）:
+  `initialized=[score-editor] assets=[bravura-font,score-layout]` で新規→音符入力／編集→Undo/Redo→
+  再生カーソル→MusicXML 書出／再取込→プロジェクト往復が通り、`has_error=false`。
+- 互換オラクル: `KSS_VEROVIO_DIR=<verovio==6.5.0 展開先>` で
+  `cargo test -p kss-score-xml --test verovio_oracle` を実行し、subset／multipart／part_groups の
+  3 フィクスチャが Verovio で load→SVG／MEI 検証まで通ることを確認（未設定時は理由付きスキップ）。
+- 全テスト: `cargo test --workspace` が成功（T25 検証追加後の全件、失敗 0）。
+- 手動確認に残す項目は §11.5 の Wayland 実機でのキー入力・Shift クリック・矩形／縦ドラッグ・OS IME。

@@ -83,6 +83,7 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 - 音楽フォントは **Bravura（OFL）** を使用する。
 - 外部エングレーバは **テスト用のみ**（例: MuseScore による往復検証の基準データ生成）。製品動作には組み込まない。
 - 互換性の基準は **MuseScore 往復**: MusicXML インポート→自前モデル→エクスポート→MuseScore で再インポート、を合格条件とする。
+- 検証確定（T26）: キーボード音符入力・画面パレット、パート名／略称・並べ替え、複数選択の一括編集・縦ドラッグ、MusicXML 取込警告を、headless 状態 E2E（`kss-container-score`）、シェル E2E（`kss-app` の Score プロファイル）、Score スモーク、Verovio オラクル、全ワークスペーステストで確定します。Wayland 実機でのキー入力・Shift クリック・矩形／縦ドラッグ・OS IME は [手動検証チェックリスト](manual-checklist.md) の T26 節／手動項目として残します。
 
 ## 6. データの流れ（例）
 

@@ -14,6 +14,19 @@
 - [ ] ファイルダイアログ: WAV / MusicXML / プロジェクト（`.kssproj`）の開く・保存（Wayland は portal 経由）
 - [ ] マルチモニタ / HiDPI: ウィンドウが画面比率に収まり、文字・譜面が滲まない
 
+### 譜面入力・パート編集UXの検証確定（T26）
+
+自動確認は headless 状態・シェル・スモーク・オラクルまでであり、Wayland 実機でのキー入力・
+Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の手動項目で確認します。
+
+| 手順 | コマンド | 確認内容 |
+| :--- | :--- | :--- |
+| 譜面コンテナ E2E | `cargo test -p kss-container-score --test score_e2e` | キーボード音符入力（モード／音価／付点／休符／IME ガード）、タイ・スラー、矩形複数選択と一括 nudge／削除／コピー／ペースト／縦ドラッグ音高、パート名・略称・並べ替えと MusicXML／プロジェクト順、取込警告表示 |
+| Score シェル E2E | `cargo test -p kss-app --test score_profile` | マニフェストコマンド経由の入力モード・パート並べ替え・音高／タイ／スラー、3 パート MusicXML 往復、譜面資産のプロファイル分離 |
+| Score スモーク | `KSS_AUDIO_OUTPUT=null cargo run -p kss-app -- --smoke --profile score` | `initialized=[score-editor] assets=[bravura-font,score-layout]`、新規→入力／編集→Undo／Redo→再生カーソル→MusicXML 書出／再取込→プロジェクト往復、`has_error=false` |
+| Verovio オラクル | `KSS_VEROVIO_DIR=... cargo test -p kss-score-xml --test verovio_oracle -- --nocapture` | subset／multipart／part_groups の往復を Verovio 6.5.0 で load→SVG／MEI 検証。未設定時は `ORACLE_SKIPPED` で明示スキップ |
+| 全ワークスペース | `cargo test --workspace` | T21 実装時点の事前検証（211 件）に T25 検証分を加えた全テストが失敗 0 で成功 |
+
 ## オーディオ実機
 
 - [ ] 実出力デバイスで DAW / Score / Retro / 音声編集の再生が聞こえ、停止・シーク時にクリック音が無い
