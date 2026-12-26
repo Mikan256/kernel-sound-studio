@@ -85,7 +85,7 @@
 ### T22 配布・回帰検証・性能ベースライン（実装済み）
 
 - Linux tar.gz（任意で AppImage）＋ Windows ZIP の配布スクリプト（`scripts/package.sh`）と GitHub Actions（`release.yml`、タグ push または手動実行で成果物を生成／アップロードし、タグ時は GitHub Release へ添付）を追加しました。sfizz バイナリはコミットせずパッケージング時に取得できた場合のみ同梱し（BSD-2-Clause 表示付き）、取得できない場合は SKIP して継続します。`kss-clap-worker` は `native/clap-worker/build.sh`（g++ のみ）で都度ビルドします（[distribution](distribution.md)、[ADR-0010](decisions/0010-distribution-and-sfizz-bundling.md)）。
-- ヘッドレス Wayland（Xvfb 上の weston x11-backend＋grim。headless-backend は `wl_seat` を提供せず GPUI が panic するため不使用）によるスクリーンショット回帰（`scripts/screenshot-wayland.sh`、ツール無し環境は理由付きスキップ）と、スモーク指標（`startup+smoke elapsed` / `peak_rss` / `latency`）の性能ベースライン＋退行チェック（`scripts/perf-baseline.sh`、閾値は緩め／レポート中心）を追加しました。手動検証項目は [manual-checklist](manual-checklist.md) にまとめました（[performance](performance.md)）。
+- ヘッドレス Wayland（Xvfb 上の weston x11-backend。headless-backend は `wl_seat` を提供せず GPUI が panic するため不使用。weston は wlr-screencopy 非対応で grim 不可のため撮影は X11 root を `import`）によるスクリーンショット回帰（`scripts/screenshot-wayland.sh`、ツール無し環境は理由付きスキップ）と、スモーク指標（`startup+smoke elapsed` / `peak_rss` / `latency`）の性能ベースライン＋退行チェック（`scripts/perf-baseline.sh`、閾値は緩め／レポート中心）を追加しました。手動検証項目は [manual-checklist](manual-checklist.md) にまとめました（[performance](performance.md)）。
 
 ## マイルストーン対応（企画書フェーズとの関係）
 

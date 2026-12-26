@@ -4,9 +4,11 @@
 # Starts Xvfb, runs weston on its x11 backend against it (the x11 backend
 # provides wl_seat, which GPUI requires at startup; weston's headless
 # backend does not provide wl_seat and the app panics), launches the app
-# against weston's Wayland socket, waits for the first window, captures
-# the output with grim, then stops everything. Optionally compares
-# against a baseline PNG when ImageMagick `compare` is available.
+# against weston's Wayland socket, waits for the first window, then
+# captures weston's X11 window on the Xvfb root window (weston does not
+# implement wlr-screencopy, so grim cannot be used) with ImageMagick
+# `import -window root`, falling back to `xwd` + `convert`. Optionally
+# compares against a baseline PNG when ImageMagick `compare` is available.
 #
 # Usage:
 #   scripts/screenshot-wayland.sh [--require] [--profile daw|score|retro]
@@ -16,10 +18,11 @@
 #   KSS_SCREENSHOT_BASELINE, KSS_SCREENSHOT_WAIT_SEC (default 6),
 #   KSS_SCREENSHOT_MAX_DIFF_PCT (default 5, only with compare).
 #
-# If weston/grim (or the app binary) is unavailable the script prints
-# "SKIP: <reason>" and exits 0; with --require it exits 1 instead. This
-# keeps the check usable in environments without Wayland tools while
-# never silently pretending a screenshot was taken.
+# If weston, a capture tool (import / xwd+convert), or the app binary is
+# unavailable the script prints "SKIP: <reason>" and exits 0; with
+# --require it exits 1 instead. This keeps the check usable in
+# environments without the tools while never silently pretending a
+# screenshot was taken.
 set -u
 
 REQUIRE=0
@@ -49,7 +52,19 @@ skip() {
 
 [ "$(uname -s)" = "Linux" ] || skip "headless Wayland screenshot is Linux-only (host: $(uname -s))"
 command -v weston >/dev/null 2>&1 || skip "weston not found in PATH (install weston to run this check)"
-command -v grim >/dev/null 2>&1 || skip "grim not found in PATH (install grim to run this check)"
+# Capture tool: the screenshot is taken from the X11 root window, because
+# weston does not implement wlr-screencopy (grim fails with
+# "compositor doesn't support wlr-screencopy-unstable-v1"). grim remains
+# only as a last-resort fallback for compositors that do support it.
+if command -v import >/dev/null 2>&1; then
+  CAPTURE_TOOL=import
+elif command -v xwd >/dev/null 2>&1 && command -v convert >/dev/null 2>&1; then
+  CAPTURE_TOOL=xwd
+elif command -v grim >/dev/null 2>&1; then
+  CAPTURE_TOOL=grim
+else
+  skip "no X11 screenshot tool found (install imagemagick for 'import', or x11-apps 'xwd' + imagemagick 'convert'; grim cannot capture from weston)"
+fi
 # weston's x11 backend needs an X display; provide one via Xvfb unless
 # DISPLAY is already set. Without either, weston cannot create a seat.
 if command -v Xvfb >/dev/null 2>&1; then
@@ -98,6 +113,9 @@ if [ "$HAVE_XVFB" = 1 ]; then
   done
   export DISPLAY="$XVFB_DISPLAY"
 fi
+# Remember the X display for the capture step; DISPLAY itself is unset
+# below so the app stays a pure Wayland client.
+X_DISPLAY="$DISPLAY"
 
 weston --backend=x11-backend.so --socket="$SOCKET" --width=1280 --height=800 \
   >"$OUT/weston.log" 2>&1 &
@@ -109,8 +127,9 @@ while [ ! -S "$XDG_RUNTIME_DIR/$SOCKET" ] && [ $i -lt 50 ]; do
 done
 [ -S "$XDG_RUNTIME_DIR/$SOCKET" ] || { echo "ERROR: weston socket $SOCKET did not appear"; exit 1; }
 
-# The app and grim are pure Wayland clients here; drop DISPLAY so the
-# X display used only by weston's x11 backend cannot confuse them.
+# The app is a pure Wayland client here; drop DISPLAY so the X display
+# used only by weston's x11 backend cannot confuse it. The capture step
+# below addresses the X display explicitly via $X_DISPLAY.
 unset DISPLAY
 "$APP_BIN" --profile "$PROFILE" >"$OUT/app.log" 2>&1 &
 APP_PID=$!
@@ -118,8 +137,18 @@ sleep "$WAIT_SEC"
 if ! kill -0 "$APP_PID" 2>/dev/null; then
   echo "ERROR: app exited before screenshot; see $OUT/app.log"; cat "$OUT/app.log"; exit 1
 fi
-if ! grim "$PNG" 2>"$OUT/grim.log"; then
-  echo "ERROR: grim failed; see $OUT/grim.log"; cat "$OUT/grim.log"; exit 1
+# Capture weston's X11 window (1280x800) from the X root window.
+case "$CAPTURE_TOOL" in
+  import)
+    import -display "$X_DISPLAY" -window root "$PNG" 2>"$OUT/capture.log" ;;
+  xwd)
+    xwd -display "$X_DISPLAY" -root -silent 2>"$OUT/capture.log" \
+      | convert xwd:- png:"$PNG" 2>>"$OUT/capture.log" ;;
+  grim)
+    grim "$PNG" 2>"$OUT/capture.log" ;;
+esac
+if [ $? -ne 0 ]; then
+  echo "ERROR: screenshot capture ($CAPTURE_TOOL) failed; see $OUT/capture.log"; cat "$OUT/capture.log"; exit 1
 fi
 [ -s "$PNG" ] || { echo "ERROR: screenshot $PNG is empty"; exit 1; }
 echo "screenshot: $PNG ($(wc -c < "$PNG") bytes, profile=$PROFILE)"

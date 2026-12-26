@@ -109,19 +109,21 @@ jobs:
         run: cargo build --workspace
 
   # T22: headless Wayland screenshot regression (scripts/screenshot-wayland.sh).
-  # Runs weston on its x11 backend under Xvfb + grim with software rendering.
-  # The x11 backend provides wl_seat, which GPUI requires at startup;
-  # weston's headless backend does not provide wl_seat (app panics).
+  # Runs weston on its x11 backend under Xvfb with software rendering and
+  # captures weston's X11 window from the X root window (ImageMagick
+  # `import`), because weston does not implement wlr-screencopy (grim
+  # cannot capture). The x11 backend provides wl_seat, which GPUI
+  # requires at startup; weston's headless backend does not (app panics).
   # Kept non-blocking (continue-on-error) until it is proven stable on
   # GitHub's GPU-less runners; the script itself SKIPs with a reason when
-  # weston/grim/Xvfb are unavailable. Artifacts are uploaded either way.
+  # weston/Xvfb/a capture tool are unavailable. Artifacts uploaded either way.
   wayland-screenshot:
     name: headless Wayland screenshot (ubuntu)
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux build dependencies + weston/grim/xvfb
+      - name: Install Linux build dependencies + weston/xvfb/imagemagick
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -132,8 +134,9 @@ jobs:
             libvulkan-dev \
             libasound2-dev \
             weston \
-            grim \
-            xvfb
+            xvfb \
+            imagemagick \
+            x11-apps
       - name: Install Rust (1.101.0)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -142,7 +145,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
       - name: Build app
         run: cargo build -p kss-app
-      - name: Headless Wayland screenshot (Xvfb + weston x11 backend + grim, software rendering)
+      - name: Headless Wayland screenshot (Xvfb + weston x11 backend, X11 root capture via import)
         shell: bash
         run: bash scripts/screenshot-wayland.sh --profile daw --out dist/screenshot
       - name: Upload screenshot artifact
