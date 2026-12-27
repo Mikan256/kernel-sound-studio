@@ -72,9 +72,21 @@ fn clap_is_preferred_and_vst3_follows_policy() {
         PluginFormat::Vst3
     );
 
-    // 既定では VST3 SDK 方針により拒否される。
+    // T36/ADR-0011 で VST3 は既定で有効。非パス ID の参照モックは従来の
+    // in-process モック経路を維持する。
     let mut host = PluginHost::in_process();
-    let err = host.load(&vst3).unwrap_err();
+    assert_eq!(host.vst3_policy(), &Vst3Policy::Enabled);
+    assert!(Vst3Policy::default().allows());
+    let id = host.load(&vst3).unwrap();
+    let out = process_constant(&mut host, id, 0.5);
+    assert_eq!(out[0], 0.5);
+
+    // 明示無効化（Vst3Policy::Disabled）は VST3 を拒否する。
+    let mut disabled = PluginHost::in_process_with_config(HostConfig {
+        vst3_policy: Vst3Policy::Disabled,
+        auto_recover: true,
+    });
+    let err = disabled.load(&vst3).unwrap_err();
     assert!(matches!(
         err,
         PluginError::UnsupportedFormat {
@@ -82,12 +94,9 @@ fn clap_is_preferred_and_vst3_follows_policy() {
             ..
         }
     ));
-    assert_eq!(
-        host.vst3_policy(),
-        &Vst3Policy::UnsupportedPendingSdkDecision
-    );
+    assert!(!disabled.vst3_policy().allows());
 
-    // 実験モードでは同じワーカー境界で VST3 形式も扱える（アダプタ差し替え可能）。
+    // 旧称 EnabledExperimental は後方互換として許可を維持する。
     let mut experimental = PluginHost::in_process_with_config(HostConfig {
         vst3_policy: Vst3Policy::EnabledExperimental,
         auto_recover: true,

@@ -15,13 +15,20 @@ Kernel Sound Studio のプロジェクトは JSON 1 ファイル（推奨拡張�
   "version": 2,
   "application": "Kernel Sound Studio",
   "saved_profile": "daw",
-  "document": { "...": "kss-core ドキュメント JSON" },
-  "daw_document": { "...": "DAW コンテナのドキュメント JSON" },
-  "retro_document": { "...": "Retro コンテナのピアノロール MIDI ドキュメント JSON" },
-  "score": { "...": "kss-score-model 譜面 JSON" },
+  "document": { "...": "kss-core 音声ドキュメント JSON" },
+  "daw_document": { "...": "統合 DAW（タイムライン・MIDI ノート・ミュージッククリップ）ドキュメント JSON" },
+  "retro_document": null,
+  "score": null,
   "daw_settings": {
     "sfz_path": "inst.sfz",
     "bit_reduction": { "bit_depth": 8, "target_sample_rate": 24000 },
+    "pattern": {
+      "bpm": 120.0,
+      "selected_step": 0,
+      "steps": [
+        { "on": true, "note": 60, "velocity": 100 }
+      ]
+    },
     "plugins": [
       {
         "id": "mock.clap.gain",
@@ -36,14 +43,26 @@ Kernel Sound Studio のプロジェクトは JSON 1 ファイル（推奨拡張�
 }
 ```
 
+- **T37 統合形式:** DAW と Retro は単一の `DawState` として動作し、保存時は
+  `daw_document` と `daw_settings`（`sfz_path` / `bit_reduction` / `plugins` /
+  `pattern`）だけを使用します。新規保存では `retro_document` と
+  `retro_settings` は `null` です。`saved_profile` は `daw` または `score`
+  （旧 `retro` は `daw` に正規化）です。
 - スロットは現在のプロファイルで初期化されているコンテナ分だけが入り、他は `null` です。
-- 音声/DAW/Retro ドキュメントと譜面の両方を含むプロジェクトは、現行プロファイル構成では同時には開けません（エラー表示され、現在の編集は保持されます）。
-- 片方だけのプロジェクトを別プロファイルで開くと、検証後にプロファイルが切り替わります。
+- 音声/DAW ドキュメントと譜面の両方を含むプロジェクトは同時に開けません
+  （エラー表示され、現在の編集は保持されます）。DAW と Score の切り替えは検証後に自動で行われます。
+- **旧 v2 互換:** `retro_document` / `retro_settings` だけを持つ旧プロジェクトは、
+  統合 DAW 状態へ自動移行して読み込みます。旧 v2 で DAW と Retro の両ドキュメントがある場合は
+  `daw_document` に統合し、Retro ドキュメントの MIDI ノートを
+  `daw_document` に無い分だけ取り込みます（`retro_settings` のパターンも未設定なら引き継ぎ）。
+  統合が起きた場合は警告を返します。両設定スロットの値が競合する場合は `daw_settings` を優先し、
+  警告を返します。
 
 ## DAW / Retro 設定（v2）
 
-`daw_settings` / `retro_settings` には各コンテナの設定を保存します
-（コンテナが初期化されていないプロファイルでは `null`）。
+`daw_settings` に統合 DAW（Retro 機能を含む）の設定を保存します。
+旧形式の `retro_settings` も互換読込します。コンテナが初期化されていないプロファイルでは
+`null` です。
 
 - `sfz_path`: SFZ 音源ファイルのパス。保存時はプロジェクト基準の相対パスへ寄せ、
   読込時はプロジェクトファイルのあるディレクトリ基準で解決します
@@ -54,8 +73,19 @@ Kernel Sound Studio のプロジェクトは JSON 1 ファイル（推奨拡張�
 - `plugins`: プラグインチェーンの状態列です。各要素はディスクリプタ
   （`id` / `name` / `format`（`clap` / `vst3`）/ `latency_samples`）と、
   プラグインが保存した状態バイト列の Base64（`state_base64`）を持ちます。
-  読込時はチェーン順にロードして状態を復元します。VST3 は現行ホスト方針では
-  ロードできないため、含むプロジェクトは検証で拒否されます。
+  読込時はチェーン順にロードして状態を復元します。T36 で VST3 ワーカー
+  （`native/vst3-worker/kss-vst3-worker`、`KSS_VST3_WORKER` / `KSS_VST3_PLUGIN`）と
+  `PluginFormat::Vst3` が実装済みのため、`format: "vst3"` のレコードも形式を保ったまま
+  保存・復元の対象です（T38 でプラグインラック UI からの読み込み・パラメータ操作・状態保存/復旧・`daw.insert_vst3_plugin` コマンドと実 `sfizz.vst3` の往復検証まで統合済み）。
+  環境に VST3 ワーカーが無い場合のロードは明示エラーになり、現在の編集は保持されます。
+  VST3 の `id` は正規化済みのバンドル/モジュールパス文字列、`state_base64` はワーカーの
+  状態形式（`"KSSVST3\0"` ヘッダ等）を Base64 化したものです。パス不在・ワーカー不在・
+  破損 Base64 はロード検証またはプラグイン復元で明示エラーになり、ドキュメント／編集は
+  差し替え前に検証されるため保持されます（`project_file` の T38 テスト）。
+- `pattern`: 16 ステップパターンです。`bpm`、任意の `selected_step`（0..16、互換のため
+  欠落可）、`steps`（16 件の `{on, note, velocity}`）。旧 `retro_settings.pattern` も
+  同じスキーマで読み込みます。`daw_settings` と `retro_settings` の両方がある場合は
+  DAW 側を優先し、空パターンかつ Retro 側が非空なら Retro 側を採用します。
 
 プラグイン状態は「最後に保存された状態」（ロード時・状態保存時・パラメータ設定時に同期）を
 書き出します。処理中に変化する内部状態はプラグインの状態形式に含まれる範囲でのみ保持されます。
@@ -63,8 +93,9 @@ Kernel Sound Studio のプロジェクトは JSON 1 ファイル（推奨拡張�
 ### v1 互換
 
 - `version: 1` のプロジェクト（設定スロット無し）も読み込めます。
-  その場合は SFZ パス・ビット低減・プラグインチェーンは現在の設定をそのまま保持します
-  （新規に作られた状態では DAW はビット低減 OFF・プラグイン無し、Retro は既定のビット低減 ON）。
+  その場合は SFZ パス・ビット低減・プラグインチェーン・パターンは現在の設定を保持します
+  （T37 統合後の新規状態は、DAW も Retro も共通の既定として **8 bit / 24 kHz のビット低減 ON**・
+  プラグイン無し・空パターン）。旧 v2 で欠落した `pattern` も現在のパターンを保持します。
 - v2 のファイルで設定スロットが `null` の場合も同様に現在の設定を保持します。
   設定スロットがオブジェクトの場合は SFZ パス・ビット低減・プラグインチェーンを
   丸ごと置き換えます（`sfz_path` / `bit_reduction` の `null` は解除を意味します）。

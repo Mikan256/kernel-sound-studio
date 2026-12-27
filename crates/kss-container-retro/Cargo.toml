@@ -5,10 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-kss-container-api = { path = "../kss-container-api" }
 kss-container-daw = { path = "../kss-container-daw" }
-kss-core = { path = "../kss-core" }
-kss-engine = { path = "../kss-engine" }
 
 [lints]
 workspace = true

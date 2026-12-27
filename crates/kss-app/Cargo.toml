@@ -13,7 +13,6 @@ kss-audio-editor = { path = "../kss-audio-editor" }
 kss-audio-output = { path = "../kss-audio-output", features = ["midi-input"] }
 kss-container-api = { path = "../kss-container-api" }
 kss-container-daw = { path = "../kss-container-daw" }
-kss-container-retro = { path = "../kss-container-retro" }
 kss-container-score = { path = "../kss-container-score" }
 kss-score-model = { path = "../kss-score-model" }
 kss-core = { path = "../kss-core" }

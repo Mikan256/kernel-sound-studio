@@ -20,13 +20,12 @@ use kss_audio_output::{
     schedule_pattern_events, try_start_midi_input as try_start_external_midi_input,
 };
 use kss_container_api::{
-    AUDIO_EDITOR, ContainerHost, ContainerId, DAW_EDITOR, ProfileId, RETRO_EDITOR, SCORE_EDITOR,
-    Selection, ThemeRef, TransportSnapshot,
+    AUDIO_EDITOR, ContainerHost, ContainerId, DAW_EDITOR, ProfileId, SCORE_EDITOR, Selection,
+    ThemeRef, TransportSnapshot,
 };
 use kss_container_daw::{
-    BitReducer, BitReductionParams, DawContainer, DawState, builtin_descriptor,
+    BitReducer, BitReductionParams, DawContainer, DawState, PluginDescriptor, builtin_descriptor,
 };
-use kss_container_retro::{RetroContainer, RetroState};
 use kss_container_score::{ScoreEditorContainer, ScoreEditorState};
 use kss_core::{SamplePos, TickPos};
 use kss_engine::Playback;
@@ -39,7 +38,6 @@ pub type Result<T> = std::result::Result<T, String>;
 enum OutputSourceKind {
     Audio,
     Daw,
-    Retro,
     Score,
 }
 
@@ -144,6 +142,8 @@ pub struct ShellState {
     exit_confirmation_pending: bool,
     /// 未保存確認を経て強制終了が確定したか（ウィンドウ終了許可用）。
     force_exit: bool,
+    /// VST3 プラグインのパス入力（UI から設定、`daw.insert_vst3_plugin` が参照）。
+    vst3_plugin_path: String,
 }
 
 impl ShellState {
@@ -155,7 +155,6 @@ impl ShellState {
         });
         host.register_with_id(DAW_EDITOR, DawContainer::new);
         host.register_with_id(SCORE_EDITOR, ScoreEditorContainer::new);
-        host.register_with_id(RETRO_EDITOR, RetroContainer::new);
         Self {
             host,
             daw_saved_plugin_states: 0,
@@ -176,13 +175,19 @@ impl ShellState {
             edit_hint_dirty: false,
             exit_confirmation_pending: false,
             force_exit: false,
+            vst3_plugin_path: std::env::var("KSS_VST3_PLUGIN").unwrap_or_default(),
         }
     }
 
     /// 指定プロファイルを有効化し、そのコンテナだけを初期化して起動する。
     pub fn new(profile: ProfileId) -> Result<Self> {
         let mut state = Self::without_profile();
-        state.activate_profile(profile)?;
+        state.activate_profile(profile.canonical())?;
+        // 開発・撮影用の明示オプトイン: KSS_VST3_AUTOLOAD=1 かつ KSS_VST3_PLUGIN があれば
+        // 起動直後に統合 DAW へ実 VST3 をロードする（既定では手動操作のみ）。
+        if std::env::var("KSS_VST3_AUTOLOAD").as_deref() == Ok("1") && state.daw_state().is_some() {
+            let _ = state.execute_command("daw.insert_vst3_plugin");
+        }
         Ok(state)
     }
 
@@ -315,18 +320,112 @@ impl ShellState {
             .map(|c| c.state_mut())
     }
 
-    /// Retro コンテナの状態（初期化済みの場合のみ）。
-    pub fn retro_state(&self) -> Option<&RetroState> {
-        self.host
-            .get_ref_as::<RetroContainer>(RETRO_EDITOR)
-            .map(|c| c.state())
+    /// VST3 パス入力欄の現在値。
+    pub fn vst3_plugin_path(&self) -> &str {
+        &self.vst3_plugin_path
     }
 
-    /// Retro コンテナの状態への可変参照（初期化済みの場合のみ）。
-    pub fn retro_state_mut(&mut self) -> Option<&mut RetroState> {
-        self.host
-            .get_as::<RetroContainer>(RETRO_EDITOR)
-            .map(|c| c.state_mut())
+    /// VST3 パス入力欄を更新する（空欄も許容し、ロード時に検証）。
+    pub fn set_vst3_plugin_path(&mut self, path: impl Into<String>) {
+        self.vst3_plugin_path = path.into();
+    }
+
+    /// 入力済み（または引数）の VST3 バンドル/モジュールを統合 DAW にロードする。
+    ///
+    /// `daw.insert_vst3_plugin` コマンドと同じ処理。パス未入力・存在しない・worker 不在・
+    /// プラグインロード失敗は明確なエラーを返し、既存のチェーンと編集を壊さない。
+    pub fn insert_vst3_plugin(&mut self, explicit_path: Option<&str>) -> Result<String> {
+        let raw = explicit_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.vst3_plugin_path.trim().to_string());
+        if raw.is_empty() {
+            return Err("VST3 バンドル/モジュールのパスが空です。例: /path/to/plugin.vst3".into());
+        }
+        let raw_path = PathBuf::from(&raw);
+        if !raw_path.exists() {
+            return Err(format!("VST3 パスが見つかりません: {raw}"));
+        }
+        let canonical = std::fs::canonicalize(&raw_path).unwrap_or(raw_path);
+        let name_hint = canonical
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "vst3-plugin".into());
+        let descriptor = PluginDescriptor::vst3_bundle(&canonical, name_hint)
+            .map_err(|e| format!("VST3 ディスクリプタを作成できません: {e}"))?;
+        let plugin_name = descriptor.name.clone();
+        let id = {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            daw.load_plugin(&descriptor)
+                .map_err(|e| format!("VST3 プラグインをロードできませんでした: {e}"))?
+        };
+        self.vst3_plugin_path = canonical.to_string_lossy().into_owned();
+        self.note_edit(Instant::now());
+        self.refresh_output_source();
+        Ok(format!(
+            "VST3 プラグインを挿入しました: {plugin_name} [vst3] ({id})"
+        ))
+    }
+
+    /// チェーン末尾のプラグインへパラメータを設定する（主に VST3 パラメータ操作用）。
+    pub fn set_last_plugin_parameter(&mut self, key: &str, value: f64) -> Result<String> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err("パラメータキーが空です（例: 0）".into());
+        }
+        if !value.is_finite() {
+            return Err("パラメータ値は有限の数値で指定してください（例: 0.5）".into());
+        }
+        let (id, name) = {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            let id = daw
+                .plugin_chain()
+                .last()
+                .copied()
+                .ok_or_else(|| "プラグインチェーンが空です".to_string())?;
+            daw.set_plugin_parameter(id, key, value)
+                .map_err(|e| format!("パラメータ {key} を設定できませんでした: {e}"))?;
+            let name = daw
+                .plugin_host()
+                .descriptor(id)
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| id.to_string());
+            (id, name)
+        };
+        self.note_edit(Instant::now());
+        Ok(format!(
+            "パラメータ設定: {name} ({id}) key={key} value={value:.3}"
+        ))
+    }
+
+    /// チェーン末尾のプラグインを外す。
+    pub fn remove_last_plugin(&mut self) -> Result<String> {
+        let removed = {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            daw.remove_last_plugin()
+        };
+        let removed =
+            removed.ok_or_else(|| "チェーンに削除できるプラグインがありません".to_string())?;
+        self.note_edit(Instant::now());
+        self.refresh_output_source();
+        Ok(format!("プラグインを削除しました: {removed}"))
+    }
+
+    /// Retro 互換アクセサ（T37: 単一の DAW 状態を返す）。
+    pub fn retro_state(&self) -> Option<&DawState> {
+        self.daw_state()
+    }
+
+    /// Retro 互換アクセサ（T37: 単一の DAW 状態への可変参照）。
+    pub fn retro_state_mut(&mut self) -> Option<&mut DawState> {
+        self.daw_state_mut()
     }
 
     /// 譜面コンテナの状態（初期化済みの場合のみ）。
@@ -433,10 +532,6 @@ impl ShellState {
             .map(|d| !d.notes().is_empty())
             .unwrap_or(false)
             || daw_has_audio;
-        let retro_has_notes = self
-            .retro_state()
-            .map(|r| !r.notes().is_empty())
-            .unwrap_or(false);
         let (mut source, kind): (Box<dyn BlockSource>, OutputSourceKind) = if daw_has_notes {
             let state = self
                 .daw_state_mut()
@@ -448,18 +543,6 @@ impl ShellState {
             (
                 Box::new(MidiBlockSource { playback, reducer }),
                 OutputSourceKind::Daw,
-            )
-        } else if retro_has_notes {
-            let state = self
-                .retro_state_mut()
-                .ok_or("retro container not initialized")?;
-            let playback = state.build_playback()?;
-            let reducer = state
-                .bit_reduction()
-                .and_then(|params| BitReducer::new(params, state.sample_rate()).ok());
-            (
-                Box::new(MidiBlockSource { playback, reducer }),
-                OutputSourceKind::Retro,
             )
         } else if let Some(state) = self.audio_state_mut() {
             (Box::new(state.take_playback()?), OutputSourceKind::Audio)
@@ -511,10 +594,6 @@ impl ShellState {
             Some(OutputSourceKind::Daw) => self
                 .daw_state()
                 .map(|d| d.playback_dirty())
-                .unwrap_or(false),
-            Some(OutputSourceKind::Retro) => self
-                .retro_state()
-                .map(|r| r.playback_dirty())
                 .unwrap_or(false),
             Some(OutputSourceKind::Score) => self
                 .score_state()
@@ -856,6 +935,16 @@ impl ShellState {
                     | "daw.toggle_bit_reduction"
                     | "daw.insert_plugin"
                     | "daw.clear_sfz"
+                    | "daw.insert_vst3_plugin"
+                    | "daw.remove_plugin"
+                    | "daw.set_last_plugin_parameter"
+                    | "daw.pattern_clear"
+                    | "daw.pattern_undo"
+                    | "daw.pattern_redo"
+                    | "daw.pattern_note_up"
+                    | "daw.pattern_note_down"
+                    | "daw.pattern_velocity_up"
+                    | "daw.pattern_velocity_down"
                     | "retro.add_note"
                     | "retro.delete_note"
                     | "retro.undo"
@@ -879,7 +968,10 @@ impl ShellState {
 
     fn execute_command_inner(&mut self, command_id: &str) -> Result<String> {
         // パターンステップ単位のコマンド（retro.pattern_toggle.<index> 等）。
-        if let Some(rest) = command_id.strip_prefix("retro.pattern_toggle.") {
+        if let Some(rest) = command_id
+            .strip_prefix("retro.pattern_toggle.")
+            .or_else(|| command_id.strip_prefix("daw.pattern_toggle."))
+        {
             let index: usize = rest
                 .parse()
                 .map_err(|_| format!("unknown command: {command_id}"))?;
@@ -1147,6 +1239,9 @@ impl ShellState {
                 Ok(format!("プラグイン復旧 {recovered} 件"))
             }
             "daw.clear_sfz" => self.clear_daw_sfz(),
+            "daw.insert_vst3_plugin" => self.insert_vst3_plugin(None),
+            "daw.remove_plugin" => self.remove_last_plugin(),
+            "daw.set_last_plugin_parameter" => self.set_last_plugin_parameter("0", 0.5),
             "score.open" => {
                 if self.host.is_initialized(SCORE_EDITOR) {
                     Ok("譜面を開く".into())
@@ -1370,16 +1465,16 @@ impl ShellState {
                 Ok("選択音符の音高を下げました".into())
             }
             "retro.open" => {
-                if self.host.is_initialized(RETRO_EDITOR) {
-                    Ok("Retro（ピアノロール＋SFZ音源＋ビット低減）を開く".into())
+                if self.host.is_initialized(DAW_EDITOR) {
+                    Ok("Retro（DAW 統合: パターン＋SFZ音源＋ビット低減）を開く".into())
                 } else {
-                    Err("container retro-editor is not initialized".into())
+                    Err("DAW container is not initialized".into())
                 }
             }
             "retro.add_note" => {
                 let state = self
                     .retro_state_mut()
-                    .ok_or("retro container not initialized")?;
+                    .ok_or("daw container not initialized")?;
                 let start = state
                     .notes()
                     .iter()
@@ -1392,28 +1487,28 @@ impl ShellState {
             "retro.delete_note" => {
                 let state = self
                     .retro_state_mut()
-                    .ok_or("retro container not initialized")?;
+                    .ok_or("daw container not initialized")?;
                 state.delete_selected_note()?;
                 Ok("Retro ノート削除".into())
             }
             "retro.undo" => {
                 let state = self
                     .retro_state_mut()
-                    .ok_or("retro container not initialized")?;
+                    .ok_or("daw container not initialized")?;
                 let label = state.undo()?;
                 Ok(label)
             }
             "retro.redo" => {
                 let state = self
                     .retro_state_mut()
-                    .ok_or("retro container not initialized")?;
+                    .ok_or("daw container not initialized")?;
                 let label = state.redo()?;
                 Ok(label)
             }
             "retro.toggle_bit_reduction" => {
                 let state = self
                     .retro_state_mut()
-                    .ok_or("retro container not initialized")?;
+                    .ok_or("daw container not initialized")?;
                 if state.bit_reduction().is_some() {
                     state.set_bit_reduction(None)?;
                     Ok("Retro ビット低減 OFF".into())
@@ -1426,39 +1521,45 @@ impl ShellState {
                     Ok("Retro ビット低減 ON".into())
                 }
             }
-            "retro.pattern_clear" => {
+            "retro.pattern_clear" | "daw.pattern_clear" => {
                 let state = self
-                    .retro_state_mut()
-                    .ok_or("retro container not initialized")?;
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
                 state.pattern_clear();
                 self.note_edit(Instant::now());
-                Ok("Retro パターンクリア".into())
+                Ok("パターンクリア".into())
             }
-            "retro.pattern_undo" => {
+            "retro.pattern_undo" | "daw.pattern_undo" => {
                 let state = self
-                    .retro_state_mut()
-                    .ok_or("retro container not initialized")?;
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
                 if state.pattern_undo() {
-                    Ok("Retro パターン Undo".into())
+                    Ok("パターン Undo".into())
                 } else {
                     Err("パターン Undo 対象がありません".into())
                 }
             }
-            "retro.pattern_redo" => {
+            "retro.pattern_redo" | "daw.pattern_redo" => {
                 let state = self
-                    .retro_state_mut()
-                    .ok_or("retro container not initialized")?;
+                    .daw_state_mut()
+                    .ok_or("daw container not initialized")?;
                 if state.pattern_redo() {
-                    Ok("Retro パターン Redo".into())
+                    Ok("パターン Redo".into())
                 } else {
                     Err("パターン Redo 対象がありません".into())
                 }
             }
-            "retro.pattern_note_up" => self.retro_pattern_nudge_note(1),
-            "retro.pattern_note_down" => self.retro_pattern_nudge_note(-1),
-            "retro.pattern_velocity_up" => self.retro_pattern_nudge_velocity(10),
-            "retro.pattern_velocity_down" => self.retro_pattern_nudge_velocity(-10),
-            "retro.pattern_preview" => self.retro_pattern_preview(1),
+            "retro.pattern_note_up" | "daw.pattern_note_up" => self.retro_pattern_nudge_note(1),
+            "retro.pattern_note_down" | "daw.pattern_note_down" => {
+                self.retro_pattern_nudge_note(-1)
+            }
+            "retro.pattern_velocity_up" | "daw.pattern_velocity_up" => {
+                self.retro_pattern_nudge_velocity(10)
+            }
+            "retro.pattern_velocity_down" | "daw.pattern_velocity_down" => {
+                self.retro_pattern_nudge_velocity(-10)
+            }
+            "retro.pattern_preview" | "daw.pattern_preview" => self.retro_pattern_preview(1),
             "retro.clear_sfz" => self.clear_retro_sfz(),
             _ => Err(format!("unknown command: {command_id}")),
         }
@@ -1587,12 +1688,16 @@ mod tests {
     }
 
     #[test]
-    fn seed_daw_demo_timeline_is_noop_outside_daw() {
+    fn seed_daw_demo_timeline_is_noop_only_outside_unified_daw() {
         let mut score = ShellState::new(ProfileId::Score).unwrap();
         score.seed_daw_demo_timeline().unwrap();
         assert!(score.daw_state().is_none());
+        // Retro は DAW の後方互換エイリアスなので同じ統合ワークスペースで動く。
         let mut retro = ShellState::new(ProfileId::Retro).unwrap();
+        assert_eq!(retro.profile(), Some(ProfileId::Daw));
+        assert!(retro.daw_state().is_some());
         retro.seed_daw_demo_timeline().unwrap();
+        assert!(!retro.daw_state().unwrap().timeline_regions().is_empty());
     }
 
     #[test]
@@ -1617,13 +1722,19 @@ mod tests {
         assert!(!state.host().is_initialized(AUDIO_EDITOR));
         assert!(state.audio_state().is_none());
 
+        // Retro は DAW の互換エイリアス。別コンテナ/別状態は作らない。
         state.activate_profile(ProfileId::Retro).unwrap();
+        assert_eq!(state.profile(), Some(ProfileId::Daw));
         assert!(!state.host().is_initialized(SCORE_EDITOR));
         assert!(!state.loaded_assets().contains(&"bravura-font"));
         assert!(state.loaded_assets().contains(&"retro-palette"));
+        assert!(state.host().is_initialized(DAW_EDITOR));
+        assert_eq!(kss_container_api::RETRO_EDITOR, DAW_EDITOR);
+        assert!(state.retro_state().is_some());
+        assert!(state.daw_state().is_some());
 
         state.activate_profile(ProfileId::Daw).unwrap();
-        assert!(!state.host().is_initialized(RETRO_EDITOR));
+        assert!(state.host().is_initialized(DAW_EDITOR));
     }
 
     #[test]
@@ -1686,10 +1797,12 @@ mod tests {
         assert_eq!(state.daw_state().unwrap().notes().len(), 0);
         state.execute_command("daw.undo").unwrap();
         assert_eq!(state.daw_state().unwrap().notes().len(), 1);
-        state.execute_command("daw.toggle_bit_reduction").unwrap();
+        // 統合既定はビット低減 ON（8bit / 24kHz）。
         assert!(state.daw_state().unwrap().bit_reduction().is_some());
         state.execute_command("daw.toggle_bit_reduction").unwrap();
         assert!(state.daw_state().unwrap().bit_reduction().is_none());
+        state.execute_command("daw.toggle_bit_reduction").unwrap();
+        assert!(state.daw_state().unwrap().bit_reduction().is_some());
         state.execute_command("daw.insert_plugin").unwrap();
         assert_eq!(state.daw_state().unwrap().plugin_chain().len(), 1);
         let saved = state.execute_command("daw.save_plugin_state").unwrap();

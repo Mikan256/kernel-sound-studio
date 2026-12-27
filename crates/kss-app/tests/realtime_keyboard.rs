@@ -102,16 +102,15 @@ fn cpal_real_device_keyboard_audition() {
 
 #[test]
 fn keyboard_panels_exist_for_daw_and_retro_only() {
-    for (profile, panel_id) in [
-        (ProfileId::Daw, "daw-keyboard"),
-        (ProfileId::Retro, "retro-keyboard"),
-    ] {
+    for profile in [ProfileId::Daw, ProfileId::Retro] {
         let state = ShellState::new(profile).unwrap();
         let panels = state.host().panels_for_active_profile();
-        let found = panels.iter().find(|(_, p)| p.panel_id == panel_id);
-        let found = found.unwrap_or_else(|| panic!("{panel_id} panel missing"));
+        let found = panels.iter().find(|(_, p)| p.panel_id == "daw-keyboard");
+        let found = found.unwrap_or_else(|| panic!("daw-keyboard panel missing"));
         assert_eq!(found.1.slot, PanelSlot::Bottom);
-        assert_eq!(panel_kind(panel_id), PanelKind::ScreenKeyboard);
+        assert_eq!(panel_kind("daw-keyboard"), PanelKind::ScreenKeyboard);
+        // 統合により Retro 専用の重複鍵盤パネルは持たない。
+        assert!(panels.iter().all(|(_, p)| p.panel_id != "retro-keyboard"));
     }
     let score = ShellState::new(ProfileId::Score).unwrap();
     let panels = score.host().panels_for_active_profile();

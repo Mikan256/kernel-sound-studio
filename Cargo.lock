@@ -3178,7 +3178,6 @@ dependencies = [
  "kss-audio-output",
  "kss-container-api",
  "kss-container-daw",
- "kss-container-retro",
  "kss-container-score",
  "kss-core",
  "kss-engine",
@@ -3235,10 +3234,7 @@ dependencies = [
 name = "kss-container-retro"
 version = "0.1.0"
 dependencies = [
- "kss-container-api",
  "kss-container-daw",
- "kss-core",
- "kss-engine",
 ]
 
 [[package]]

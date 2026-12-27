@@ -110,6 +110,26 @@ else
   echo "SKIP: sfizz.clap not provided (set KSS_SFIZZ_CLAP or SFIZZ_DOWNLOAD=1); CLAP SFZ path unavailable in this archive"
 fi
 
+# --- optional VST3 worker (Linux only; MIT SDK license copy) ---------------
+if [ "$TARGET" = linux ]; then
+  VST3_SRC="${KSS_VST3_WORKER:-}"
+  if [ -z "$VST3_SRC" ] && [ -f native/vst3-worker/kss-vst3-worker ]; then
+    VST3_SRC="native/vst3-worker/kss-vst3-worker"
+  fi
+  if [ -n "$VST3_SRC" ] && [ -f "$VST3_SRC" ]; then
+    cp "$VST3_SRC" "$STAGE/kss-vst3-worker"
+    bundled="$bundled kss-vst3-worker"
+    if [ -f native/vst3-worker/THIRD_PARTY_VST3_SDK_LICENSE.txt ]; then
+      cp native/vst3-worker/THIRD_PARTY_VST3_SDK_LICENSE.txt "$STAGE/licenses/VST3-SDK-MIT.txt"
+    fi
+    echo "NOTE: bundled kss-vst3-worker (VST3 SDK MIT; see licenses/VST3-SDK-MIT.txt)"
+  else
+    echo "SKIP: kss-vst3-worker not found (build native/vst3-worker or set KSS_VST3_WORKER); VST3 plugins unavailable in this archive"
+  fi
+else
+  echo "SKIP: kss-vst3-worker Windows build is not yet supported (known limitation); archive ships without it"
+fi
+
 # --- licenses / notices ------------------------------------------------------
 cp assets/fonts/OFL.txt "$STAGE/licenses/Bravura-OFL.txt" 2>/dev/null || true
 cp assets/fonts/OFL-IBMPlex.txt "$STAGE/licenses/UI-Fonts-OFL-IBMPlex.txt" 2>/dev/null || true
@@ -137,7 +157,7 @@ cp README.md "$STAGE/README.md" 2>/dev/null || true
 cat > "$STAGE/VERSION.txt" <<EOF
 kernel-sound-studio $VERSION ($TARGET-$ARCH)
 bundled external binaries:$bundled
-See licenses/DISTRIBUTION.md for sfizz/CLAP/Bravura/UI-font licensing and fetch policy.
+See licenses/DISTRIBUTION.md for sfizz/CLAP/VST3/Bravura/UI-font licensing and fetch policy.
 EOF
 
 # --- archive -----------------------------------------------------------------
@@ -179,6 +199,7 @@ if [ "$TARGET" = linux ] && [ "$WANT_APPIMAGE" = "1" ]; then
     cp "$STAGE/kernel-sound-studio" "$APPDIR/usr/bin/"
     cp -R "$STAGE/licenses" "$APPDIR/usr/share/licenses/" 2>/dev/null || true
     [ -f "$STAGE/kss-clap-worker" ] && cp "$STAGE/kss-clap-worker" "$APPDIR/usr/bin/" || true
+    [ -f "$STAGE/kss-vst3-worker" ] && cp "$STAGE/kss-vst3-worker" "$APPDIR/usr/bin/" || true
     printf '[Desktop Entry]\nName=Kernel Sound Studio\nExec=kernel-sound-studio\nType=Application\nCategories=AudioVideo;\n' > "$APPDIR/kernel-sound-studio.desktop"
     ln -sf usr/share/icons/hicolor/256x256/apps/kernel-sound-studio.png "$APPDIR/.DirIcon" 2>/dev/null || true
     mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"

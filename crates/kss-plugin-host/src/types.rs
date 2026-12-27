@@ -1,13 +1,16 @@
 //! プラグイン形式・ディスクリプタ・状態・イベントの共通型。
 
 use std::fmt;
+use std::path::Path;
+
+use crate::error::{PluginError, Result};
 
 /// プラグイン形式。CLAP を優先し、VST3 は方針確定後にワーカーアダプタで扱う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PluginFormat {
     /// CLAP（MIT ヘッダ、プロセス隔離ホスト前提）。
     Clap,
-    /// VST3（SDK は GPLv3 / Steinberg デュアルのため方針確定まで未同梱）。
+    /// VST3（外部 C++ ワーカー経由。ADR-0011 を参照）。
     Vst3,
 }
 
@@ -101,16 +104,52 @@ impl PluginDescriptor {
             latency_samples,
         }
     }
+
+    /// VST3 バンドル／モジュールのパスから VST3 ディスクリプタを作る。
+    ///
+    /// `id` には正規化済みのパス文字列を設定する。存在しないパスは
+    /// [`PluginError::PluginUnavailable`] を返す。`name` が空ならパスの
+    /// ファイル名（拡張子なし）を使う。
+    pub fn vst3_bundle(path: impl AsRef<Path>, name: impl Into<String>) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Err(PluginError::PluginUnavailable {
+                path: path.to_path_buf(),
+                message: "VST3 bundle or module path does not exist".into(),
+            });
+        }
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let name = name.into();
+        let name = if name.is_empty() {
+            canonical
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| canonical.to_string_lossy().into_owned())
+        } else {
+            name
+        };
+        Ok(Self::new(
+            canonical.to_string_lossy().into_owned(),
+            name,
+            PluginFormat::Vst3,
+            0,
+        ))
+    }
 }
 
 /// VST3 対応方針。
+///
+/// T36（ADR-0011）で VST3 SDK の現行ライセンスが MIT であることと、外部
+/// C++ ワーカーによる隔離ロードが整ったため既定で有効にした。明示的に
+/// 無効化したい場合は [`Vst3Policy::Disabled`] を設定する。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Vst3Policy {
-    /// VST3 SDK は GPLv3 / Steinberg デュアルのため製品同梱せず、ロードを拒否する。
-    /// (ADR-0006 の確認待ち。ホスト境界とプロトコルは実装済み。)
+    /// VST3 を許可する（既定）。
     #[default]
-    UnsupportedPendingSdkDecision,
-    /// ライセンス方針が確定し、隔離ワーカーアダプタを有効化した実験モード。
+    Enabled,
+    /// VST3 を明示的に拒否する（安全策・配布設定向け）。
+    Disabled,
+    /// 旧称（後方互換）。[`Vst3Policy::Enabled`] と同じく許可する。
     EnabledExperimental,
 }
 
@@ -118,8 +157,9 @@ impl Vst3Policy {
     /// 理由文字列（UI / エラー用）。
     pub fn reason(&self) -> &'static str {
         match self {
-            Vst3Policy::UnsupportedPendingSdkDecision => {
-                "VST3 SDK is dual-licensed (GPLv3 / Steinberg) and not bundled; CLAP is preferred and VST3 loading is disabled in this build"
+            Vst3Policy::Enabled => "VST3 worker adapter enabled (default)",
+            Vst3Policy::Disabled => {
+                "VST3 loading is disabled by policy (Vst3Policy::Disabled); set Vst3Policy::Enabled to use the VST3 worker"
             }
             Vst3Policy::EnabledExperimental => "experimental VST3 worker adapter enabled",
         }
@@ -127,7 +167,7 @@ impl Vst3Policy {
 
     /// 有効か。
     pub fn allows(&self) -> bool {
-        matches!(self, Vst3Policy::EnabledExperimental)
+        matches!(self, Vst3Policy::Enabled | Vst3Policy::EnabledExperimental)
     }
 }
 

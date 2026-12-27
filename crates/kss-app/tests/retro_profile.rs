@@ -38,22 +38,26 @@ fn write_fixture(dir: &Path) -> PathBuf {
 #[test]
 fn retro_profile_uses_real_container_and_native_panel() {
     let state = ShellState::new(ProfileId::Retro).unwrap();
-    assert_eq!(state.profile(), Some(ProfileId::Retro));
-    assert!(state.host().is_initialized(RETRO_EDITOR));
+    // T37: Retro は統合 DAW ワークスペースの後方互換エイリアス。
+    assert_eq!(state.profile(), Some(ProfileId::Daw));
+    assert_eq!(RETRO_EDITOR, DAW_EDITOR);
+    assert!(state.host().is_initialized(DAW_EDITOR));
     assert!(state.host().is_initialized(AUDIO_EDITOR));
-    assert!(!state.host().is_initialized(DAW_EDITOR));
     assert!(!state.host().is_initialized(SCORE_EDITOR));
     assert!(state.retro_state().is_some());
     assert!(state.loaded_assets().contains(&"retro-palette"));
 
     let panels = state.host().panels_for_active_profile();
-    assert!(panels.iter().any(|(_, p)| p.panel_id == "retro-view"));
+    assert!(panels.iter().any(|(_, p)| p.panel_id == "daw-pattern"));
+    assert!(panels.iter().any(|(_, p)| p.panel_id == "daw-timeline"));
+    assert!(panels.iter().all(|(_, p)| p.panel_id != "retro-view"));
     assert!(
         panels
             .iter()
             .all(|(_, p)| panel_kind(p.panel_id) != PanelKind::Placeholder)
     );
     assert_eq!(panel_kind("retro-view"), PanelKind::RetroView);
+    assert_eq!(panel_kind("daw-pattern"), PanelKind::RetroView);
 
     let commands = state.host().commands_for_active_profile();
     for id in [
@@ -186,8 +190,8 @@ fn retro_project_roundtrip_preserves_midi_notes() {
 
     let mut fresh = ShellState::new(ProfileId::Retro).unwrap();
     let report = fresh.load_project_file(&path).unwrap();
-    assert!(report.retro_document_title.is_some());
-    assert_eq!(fresh.profile(), Some(ProfileId::Retro));
+    assert!(report.daw_document_title.is_some());
+    assert_eq!(fresh.profile(), Some(ProfileId::Daw));
     assert_eq!(fresh.retro_state().unwrap().notes().len(), 1);
     assert_eq!(fresh.retro_state().unwrap().notes()[0].pitch, 60);
     let pattern = fresh.retro_state().unwrap().pattern();

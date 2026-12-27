@@ -6,7 +6,7 @@
 
 ## Linux / Wayland 実機
 
-- [ ] Wayland セッションで GUI が起動し、daw / score / retro の各プロファイルへ切り替えられる
+- [ ] Wayland セッションで GUI が起動し、DAW / Score のプロファイルへ切り替えられる（`--profile retro` は DAW 互換エイリアスとして統合 DAW を開く。Retro タブは表示されない）
 - [ ] `WAYLAND_DISPLAY` 未設定時は理由を表示して終了する（X11 フォールバックしない）
 - [ ] マウス操作: 譜面の音符選択・ドラッグ（音高変更）、DAW タイムラインのリージョン移動・トリム、マウスホイールでのスクロール／ズーム
 - [ ] キーボード操作: 音符入力モード、画面鍵盤、ショートカット（Undo/Redo 等）
@@ -29,7 +29,7 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 
 ## オーディオ実機
 
-- [ ] 実出力デバイスで DAW / Score / Retro / 音声編集の再生が聞こえ、停止・シーク時にクリック音が無い
+- [ ] 実出力デバイスで統合 DAW / Score / 音声編集の再生が聞こえ、停止・シーク時にクリック音が無い
 - [ ] 画面鍵盤と外部 MIDI デバイス（接続可能な場合）の両方で試聴音が鳴る。MIDI デバイスが無い環境では状態表示のみで起動が継続する
 - [ ] 実 `sfizz_render` / `sfizz.clap`＋`kss-clap-worker` で SFZ 音が聞こえる（環境変数 `KSS_SFIZZ_RENDER` / `KSS_SFIZZ_CLAP` / `KSS_CLAP_WORKER`）。無い環境では明示エラー／理由付きスキップになる
 - [ ] 長時間再生しても音切れ・ジッターが目立たない（可能なら性能ベースラインの生ログも保存）
@@ -58,7 +58,7 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | 実 `sfizz.clap` 統合（非無音／状態復元／統一経路／不正 SFZ） | `KSS_SFIZZ_CLAP=.../sfizz.clap KSS_CLAP_WORKER=.../kss-clap-worker cargo test -p kss-engine --test sfz_clap_integration -- --nocapture` | 非無音レンダ（peak > 0.01）、状態保存→復元レンダの波形一致、統一経路で CLAP 優先、不正 SFZ 後もホスト生存。明示環境変数が解決できなければ SKIP せず失敗する |
 | CLAP クラッシュ隔離・フォールバック | `KSS_SFIZZ_RENDER=.../sfizz_render cargo test -p kss-engine --lib sfz::tests -- --nocapture` と上記統合テスト | `/bin/false` と実ワーカー `KSS_CLAP_WORKER_CRASH=1`（abort）が `SfzRenderFailed` の明示エラーになり、ホストは生存。`sfizz_render` があればそちらへフォールバックし非無音 |
 | Retro 16 ステップパターン＋実 SFZ 試聴 | `KSS_SFIZZ_CLAP=.../sfizz.clap KSS_CLAP_WORKER=.../kss-clap-worker KSS_SFIZZ_RENDER=.../sfizz_render cargo test -p kss-app --test retro_profile -- --nocapture` | パターン編集・Undo/Redo・v2 保存復元、パターン試聴が非無音で CLAP バックエンドを選択し状態を保存 |
-| パターン変換単体 | `cargo test -p kss-container-retro` | 16 ステップの範囲検査、MIDI イベント列・ライブスケジュール変換、Undo/Redo |
+| パターン変換単体 | `cargo test -p kss-container-daw pattern` と `cargo test -p kss-container-retro` | 16 ステップの範囲検査、MIDI イベント列・ライブスケジュール変換、Undo/Redo（実装は daw::pattern、retro は互換エイリアス） |
 | Retro スモーク（実 SFZ） | `KSS_AUDIO_OUTPUT=null KSS_SFIZZ_CLAP=.../sfizz.clap KSS_CLAP_WORKER=.../kss-clap-worker KSS_SFIZZ_RENDER=.../sfizz_render cargo run -p kss-app -- --smoke --profile retro` | パターン編集/Undo/Redo、SFZ レンダ非無音、パターン試聴が `CLAP worker` ラベルで非無音、v2 永続化往復。明示環境変数が未解決なら失敗 |
 | 依存なし環境 | 上記から `KSS_SFIZZ_*` を外して実行 | `sfizz.clap`/`kss-clap-worker`/`sfizz_render` が無い場合は理由付き SKIP で、テスト自体は壊れない |
 
@@ -66,11 +66,36 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 
 | 手順 | 結果/確認内容 |
 | :--- | :--- |
-| 実アプリ 976×1040 スクリーンショット（niri, `KSS_AUDIO_OUTPUT=null`） | daw/score/retro の 3 プロファイルを起動し `niri msg action screenshot-window` で `design/app-shots/app-{daw,score,retro}.png` を再取得（ローカル gitignored）。 |
+| 実アプリ 976×1040 スクリーンショット（niri, `KSS_AUDIO_OUTPUT=null`） | daw/score/retro（retro は DAW 互換エイリアス）を起動し `niri msg action screenshot-window` で `design/app-shots2/app-{daw,score,retro}.png` を再取得（ローカル gitignored）。 |
 | Score 可読性 | 4 小節がページ幅へ水平展開され、五線・ト音記号/ヘ音記号・4/4・小節線・小節番号・パートレールが読める。Bravura OTF アウトライン描画と幅フィットを確認。 |
 | DAW タイムライン | 中央既定タブ=タイムライン、下部既定タブ=画面鍵盤。デモ音源「Demo Tone.wav」のリージョン枠・実波形ピーク・ルーラー・再生線、構造化リージョンカードを確認。 |
 | 共通/Retro/鍵盤 | トップバー右端クリップなし、保存済み緑ピル、アイコントランスポート、SFZ パスバー、16 ステップパッド（番号/音名/ベロシティ/ON-OFF/選択）、ビット低減状態と操作ラベルの一致、15 白鍵＋10 黒鍵の連続形状と全白鍵ラベルを確認。 |
-| 自動検証 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、3 プロファイルのスモーク、Markdown 内部リンク検査 0 件。 |
+| 自動検証 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、daw/score/retro（互換エイリアス）のスモーク、Markdown 内部リンク検査 0 件。 |
+
+## VST3 プラグイン UI 統合（T38）の確認
+
+| 手順 | コマンド/操作 | 確認内容 |
+| :--- | :--- | :--- |
+| VST3 実装単体 | `cargo test -p kss-plugin-host --test vst3_integration` | 実 `sfizz.vst3` の非無音、状態復元、クラッシュ隔離、PDC/latency。`KSS_VST3_PLUGIN`/`KSS_VST3_WORKER` 未設定は理由付きスキップ |
+| アプリ/プロジェクト VST3 | `cargo test -p kss-app --test project_file vst3 -- --nocapture` | パス入力（空欄・不存在）エラー、破損 Base64 で編集保持、実 sfizz.vst3 のロード→パラメータ `0`→状態保存→v2 往復→非無音レンダ（live/restoredピーク）。env未設定は SKIP |
+| DAW スモーク | `KSS_AUDIO_OUTPUT=null cargo run -q -p kss-app -- --smoke --profile daw` | 実 VST3 ロード、format=VST3、`param key=0`、状態保存 2 件、`live_peak`/`restored_peak` > 0.001、v2 チェーン復元、最後を削除。env未設定は `[kss-smoke] vst3 skipped: ...` |
+| 既存回帰 | 同 `--smoke --profile score` / `--profile retro` | Score/T37 互換（`requested=retro effective=daw`）が壊れない |
+| 実アプリ UI（niri） | `KSS_VST3_PLUGIN=... KSS_VST3_AUTOLOAD=1 KSS_AUDIO_OUTPUT=null ./target/debug/kernel-sound-studio --profile daw` | プラグインタブが先頭になり、パス入力＋「VST3を読込」、sfizz vst3 のカード（VST3 バッジ/名前/ID/パス/レイテンシ/状態 bytes）、パラメータ欄＋適用、状態保存／復旧／最後を削除、SFZ 欄が 976×1040 で崩れず表示される。`design/app-shots2/app-daw-vst3.png` に保存 |
+| 手動ロード | 通常起動（AUTOLOADなし）でプラグインタブ | パスを実際に入力して「VST3を読込」を押し、空欄/不存在/worker不在で error_card、成功でカード追加を確認。OSファイル選択は未実装（残課題） |
+| 配布 | `scripts/package.sh linux`（VST3 worker 存在時） | `kss-vst3-worker` と `licenses/VST3-SDK-MIT.txt` がアーカイブに含まれる。未存在は SKIP 表示 |
+| 既知残課題 | [design-system §7](design-system.md) / [ADR-0011](decisions/0011-vst3-sdk-worker-license.md) | IPlugView GUI エディタ、パラメータ列挙/プリセット UI、OS パス選択、Windows/macOS ワーカー、他社 VST3 検証 |
+
+## DAW＋Retro 統合（T37）の確認
+
+| 手順 | コマンド/操作 | 確認内容 |
+| :--- | :--- | :--- |
+| 統合状態/コンテナ単体 | `cargo test -p kss-container-daw` / `cargo test -p kss-container-retro` | 単一 `DawState` がパターン・SFZ・ビット低減（既定 8bit/24kHz）・MIDI ノートを共有。`RetroState`/`RetroContainer` はエイリアスで別状態なし |
+| マニフェスト/プロファイル | `cargo test -p kss-container-api --test host_integration` | `ProfileId::ALL = [DAW, Score]`、Retro は `canonical() == Daw`、DAW パネルに `daw-pattern`/`daw-timeline`/`daw-keyboard`、コマンドに `retro.*` と `daw.pattern_*`、`retro-keyboard` なし |
+| プロジェクト統合 | `cargo test -p kss-app --test project_file` | `daw_document` + `daw_settings.pattern`（`selected_step` 含む）の保存、`retro_document`/`retro_settings` は null、旧 v2 Retro スロット移行、DAW/Retro 両ドキュメントの MIDI ノート統合マージ、タイムライン+ノート+パターン+SFZ+ビット低減の同時往復 |
+| スモーク（統合 DAW/互換） | `KSS_AUDIO_OUTPUT=null cargo run -q -p kss-app -- --smoke --profile daw` / `--profile score` / `--profile retro` | すべて成功。`--profile retro` は `profile=daw requested=retro effective=daw` を出力し、初期化は `audio-editor,daw-editor`。DAW/Retro 両方のパターン・SFZ・ビット低減・プロジェクト手順が同一状態で通る |
+| 実アプリ GUI（niri） | `KSS_AUDIO_OUTPUT=null ./target/debug/kernel-sound-studio --profile daw`（および `--profile retro`） | プロファイルタブは DAW / Score の 2 つ。DAW の Center タブに「パターン / SFZ」があり、SFZ バー・16 ステップパッド・ビット低減状態が見える。鍵盤は `daw-keyboard` のみで重複なし。`--profile retro` でも同じ DAW ワークスペースが開く |
+| スクリーンショット | `niri msg action screenshot-window` | `design/app-shots2/app-{daw,score,retro}.png`（976×1040）。`app-daw.png` と `app-retro.png` が統合 DAW（プロファイル表示 DAW、タブ 2 件）であること |
+| 既知制約確認 | [design-system §7](design-system.md) / [project-format](project-format.md) | T36 VST3 レコード形式は保存・復元維持、GUI 統合は T38。旧 v2 両ドキュメントは MIDI ノート統合＋警告、設定競合は DAW 優先 |
 
 ## 譜面作成 UI/UX 再設計（T34）の確認
 
@@ -92,7 +117,7 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | トークン/コントラスト/プリミティブ単体 | `cargo test -p kss-ui` | glacial-ink Dark/Light＋warm-tape Retro の全 hex、主要コントラスト 4.5:1 以上、ボタン状態色、寸法定数 60/288/164/28 等、同梱フォント/OFL/SHA-256 |
 | ワークスペース検証 | `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace` | 既存 T16〜T27 を含む全テスト・警告なし |
 | スモーク | `KSS_AUDIO_OUTPUT=null cargo run -q -p kss-app -- --smoke --profile daw\|score\|retro` | プロファイル初期化・既存スモーク手順・フォント登録失敗時フォールバックの非破壊 |
-| 実アプリ GUI（niri） | `KSS_AUDIO_OUTPUT=null ./target/debug/kernel-sound-studio --profile <p> &` → `niri msg action screenshot-window` | 60px 統合トランスポートの中央寄せと 34px Instrument Sans タイムコード、DAW ツールバー単一行（`ミックスWAV書出` 非折返し）、無彩色波形＋選択 accent、288px ミキサー/リージョン、C3/C4/C5 鍵盤ラベルと C4 押下、実効 80px 鍵盤、Score 3モード（入力/編集/パート）の単一コマンドバー＋文脈ドック、Retro 16 ステップパッド、テーマ Dark/Light/Retro。スクリーンショットは `design/app-shots2/app-{daw,score,retro}.png`（ローカル gitignored、976×1040） |
+| 実アプリ GUI（niri） | `KSS_AUDIO_OUTPUT=null ./target/debug/kernel-sound-studio --profile <p> &` → `niri msg action screenshot-window` | 60px 統合トランスポートの中央寄せと 34px Instrument Sans タイムコード、DAW ツールバー単一行（`ミックスWAV書出` 非折返し）、プロファイルタブ DAW / Score の 2 件、Center の「パターン / SFZ」タブと 16 ステップパッド、無彩色波形＋選択 accent、288px ミキサー/リージョン、C3/C4/C5 鍵盤ラベルと C4 押下、実効 80px 鍵盤、Score 3モード（入力/編集/パート）の単一コマンドバー＋文脈ドック、テーマ Dark/Light/Retro。スクリーンショットは `design/app-shots2/app-{daw,score,retro}.png`（ローカル gitignored、976×1040） |
 | スクリーンショット目視 | `scripts/screenshot-wayland.sh`（ツールがある環境） | 全プロファイルでクリップ・重なりなし（無い環境は理由付き SKIP） |
 | フォント資産 | `sha256sum assets/fonts/*.ttf assets/fonts/OFL-*.txt` | [design-system §2](design-system.md) の記録と一致 |
 | 残課題確認 | [design-system §7](design-system.md) | フォーカスリング外側 offset は GPUI border 代替、hover/タブ補間は即時、ローディング進捗 UI は非同期待機未接続、B/C 案は未実装 |
@@ -107,7 +132,7 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | 成果物の整合性 | `cd dist && sha256sum -c kernel-sound-studio-0.1.0-linux-x86_64.tar.gz.sha256 && sha256sum -c kernel-sound-studio-0.1.0-windows-x86_64.zip.sha256`、`tar -tzf ...`、`unzip -l ...` | 両チェックサムが `OK`。Linux は `kernel-sound-studio`／`kss-cli`／`kss-clap-worker`／`bin/sfizz_render`／`plugins/sfizz.clap`／`licenses/`、Windows は `kernel-sound-studio.exe`／`kss-cli.exe`／`licenses/` を含む |
 | CI 全ジョブ | `gh run view 51927153814 --json status,conclusion,jobs`（および 51926054942） | Linux/Windows の fmt／clippy／test、Wayland feature check、ヘッドレス Wayland screenshot、perf baseline smoke の全ジョブが `success` |
 | ヘッドレス Wayland スクリーンショット | CI `wayland-screenshot` 成果物（`dist/screenshot/kss-daw.png` 相当）を取得して `stat`／サイズ確認 | PNG が生成されアップロードされる（確認実行で 190603 bytes） |
-| 性能ベースライン（退行チェック） | `KSS_AUDIO_OUTPUT=null scripts/perf-baseline.sh --runs 2 --mode check --baseline dist/perf/report.json --out /tmp/opencode/t27-perf --bin target/release/kernel-sound-studio` | daw／score／retro の elapsed・peak RSS がすべて `ok`（1.5 倍以内）で終了コード 0、`report.json`／`report.md` が生成される |
+| 性能ベースライン（退行チェック） | `KSS_AUDIO_OUTPUT=null scripts/perf-baseline.sh --runs 2 --mode check --baseline dist/perf/report.json --out "${TMPDIR:-/tmp}/t27-perf" --bin target/release/kernel-sound-studio` | daw／score／retro の elapsed・peak RSS がすべて `ok`（1.5 倍以内）で終了コード 0、`report.json`／`report.md` が生成される |
 | 全ワークスペース | `cargo test --workspace` | 全 217 passed／0 failed／2 ignored（`#[ignore]` の実機依存テストを除く全テストが成功） |
 
 ## Windows 実機

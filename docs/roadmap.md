@@ -24,6 +24,9 @@
 | T29 | UI デザイン刷新（A Console / oxide-amber） | — | done |
 | T31 | Refined Console v2 モックアップ＋仕様（design/ ローカル） | T29 | done |
 | T32 | Refined Console v2（A Quiet Console / glacial-ink＋warm-tape）実装・検証 | T31 | done |
+| T36 | VST3 ワーカー＋PluginHost（実 sfizz.vst3 統合・T38 で UI） | T22 | done |
+| T37 | DAW＋Retro 統合（単一 DawState・DAW/Score 2 プロファイル・プロジェクト統合） | T36 | done |
+| T38 | VST3 プラグインのアプリ/UI 統合・v2 永続化・視覚検証 | T37 | done |
 
 ## 各タスクの要点
 
@@ -94,6 +97,21 @@
 - Instrument Sans（OFL 1.1）を追加し IBM Plex Sans JP を和文フォールバック、JetBrains Mono を数値用に維持。旧表示書体は製品から廃止し、配布ライセンスを `OFL-InstrumentSans.txt` に更新しました。フォント・OFL の SHA-256 は [design-system](design-system.md) に記録します。
 - `ThemeTokens` を glacial-ink Dark/Light＋warm-tape Retro へ更新し、角丸 4/8/14、寸法 60/288/164/28/44/40/172/24/32/28/44/104/64、focus/motion トークンを追加しました。DAW は無彩色波形＋選択 accent・静かなミキサー、画面鍵盤は C3/C4/C5 ラベルのみ、Score/Retro はコンパクト化とコントラスト改善を行いました。
 - Dock/PanelSlot/コマンド/ショートカット/プロジェクト形式/オーディオ処理は不変です。残課題は [design-system §7](design-system.md) を参照してください。
+
+### T37 DAW＋Retro 統合（単一状態・プロファイル・プロジェクト）（実装済み）
+
+- `kss-container-daw::DawState` に 16 ステップパターン（選択ステップ、Undo/Redo、試聴、ライブスケジュール、SFZ、既定ビット低減 8bit/24kHz）を統合し、`kss-container-retro` を `RetroState = DawState` / `RetroContainer = DawContainer` の薄い後方互換エイリアスに整理しました（別状態・別コンテナ・循環依存なし）。
+- `DAW_EDITOR_MANIFEST` に `daw-pattern`（パターン / SFZ）を追加し、プロファイル UI を **DAW / Score の 2 つ**に整理。`ProfileId::Retro` と `--profile retro` は `Daw` へ正規化される互換エイリアスとして統合 DAW ワークスペースを起動します。`RETRO_EDITOR` / `RETRO_EDITOR_MANIFEST` / `RETRO_PROFILE` も DAW 側のエイリアスです。
+- プロジェクト v2 は `daw_document` + `daw_settings`（`pattern` / `selected_step` / `sfz_path` / `bit_reduction` / `plugins`）へ統合保存し、旧 `retro_document` / `retro_settings` を移行読込します。旧 v2 で DAW/Retro 両ドキュメントがある場合は DAW へ統合し Retro MIDI ノートを取り込みます（警告を返す）。T36 の VST3 レコード形式（`format: "vst3"`）は維持します。
+- 詳細は [architecture §8.3](architecture.md#83-dawretro-統合t37) と [project-format](project-format.md) を参照してください。T38 の VST3 UI 統合は未着手です。
+
+### T38 VST3 プラグイン UI 統合＋DAW/Retro 視覚検証（実装済み）
+
+- DAW Inspector のプラグインラックに VST3 パス入力＋「VST3を読込」（`daw-load-vst3`）、プラグインカード（VST3/CLAP バッジ・名前・ID/パス・latency・保存状態 bytes）、パラメータ適用（キー＋値）、状態保存／復旧／最後を削除、参照 CLAP 挿入、SFZ 開く/解除を実装しました。空欄・不存在・worker 不在・ロード失敗は `error_card` で表示し既存編集を保持します。
+- ShellState に `vst3_plugin_path` と `insert_vst3_plugin` / `set_last_plugin_parameter` / `remove_last_plugin`、コマンド `daw.insert_vst3_plugin` / `daw.remove_plugin` / `daw.set_last_plugin_parameter` を追加。`KSS_VST3_PLUGIN` で入力欄を初期化し、`KSS_VST3_AUTOLOAD=1` は撮影・検証用オプトインです。
+- `process_audio_with_events` と再生チェーンが VST3 ワーカーへ接続し、DAW スモークで実 `sfizz.vst3` をロード→パラメータ `"0"=0.6`→状態保存→v2 往復→復元後非無音レンダを確認します（実測例: live peak 0.0314 / restored peak 0.3289、latency 0）。環境未設定時は理由付き SKIP。
+- `project_file` に VST3 レコード往復・状態復元・非無音、UI パス検証（空欄/不存在/破損 Base64）テストを追加。`scripts/package.sh` は存在すれば `kss-vst3-worker` と `licenses/VST3-SDK-MIT.txt` を同梱します。
+- 視覚検証: `design/app-shots2/app-daw-vst3.png`（VST3 ロード済み・プラグインパネル表示）と `app-{daw,score,retro}.png` を niri で取得。残課題は IPlugView GUI エディタ、パラメータ列挙/プリセット UI、OS ファイル選択、Windows/macOS ワーカー、他社 VST3 検証です。
 
 ### T22 配布・回帰検証・性能ベースライン（実装済み）
 

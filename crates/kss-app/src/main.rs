@@ -1,8 +1,8 @@
 //! Kernel Sound Studio — GPUI シェル（T5）。
 //!
 //! `gpui=0.3.0` + `gpui-component=1.1.0`（固定）の DockArea シェルに、
-//! マニフェスト駆動プロファイル（DAW/Score/Retro）と
-//! 音声編集コンテナを載せる。
+//! マニフェスト駆動プロファイル（DAW/Score。`retro` は T37 で DAW に統合された
+//! 後方互換エイリアス）と音声編集コンテナを載せる。
 //!
 //! - `--version` … バージョン表示のみ（画面なし）
 //! - `--smoke [--profile daw|score|retro]` … ウィンドウを開かずに
@@ -44,14 +44,16 @@ fn parse_cli() -> Result<Cli, String> {
             cli.smoke = true;
         } else if arg == "--profile" {
             i += 1;
-            let value = args
-                .get(i)
-                .ok_or_else(|| "--profile requires a value (daw|score|retro)".to_string())?;
-            cli.profile = ProfileId::parse(value)
-                .ok_or_else(|| format!("unknown profile: {value} (expected daw|score|retro)"))?;
+            let value = args.get(i).ok_or_else(|| {
+                "--profile requires a value (daw|score; retro is a legacy DAW alias)".to_string()
+            })?;
+            cli.profile = ProfileId::parse(value).ok_or_else(|| {
+                format!("unknown profile: {value} (expected daw|score, or legacy alias retro)")
+            })?;
         } else if let Some(value) = arg.strip_prefix("--profile=") {
-            cli.profile = ProfileId::parse(value)
-                .ok_or_else(|| format!("unknown profile: {value} (expected daw|score|retro)"))?;
+            cli.profile = ProfileId::parse(value).ok_or_else(|| {
+                format!("unknown profile: {value} (expected daw|score, or legacy alias retro)")
+            })?;
         } else {
             return Err(format!("unknown argument: {arg}"));
         }
@@ -93,9 +95,12 @@ fn run_smoke(profile: ProfileId) -> i32 {
         .map(|c| c.as_str().to_string())
         .collect();
     let assets = state.loaded_assets();
+    let effective_profile = state.profile().map(|p| p.as_str()).unwrap_or("none");
     println!(
-        "[kss-smoke] profile={} initialized=[{}] assets=[{}]",
+        "[kss-smoke] profile={} requested={} effective={} initialized=[{}] assets=[{}]",
+        effective_profile,
         profile.as_str(),
+        effective_profile,
         initialized.join(","),
         assets.join(",")
     );
@@ -389,17 +394,21 @@ fn run_daw_smoke(state: &mut ShellState) -> Result<(), String> {
     }
     state.execute_command("daw.add_note")?;
 
-    state.execute_command("daw.toggle_bit_reduction")?;
+    // T37 統合状態では DAW も Retro 既定のビット低減（8bit/24kHz）で開始する。
     let bit_on = state
         .daw_state()
         .and_then(|d| d.bit_reduction())
-        .ok_or_else(|| "daw.toggle_bit_reduction did not enable FX".to_string())?;
+        .ok_or_else(|| "daw default bit reduction should be enabled".to_string())?;
     if bit_on.bit_depth != 8 || bit_on.target_sample_rate != 24_000 {
         return Err(format!("unexpected bit reduction params: {bit_on:?}"));
     }
     state.execute_command("daw.toggle_bit_reduction")?;
     if state.daw_state().and_then(|d| d.bit_reduction()).is_some() {
         return Err("daw.toggle_bit_reduction did not disable FX".into());
+    }
+    state.execute_command("daw.toggle_bit_reduction")?;
+    if state.daw_state().and_then(|d| d.bit_reduction()).is_none() {
+        return Err("daw.toggle_bit_reduction did not re-enable FX".into());
     }
 
     state.execute_command("daw.insert_plugin")?;
@@ -442,7 +451,9 @@ fn run_daw_smoke(state: &mut ShellState) -> Result<(), String> {
         let sfz = dir.join("smoke.sfz");
         std::fs::write(&sfz, "<region> sample=x.wav\n").map_err(|e| format!("write sfz: {e}"))?;
         state.set_daw_sfz_file(&sfz)?;
-        state.execute_command("daw.toggle_bit_reduction")?;
+        if state.daw_state().and_then(|d| d.bit_reduction()).is_none() {
+            state.execute_command("daw.toggle_bit_reduction")?;
+        }
         let text = kss_app::project::project_to_json_string(state)?;
         let mut fresh = ShellState::new(ProfileId::Daw)?;
         fresh.load_project_str(&text, Some(&dir))?;
@@ -464,8 +475,145 @@ fn run_daw_smoke(state: &mut ShellState) -> Result<(), String> {
         }
         println!("[kss-smoke] daw v2 persistence round-trip ok (sfz/bit-reduction/plugin)");
         state.clear_daw_sfz()?;
-        state.execute_command("daw.toggle_bit_reduction")?;
+        // 既定（統合 Retro のビット低減 ON）へ戻して後続スモークへ渡す。
+        if state.daw_state().and_then(|d| d.bit_reduction()).is_none() {
+            state.execute_command("daw.toggle_bit_reduction")?;
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    // T38: 実 VST3（sfizz.vst3）の UI/コマンド経路・パラメータ・状態保存・非無音処理・
+    // プロジェクト往復を可能な環境で検証する。環境未設定/ワーカー不在は理由付きスキップ。
+    {
+        let plugin = std::env::var_os("KSS_VST3_PLUGIN").map(std::path::PathBuf::from);
+        let worker = std::env::var_os("KSS_VST3_WORKER")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../native/vst3-worker/kss-vst3-worker")
+            });
+        match plugin {
+            Some(path) if path.exists() && worker.is_file() => {
+                state.set_vst3_plugin_path(path.to_string_lossy());
+                let msg = state.execute_command("daw.insert_vst3_plugin")?;
+                let chain = state
+                    .daw_state()
+                    .map(|d| d.plugin_chain().to_vec())
+                    .unwrap_or_default();
+                let vst3_id = *chain
+                    .last()
+                    .ok_or_else(|| "vst3 insert produced empty chain".to_string())?;
+                let format = state
+                    .daw_state()
+                    .and_then(|d| d.plugin_host().descriptor(vst3_id))
+                    .map(|d| d.format);
+                if format != Some(kss_container_daw::PluginFormat::Vst3) {
+                    return Err(format!("expected VST3 descriptor after insert: {msg}"));
+                }
+                let param_msg = state.set_last_plugin_parameter("0", 0.6)?;
+                let saved_msg = state.execute_command("daw.save_plugin_state")?;
+                let prev_bit = state.daw_state().and_then(|d| d.bit_reduction());
+                let peak_live = {
+                    let daw = state
+                        .daw_state_mut()
+                        .ok_or_else(|| "DAW state missing".to_string())?;
+                    daw.set_bit_reduction(None)?;
+                    let mut samples = vec![0.0f32; 16_000 * 2];
+                    let events = [
+                        kss_container_daw::PluginEvent {
+                            frame: 0,
+                            kind: kss_container_daw::PluginEventKind::NoteOn {
+                                note: 60,
+                                velocity: 110,
+                            },
+                        },
+                        kss_container_daw::PluginEvent {
+                            frame: 12_000,
+                            kind: kss_container_daw::PluginEventKind::NoteOff { note: 60 },
+                        },
+                    ];
+                    daw.process_audio_with_events(&mut samples, 2, 48_000, &events)?;
+                    daw.set_bit_reduction(prev_bit)?;
+                    samples.iter().fold(0.0f32, |a, s| a.max(s.abs()))
+                };
+                if peak_live <= 0.001 {
+                    return Err(format!("VST3 output appears silent: peak={peak_live}"));
+                }
+                let dir = std::env::temp_dir().join(format!(
+                    "kss-vst3-persist-smoke-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                ));
+                std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e}"))?;
+                let text = kss_app::project::project_to_json_string(state)?;
+                let mut fresh = ShellState::new(ProfileId::Daw)?;
+                fresh.load_project_str(&text, Some(&dir))?;
+                let fresh_chain = fresh
+                    .daw_state()
+                    .map(|d| d.plugin_chain().to_vec())
+                    .unwrap_or_default();
+                if fresh_chain.len() != chain.len() {
+                    return Err(format!(
+                        "vst3 project plugin chain not restored: {} != {}",
+                        fresh_chain.len(),
+                        chain.len()
+                    ));
+                }
+                let restored_vst3 = fresh
+                    .daw_state()
+                    .and_then(|d| d.plugin_host().descriptor(*fresh_chain.last().unwrap()))
+                    .map(|d| d.format);
+                if restored_vst3 != Some(kss_container_daw::PluginFormat::Vst3) {
+                    return Err("vst3 descriptor not restored after reload".into());
+                }
+                let peak_restored = {
+                    let daw = fresh
+                        .daw_state_mut()
+                        .ok_or_else(|| "fresh DAW state missing".to_string())?;
+                    daw.set_bit_reduction(None)?;
+                    let mut samples = vec![0.0f32; 16_000 * 2];
+                    let events = [
+                        kss_container_daw::PluginEvent {
+                            frame: 0,
+                            kind: kss_container_daw::PluginEventKind::NoteOn {
+                                note: 60,
+                                velocity: 110,
+                            },
+                        },
+                        kss_container_daw::PluginEvent {
+                            frame: 12_000,
+                            kind: kss_container_daw::PluginEventKind::NoteOff { note: 60 },
+                        },
+                    ];
+                    daw.process_audio_with_events(&mut samples, 2, 48_000, &events)?;
+                    samples.iter().fold(0.0f32, |a, s| a.max(s.abs()))
+                };
+                if peak_restored <= 0.001 {
+                    return Err(format!(
+                        "restored VST3 output appears silent: peak={peak_restored}"
+                    ));
+                }
+                println!(
+                    "[kss-smoke] vst3 ok: format=VST3 latency={} state_saved=2 live_peak={peak_live:.4} restored_peak={peak_restored:.4} param=({param_msg}) save=({saved_msg})",
+                    state
+                        .daw_state()
+                        .and_then(|d| d.total_latency_samples().ok())
+                        .unwrap_or(0)
+                );
+                state.execute_command("daw.remove_plugin")?;
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            Some(path) => println!(
+                "[kss-smoke] vst3 skipped: KSS_VST3_PLUGIN={} worker={}（存在しないためスキップ）",
+                path.display(),
+                worker.display()
+            ),
+            None => println!(
+                "[kss-smoke] vst3 skipped: KSS_VST3_PLUGIN 未設定（実 VST3 検証は環境設定時に実行）"
+            ),
+        }
     }
     // 後続の実時間スモークが音声編集のデモ音源へフォールバックできるようノートを片付ける。
     while let Some(first) = state

@@ -78,12 +78,14 @@ fn daw_profile_commands_cover_piano_roll_plugin_rack_and_bit_fx() {
     assert_eq!(state.daw_state().unwrap().notes().len(), 1);
 
     // ビット低減: ON/OFF とパラメータ表示内容。
-    state.execute_command("daw.toggle_bit_reduction").unwrap();
+    // T37: 統合既定のビット低減 ON から OFF→ON を往復する。
     let params = state.daw_state().unwrap().bit_reduction().unwrap();
     assert_eq!(params.bit_depth, 8);
     assert_eq!(params.target_sample_rate, 24_000);
     state.execute_command("daw.toggle_bit_reduction").unwrap();
     assert!(state.daw_state().unwrap().bit_reduction().is_none());
+    state.execute_command("daw.toggle_bit_reduction").unwrap();
+    assert_eq!(state.daw_state().unwrap().bit_reduction(), Some(params));
 
     // プラグインラック: 挿入・レイテンシ・状態保存・復旧。
     state.execute_command("daw.insert_plugin").unwrap();
@@ -115,23 +117,41 @@ fn score_and_retro_profiles_keep_existing_panel_behavior() {
     assert!(score.score_state().is_some());
     assert!(score.daw_state().is_none());
 
+    // T37: Retro は統合 DAW ワークスペースの後方互換エイリアス。
     let retro = ShellState::new(ProfileId::Retro).unwrap();
-    assert!(retro.host().is_initialized(RETRO_EDITOR));
+    assert_eq!(retro.profile(), Some(ProfileId::Daw));
+    assert_eq!(RETRO_EDITOR, DAW_EDITOR);
+    assert!(retro.host().is_initialized(DAW_EDITOR));
     assert!(retro.host().is_initialized(AUDIO_EDITOR));
-    assert!(!retro.host().is_initialized(DAW_EDITOR));
     assert!(retro.retro_state().is_some());
+    assert!(retro.daw_state().is_some());
     let retro_panels = retro.host().panels_for_active_profile();
     assert!(
         retro_panels
             .iter()
-            .all(|(_, p)| !p.panel_id.starts_with("daw-"))
+            .any(|(_, p)| p.panel_id == "daw-timeline")
     );
-    // Retro は実体コンテナ＋ネイティブパネル（プレースホルダではない）。
+    assert!(
+        retro_panels
+            .iter()
+            .any(|(_, p)| p.panel_id == "daw-pattern")
+    );
+    assert!(
+        retro_panels
+            .iter()
+            .any(|(_, p)| p.panel_id == "daw-keyboard")
+    );
+    assert!(
+        retro_panels
+            .iter()
+            .all(|(_, p)| p.panel_id != "retro-keyboard")
+    );
+    // 統合後もネイティブパネル（プレースホルダではない）。
     assert!(
         retro_panels
             .iter()
             .all(|(_, p)| panel_kind(p.panel_id) != PanelKind::Placeholder)
     );
+    assert_eq!(panel_kind("daw-pattern"), PanelKind::RetroView);
     assert_eq!(panel_kind("retro-view"), PanelKind::RetroView);
-    assert!(retro.daw_state().is_none());
 }

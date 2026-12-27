@@ -19,6 +19,13 @@ pub enum PluginError {
     },
     /// 指定 ID のプラグインインスタンスが存在しない。
     UnknownPlugin(PluginId),
+    /// プラグイン本体（VST3 バンドル等）が見つからない／利用できない。
+    PluginUnavailable {
+        /// 対象パス。
+        path: PathBuf,
+        /// 詳細理由。
+        message: String,
+    },
     /// ワーカープロセスの起動に失敗した。
     WorkerLaunch {
         /// 実行ファイルパス。
@@ -47,6 +54,9 @@ impl fmt::Display for PluginError {
                 write!(f, "unsupported plugin format {}: {reason}", format.as_str())
             }
             PluginError::UnknownPlugin(id) => write!(f, "unknown plugin instance {}", id.as_u64()),
+            PluginError::PluginUnavailable { path, message } => {
+                write!(f, "plugin unavailable at {}: {message}", path.display())
+            }
             PluginError::WorkerLaunch { path, message } => {
                 write!(
                     f,

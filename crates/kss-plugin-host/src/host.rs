@@ -45,6 +45,64 @@ pub fn resolve_worker_executable() -> Option<PathBuf> {
     None
 }
 
+/// VST3 ワーカー実行ファイルを探す。
+///
+/// 探索順: 環境変数 `KSS_VST3_WORKER` → 実行ファイル隣接／祖先の
+/// `kss-vst3-worker`（`.exe`）→ カレントの `native/vst3-worker/kss-vst3-worker`
+/// → `plugins/kss-vst3-worker`。環境変数が設定されているがファイルでない場合は
+/// 設定ミスを表面化するため `None` を返す（ロード時に案内付きエラーになる）。
+pub fn resolve_vst3_worker_executable() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("KSS_VST3_WORKER") {
+        let path = PathBuf::from(raw);
+        return path.is_file().then_some(path);
+    }
+    let name = if cfg!(windows) {
+        "kss-vst3-worker.exe"
+    } else {
+        "kss-vst3-worker"
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        let mut dir = Some(parent);
+        for _ in 0..3 {
+            let Some(d) = dir else { break };
+            let candidate = d.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            let plugins = d.join("plugins").join(name);
+            if plugins.is_file() {
+                return Some(plugins);
+            }
+            dir = d.parent();
+        }
+    }
+    let cwd = PathBuf::from(".");
+    [
+        cwd.join("kss-vst3-worker"),
+        cwd.join("native").join("vst3-worker").join(name),
+        cwd.join("plugins").join(name),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+}
+
+/// VST3 ディスクリプタの id がバンドル／モジュールパスとして扱うべきか。
+///
+/// `mock.vst3.gain` のような非パスの参照モック ID は `false` となり、従来の
+/// `kss-plugin-worker`／in-process モック経路を使い続ける。
+fn is_vst3_bundle_id(id: &str) -> bool {
+    let path = Path::new(id);
+    path.is_absolute()
+        || id.contains('/')
+        || id.contains('\\')
+        || id.ends_with(".vst3")
+        || id.ends_with(".so")
+        || id.ends_with(".dll")
+        || id.ends_with(".dylib")
+}
+
 struct Slot {
     descriptor: PluginDescriptor,
     worker: Option<WorkerHandle>,
@@ -57,6 +115,8 @@ struct Slot {
 /// プラグインホスト。
 pub struct PluginHost {
     mode: WorkerMode,
+    /// VST3 形式専用の隔離ワーカー（`kss-vst3-worker`）。未検出なら `None`。
+    vst3_worker: Option<PathBuf>,
     config: HostConfig,
     next_id: u64,
     slots: BTreeMap<PluginId, Slot>,
@@ -66,6 +126,7 @@ impl fmt::Debug for PluginHost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PluginHost")
             .field("mode", &self.mode)
+            .field("vst3_worker", &self.vst3_worker)
             .field("config", &self.config)
             .field("instances", &self.slots.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
@@ -80,50 +141,97 @@ impl Default for PluginHost {
 
 impl PluginHost {
     /// 利用可能なら同梱ワーカー実行ファイルでプロセス隔離し、無ければ参照モックを使う。
+    ///
+    /// VST3 ワーカー（`KSS_VST3_WORKER`／隣接配置）は独立に探索し、CLAP／モック用の
+    /// `kss-plugin-worker` と共存させる。
     pub fn new() -> Self {
-        match resolve_worker_executable() {
-            Some(path) => Self::with_worker_executable(path),
-            None => Self::in_process(),
-        }
+        Self::with_config(HostConfig::default())
+    }
+
+    /// 指定設定でワーカーを自動解決してホストを作る。
+    pub fn with_config(config: HostConfig) -> Self {
+        let mode = match resolve_worker_executable() {
+            Some(path) => WorkerMode::Process(path),
+            None => WorkerMode::InProcess,
+        };
+        Self::from_parts(mode, resolve_vst3_worker_executable(), config)
     }
 
     /// プロセス隔離なしの参照モックホスト（CI・単体テスト向け）。
+    ///
+    /// VST3 ワーカーも使わないため、実 VST3 バンドルのロードは明示エラーになる。
     pub fn in_process() -> Self {
-        Self::from_mode(WorkerMode::InProcess, HostConfig::default())
+        Self::from_parts(WorkerMode::InProcess, None, HostConfig::default())
     }
 
     /// 設定付きの参照モックホスト。
     pub fn in_process_with_config(config: HostConfig) -> Self {
-        Self::from_mode(WorkerMode::InProcess, config)
+        Self::from_parts(WorkerMode::InProcess, None, config)
     }
 
-    /// 指定ワーカー実行ファイルでプロセス隔離ホストを作る。
+    /// 指定ワーカー実行ファイルでプロセス隔離ホストを作る（VST3 ワーカーは自動解決）。
     pub fn with_worker_executable(path: impl Into<PathBuf>) -> Self {
         Self::with_worker_and_config(path, HostConfig::default())
     }
 
-    /// 指定ワーカー実行ファイル＋設定でプロセス隔離ホストを作る。
+    /// 指定ワーカー実行ファイル＋設定でプロセス隔離ホストを作る（VST3 ワーカーは自動解決）。
     pub fn with_worker_and_config(path: impl Into<PathBuf>, config: HostConfig) -> Self {
-        Self::from_mode(WorkerMode::Process(path.into()), config)
+        Self::from_parts(
+            WorkerMode::Process(path.into()),
+            resolve_vst3_worker_executable(),
+            config,
+        )
     }
 
-    fn from_mode(mode: WorkerMode, config: HostConfig) -> Self {
+    /// CLAP／モックは in-process、VST3 は指定ワーカーで隔離するホストを作る。
+    pub fn with_vst3_worker_executable(vst3_worker: impl Into<PathBuf>) -> Self {
+        Self::with_vst3_worker_and_config(vst3_worker, HostConfig::default())
+    }
+
+    /// 設定付き: CLAP／モックは in-process、VST3 は指定ワーカーで隔離する。
+    pub fn with_vst3_worker_and_config(
+        vst3_worker: impl Into<PathBuf>,
+        config: HostConfig,
+    ) -> Self {
+        Self::from_parts(WorkerMode::InProcess, Some(vst3_worker.into()), config)
+    }
+
+    /// CLAP／モック用ワーカーと VST3 用ワーカーを明示して作る。
+    pub fn with_workers_and_config(
+        worker: impl Into<PathBuf>,
+        vst3_worker: impl Into<PathBuf>,
+        config: HostConfig,
+    ) -> Self {
+        Self::from_parts(
+            WorkerMode::Process(worker.into()),
+            Some(vst3_worker.into()),
+            config,
+        )
+    }
+
+    fn from_parts(mode: WorkerMode, vst3_worker: Option<PathBuf>, config: HostConfig) -> Self {
         Self {
             mode,
+            vst3_worker,
             config,
             next_id: 1,
             slots: BTreeMap::new(),
         }
     }
 
-    /// ワーカー実行モード。
+    /// ワーカー実行モード（CLAP／モック用）。
     pub fn worker_mode(&self) -> &WorkerMode {
         &self.mode
     }
 
-    /// プロセス隔離で動作しているか。
+    /// 解決済みの VST3 ワーカー実行ファイル（未検出なら `None`）。
+    pub fn vst3_worker_executable(&self) -> Option<&Path> {
+        self.vst3_worker.as_deref()
+    }
+
+    /// プロセス隔離で動作しているか（CLAP／モックまたは VST3 ワーカー）。
     pub fn is_process_isolated(&self) -> bool {
-        self.mode.is_process_isolated()
+        self.mode.is_process_isolated() || self.vst3_worker.is_some()
     }
 
     /// ホスト設定。
@@ -136,22 +244,55 @@ impl PluginHost {
         self.load_with_state(descriptor, None)
     }
 
-    /// 保存状態を与えてインスタンスをロードする（状態復元）。
-    pub fn load_with_state(
-        &mut self,
-        descriptor: &PluginDescriptor,
-        initial_state: Option<&[u8]>,
-    ) -> Result<PluginId> {
+    /// 形式に応じた隔離ワーカー実行モードを決める。
+    ///
+    /// - `Vst3Policy::Disabled` は VST3 を拒否。
+    /// - VST3 かつパス形式 ID（バンドル／モジュール）は VST3 ワーカーを使う。
+    ///   プラグイン不在は `PluginUnavailable`、ワーカー不在は `WorkerLaunch`。
+    /// - 非パス ID の参照モック（`mock.vst3.gain` 等）や CLAP は既存モード。
+    fn resolve_worker_mode_for(&self, descriptor: &PluginDescriptor) -> Result<WorkerMode> {
         if descriptor.format == PluginFormat::Vst3 && !self.config.vst3_policy.allows() {
             return Err(PluginError::UnsupportedFormat {
                 format: PluginFormat::Vst3,
                 reason: self.config.vst3_policy.reason().to_string(),
             });
         }
+        if descriptor.format == PluginFormat::Vst3 && is_vst3_bundle_id(&descriptor.id) {
+            let plugin_path = PathBuf::from(&descriptor.id);
+            if !plugin_path.exists() {
+                return Err(PluginError::PluginUnavailable {
+                    path: plugin_path,
+                    message: "VST3 bundle or module not found".into(),
+                });
+            }
+            let Some(worker) = &self.vst3_worker else {
+                return Err(PluginError::WorkerLaunch {
+                    path: PathBuf::from(if cfg!(windows) {
+                        "kss-vst3-worker.exe"
+                    } else {
+                        "kss-vst3-worker"
+                    }),
+                    message: "VST3 worker not found; build native/vst3-worker/build.sh \
+                         or set KSS_VST3_WORKER=/path/to/kss-vst3-worker"
+                        .into(),
+                });
+            };
+            return Ok(WorkerMode::Process(worker.clone()));
+        }
+        Ok(self.mode.clone())
+    }
+
+    /// 保存状態を与えてインスタンスをロードする（状態復元）。
+    pub fn load_with_state(
+        &mut self,
+        descriptor: &PluginDescriptor,
+        initial_state: Option<&[u8]>,
+    ) -> Result<PluginId> {
+        let mode = self.resolve_worker_mode_for(descriptor)?;
         let id = PluginId(self.next_id);
         self.next_id += 1;
-        let (mut worker, latency_samples) =
-            WorkerHandle::load(&self.mode, descriptor, initial_state).map_err(|e| match e {
+        let (mut worker, latency_samples) = WorkerHandle::load(&mode, descriptor, initial_state)
+            .map_err(|e| match e {
                 PluginError::WorkerCrashed { detail, .. } => {
                     PluginError::WorkerCrashed { plugin: id, detail }
                 }
@@ -248,8 +389,9 @@ impl PluginHost {
             }
             (slot.descriptor.clone(), slot.last_state.clone())
         };
-        let (worker, latency) = WorkerHandle::load(&self.mode, &descriptor, Some(&last_state))
-            .map_err(|e| match e {
+        let mode = self.resolve_worker_mode_for(&descriptor)?;
+        let (worker, latency) =
+            WorkerHandle::load(&mode, &descriptor, Some(&last_state)).map_err(|e| match e {
                 PluginError::WorkerCrashed { detail, .. } => {
                     PluginError::WorkerCrashed { plugin: id, detail }
                 }

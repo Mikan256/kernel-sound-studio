@@ -36,6 +36,7 @@ scripts/package.sh windows
 | :--- | :--- | :--- | :--- | :--- |
 | `kernel-sound-studio` / `kss-cli`（自前） | Apache-2.0（ワークスペース） | ソース | 実装バイナリ | `cargo build --release` |
 | `kss-clap-worker`（自前 C++、`native/clap-worker/`） | Apache-2.0（ワークスペース）＋ CLAP ヘッダ MIT（`vendor/CLAP-LICENSE.txt`） | ソース＋ヘッダのみ。バイナリは `.gitignore` | Linux のみ、実行ファイル隣に同梱 | パッケージング時に `native/clap-worker/build.sh`（g++ のみ、cmake 不要）で都度ビルド。Windows ビルドは未整備（残課題） |
+| `kss-vst3-worker`（自前 C++、`native/vst3-worker/`） | ワークスペースライセンス＋ VST3 SDK **MIT**（`native/vst3-worker/THIRD_PARTY_VST3_SDK_LICENSE.txt`） | ソース＋ビルドスクリプトのみ（SDK はビルド時固定 commit 取得、`.sdk/` は gitignore） | Linux は存在すれば `kss-vst3-worker` として同梱＋`licenses/VST3-SDK-MIT.txt`（`scripts/package.sh`）。Windows は未整備 | `native/vst3-worker/build.sh` でビルド、または `KSS_VST3_WORKER` でパス指定。VST3 プラグイン本体（`sfizz.vst3` 等）は同梱せずユーザー指定パス/`KSS_VST3_PLUGIN`（検証用）で読み込む |
 | `sfizz_render`（sfizz 本体） | BSD-2-Clause（sfztools/sfizz） | 同梱しない | `bin/` へ任意同梱（取得時のみ）＋ `licenses/sfizz-BSD-2-Clause.txt` | `scripts/fetch-sfizz.sh`（上流 nightly 資産をダウンロード）または `KSS_SFIZZ_RENDER` でローカルパス指定 |
 | `sfizz.clap`（sfizz-ui プラグイン） | BSD-2-Clause（sfztools/sfizz-ui） | 同梱しない | `plugins/sfizz.clap` へ任意同梱（取得時のみ）＋上記ライセンス | Linux は `fetch-sfizz.sh` のダウンロード資産から。Windows は上流が `.exe` インストーラ形式のみのため自動取得できず、`KSS_SFIZZ_CLAP` で実体を指定した場合のみ同梱 |
 | Bravura フォント | OFL 1.1（SIL Open Font License） | `assets/fonts/` に本体＋`OFL.txt` | `licenses/Bravura-OFL.txt` | リポジトリ同梱（[score-subset §10](score-subset.md)） |
@@ -48,7 +49,7 @@ scripts/package.sh windows
 注意:
 
 - sfizz は nightly 資産前提であり、固定版・CLAP 状態形式の互換性は未検証です（[ADR-0007](decisions/0007-audio-engine-sfz-clap.md) / [ADR-0009](decisions/0009-sfz-clap-worker-and-retro-pattern.md) の残課題）。同梱する場合は取得元と日付を Release ノートへ記録してください。
-- 利用側が事前に sfizz を用意する場合は、実行ファイル隣の `plugins/sfizz.clap`・`sfizz_render`（または `PATH`）、環境変数 `KSS_SFIZZ_CLAP` / `KSS_SFIZZ_RENDER` / `KSS_CLAP_WORKER` で指定できます（探索順は [README](../README.md) と `native/clap-worker/README.md` を参照）。
+- 利用側が事前に sfizz を用意する場合は、実行ファイル隣の `plugins/sfizz.clap`・`sfizz_render`（または `PATH`）、環境変数 `KSS_SFIZZ_CLAP` / `KSS_SFIZZ_RENDER` / `KSS_CLAP_WORKER` / `KSS_VST3_WORKER` で指定できます（`KSS_VST3_PLUGIN` は UI 入力欄初期化・検証用の任意 VST3 パス）（探索順は [README](../README.md) と `native/clap-worker/README.md` を参照）。
 - Windows 向け `kss-clap-worker` のビルドは未整備です。Windows アーカイブは現状ワーカー無しであり、CLAP 経路は利用できません（`sfizz_render.exe` が同梱できた場合はそちらへフォールバックします）。
 
 ## 3. CI / Release の実行時間とキャッシュ

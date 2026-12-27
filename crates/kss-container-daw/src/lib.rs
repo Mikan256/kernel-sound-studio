@@ -10,6 +10,7 @@
 //! UI 非依存（GPUI 型を含まない）。シェルは `kss-app` がマニフェスト経由で束ねる。
 
 pub mod bitcrusher;
+pub mod pattern;
 pub mod piano_roll;
 pub mod timeline;
 
@@ -21,7 +22,7 @@ use kss_core::{
     Clip, ClipId, ClipKind, Command, Document, Editor, MicroBpm, Note, NoteId, RegionId,
     SampleRate, TickPos, Track, TrackId,
 };
-use kss_engine::{AudioBuffer, Engine, Playback, validate_sfz_path};
+use kss_engine::{AudioBuffer, Engine, Playback, render_sfz_offline_ex, validate_sfz_path};
 
 pub use bitcrusher::{BitReducer, BitReductionParams, apply_bit_reduction, quantize_sample};
 pub use kss_plugin_host::{
@@ -29,6 +30,7 @@ pub use kss_plugin_host::{
     PluginEventKind, PluginFormat, PluginHost, PluginId, Vst3Policy, WorkerMode,
     builtin_descriptor, builtin_descriptors, select_preferred_plugin, total_latency_samples,
 };
+pub use pattern::{PATTERN_STEPS, PatternLiveEvent, PatternStep, StepPattern};
 pub use piano_roll::{NoteRect, PianoRollNote, PianoRollViewport, layout_notes};
 pub use timeline::{RegionSummary, TimelineRegion, TimelineTrack, layout_timeline};
 
@@ -70,6 +72,8 @@ pub struct DawState {
     chain: Vec<PluginId>,
     bit_reduction: Option<BitReducer>,
     sfz_path: Option<PathBuf>,
+    pattern: StepPattern,
+    pattern_selected_step: usize,
     playback_dirty: bool,
     last_error: Option<String>,
 }
@@ -110,12 +114,25 @@ impl DawState {
             chain: Vec::new(),
             bit_reduction: None,
             sfz_path: None,
+            pattern: StepPattern::new(),
+            pattern_selected_step: 0,
             playback_dirty: true,
             last_error: None,
         };
         if let Err(e) = state.create_midi_clip("Piano Roll") {
             state.last_error = Some(e);
         }
+        // T37: DAW と Retro の統合状態。既定ビット低減（8 bit / 24 kHz）を共有する。
+        let _ = state.set_bit_reduction(Some(BitReductionParams {
+            bit_depth: 8,
+            target_sample_rate: (SampleRate::new(48_000).map(|s| s.get()).unwrap_or(48_000) / 2)
+                .max(1),
+        }));
+        state
+    }
+
+    /// 後方互換: 既存の DawState をそのまま返す（旧 RetroState::with_daw_state 互換）。
+    pub fn with_daw_state(state: Self) -> Self {
         state
     }
 
@@ -532,6 +549,11 @@ impl DawState {
         self.chain.clear();
     }
 
+    /// チェーンの末尾プラグインを外す（ホスト上のインスタンスは残る）。
+    pub fn remove_last_plugin(&mut self) -> Option<PluginId> {
+        self.chain.pop()
+    }
+
     /// プラグインのパラメータを設定する。
     pub fn set_plugin_parameter(&mut self, id: PluginId, key: &str, value: f64) -> Result<()> {
         self.plugin_host.set_parameter(id, key, value).map_err(err)
@@ -717,6 +739,117 @@ impl DawState {
         params: BitReductionParams,
     ) -> Result<AudioBuffer> {
         apply_bit_reduction(buffer, &params).map_err(err)
+    }
+
+    // ---- ステップ／パターン入力（T13 Retro 機能を統合） ----
+
+    /// 現在のパターン。
+    pub fn pattern(&self) -> &StepPattern {
+        &self.pattern
+    }
+
+    /// 選択中のパターンステップ番号（ノート/ベロシティ編集の対象）。
+    pub fn pattern_selected_step(&self) -> usize {
+        self.pattern_selected_step
+    }
+
+    /// 選択中のパターンステップを設定する（範囲外はエラー）。
+    pub fn set_pattern_selected_step(&mut self, index: usize) -> Result<()> {
+        if index >= PATTERN_STEPS {
+            return Err(format!("pattern step index {index} out of range (0..16)"));
+        }
+        self.pattern_selected_step = index;
+        Ok(())
+    }
+
+    /// ステップの ON/OFF を反転する（パターン Undo 対象）。
+    pub fn pattern_toggle(&mut self, index: usize) -> Result<bool> {
+        self.pattern.toggle(index)
+    }
+
+    /// ステップのノート番号を設定する（パターン Undo 対象）。
+    pub fn pattern_set_note(&mut self, index: usize, note: u8) -> Result<()> {
+        self.pattern.set_note(index, note)
+    }
+
+    /// ステップのベロシティを設定する（パターン Undo 対象）。
+    pub fn pattern_set_velocity(&mut self, index: usize, velocity: u8) -> Result<()> {
+        self.pattern.set_velocity(index, velocity)
+    }
+
+    /// 全ステップを OFF にする（パターン Undo 対象）。
+    pub fn pattern_clear(&mut self) {
+        self.pattern.clear();
+    }
+
+    /// パターンの Undo 可否。
+    pub fn pattern_can_undo(&self) -> bool {
+        self.pattern.can_undo()
+    }
+
+    /// パターンの Redo 可否。
+    pub fn pattern_can_redo(&self) -> bool {
+        self.pattern.can_redo()
+    }
+
+    /// パターンを Undo する。
+    pub fn pattern_undo(&mut self) -> bool {
+        self.pattern.undo()
+    }
+
+    /// パターンを Redo する。
+    pub fn pattern_redo(&mut self) -> bool {
+        self.pattern.redo()
+    }
+
+    /// プロジェクト復元用にパターンを差し替える（履歴は空に戻る）。
+    pub fn restore_pattern(&mut self, pattern: StepPattern) {
+        self.pattern = pattern;
+    }
+
+    /// パターンのループ回数分の総フレーム数。
+    pub fn pattern_frames(&self, loops: usize) -> u64 {
+        self.pattern.loop_samples(self.sample_rate()) * loops.max(1) as u64
+    }
+
+    /// パターンを SFZ 音源でオフラインレンダして試聴バッファを得る。
+    pub fn render_pattern_preview(&self, loops: usize) -> Result<AudioBuffer> {
+        Ok(self.render_pattern_preview_outcome(loops)?.buffer)
+    }
+
+    /// バックエンド情報付きのパターン試聴レンダ。
+    pub fn render_pattern_preview_outcome(
+        &self,
+        loops: usize,
+    ) -> Result<kss_engine::SfzRenderOutcome> {
+        let sfz_path = self
+            .sfz_path()
+            .ok_or_else(|| {
+                "SFZ 音源が未指定です（パターン試聴には .sfz の設定が必要です）".to_string()
+            })?
+            .to_path_buf();
+        let loops = loops.max(1);
+        let events = self.pattern.to_midi_events(self.sample_rate(), loops, 0.9);
+        let frames = self.pattern_frames(loops);
+        let outcome = render_sfz_offline_ex(&sfz_path, self.sample_rate(), 2, &events, frames)
+            .map_err(|e| e.to_string())?;
+        let buffer = match self.bit_reduction() {
+            Some(params) => {
+                apply_bit_reduction(&outcome.buffer, &params).map_err(|e| e.to_string())?
+            }
+            None => outcome.buffer.clone(),
+        };
+        Ok(kss_engine::SfzRenderOutcome {
+            buffer,
+            backend: outcome.backend,
+            state: outcome.state,
+        })
+    }
+
+    /// ライブ試聴（画面鍵盤/MIDI 経路）へ投入するパターンスケジュール。
+    pub fn pattern_live_schedule(&self, loops: usize) -> Vec<PatternLiveEvent> {
+        self.pattern
+            .to_live_schedule(self.sample_rate(), loops, 0.9, 0)
     }
 }
 

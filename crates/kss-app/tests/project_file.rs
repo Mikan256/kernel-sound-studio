@@ -460,7 +460,8 @@ fn v1_project_without_settings_still_loads() {
     assert_eq!(report.version, 1);
     assert_eq!(fresh.daw_state().unwrap().notes().len(), 1);
     // v1 には設定が無いため、現在の既定設定（ビット低減 OFF）が保持される。
-    assert!(fresh.daw_state().unwrap().bit_reduction().is_none());
+    // T37 統合既定はビット低減 ON。
+    assert!(fresh.daw_state().unwrap().bit_reduction().is_some());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -600,6 +601,333 @@ fn unsaved_confirmation_blocks_exit_until_saved_or_discarded() {
     state.confirm_exit_discard().unwrap();
     assert!(!autosave_path.exists());
     assert!(state.should_allow_window_close());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unified_daw_retro_project_roundtrip_keeps_timeline_notes_pattern_sfz_bitred() {
+    use kss_core::SamplePos;
+    use kss_engine::{AudioBuffer, encode_wav_pcm16};
+
+    let dir = unique_dir("unified");
+    let path = dir.join("unified.kssproj");
+    let sfz = write_sfz(&dir, "unified.sfz");
+    let expected_sfz = std::fs::canonicalize(&sfz).unwrap();
+
+    let mut state = ShellState::new(ProfileId::Daw).unwrap();
+    {
+        let mut buf = AudioBuffer::new(48_000, 1, 480).unwrap();
+        buf.samples_mut().fill(0.25);
+        let bytes = encode_wav_pcm16(&buf);
+        let daw = state.daw_state_mut().unwrap();
+        daw.import_wav_new_track("timeline.wav", bytes, SamplePos(0))
+            .unwrap();
+    }
+    state.execute_command("daw.add_note").unwrap();
+    {
+        let daw = state.daw_state_mut().unwrap();
+        daw.pattern_toggle(0).unwrap();
+        daw.pattern_set_note(0, 64).unwrap();
+        daw.pattern_set_velocity(0, 87).unwrap();
+        daw.pattern_toggle(4).unwrap();
+        daw.set_pattern_selected_step(4).unwrap();
+    }
+    state.set_daw_sfz_file(&sfz).unwrap();
+    let params = BitReductionParams {
+        bit_depth: 12,
+        target_sample_rate: 8_000,
+    };
+    state
+        .daw_state_mut()
+        .unwrap()
+        .set_bit_reduction(Some(params))
+        .unwrap();
+    state.save_project_file(&path).unwrap();
+
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["saved_profile"], "daw");
+    assert!(saved["retro_document"].is_null());
+    assert!(saved["retro_settings"].is_null());
+    assert_eq!(saved["daw_settings"]["pattern"]["steps"][0]["on"], true);
+    assert_eq!(saved["daw_settings"]["pattern"]["steps"][0]["note"], 64);
+    assert_eq!(saved["daw_settings"]["pattern"]["steps"][0]["velocity"], 87);
+    assert_eq!(saved["daw_settings"]["bit_reduction"]["bit_depth"], 12);
+
+    let mut fresh = ShellState::new(ProfileId::Retro).unwrap();
+    let report = fresh.load_project_file(&path).unwrap();
+    assert_eq!(report.saved_profile.as_deref(), Some("daw"));
+    assert!(report.daw_document_title.is_some());
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let daw = fresh.daw_state().unwrap();
+    assert_eq!(daw.timeline_regions().len(), 1);
+    assert_eq!(daw.notes().len(), 1);
+    assert_eq!(daw.sfz_path(), Some(expected_sfz.as_path()));
+    assert_eq!(daw.bit_reduction(), Some(params));
+    assert!(daw.pattern().steps()[0].on);
+    assert_eq!(daw.pattern().steps()[0].note, 64);
+    assert_eq!(daw.pattern().steps()[0].velocity, 87);
+    assert!(daw.pattern().steps()[4].on);
+    assert_eq!(daw.pattern_selected_step(), 4);
+    assert_eq!(fresh.retro_state().unwrap().notes().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_v2_retro_slots_migrate_into_unified_daw_state() {
+    let dir = unique_dir("legacyretro");
+    let path = dir.join("legacy-retro.kssproj");
+    let sfz = write_sfz(&dir, "legacy.sfz");
+
+    let mut state = ShellState::new(ProfileId::Retro).unwrap();
+    state.execute_command("retro.add_note").unwrap();
+    state.set_retro_sfz_file(&sfz).unwrap();
+    let params = BitReductionParams {
+        bit_depth: 10,
+        target_sample_rate: 12_000,
+    };
+    state
+        .retro_state_mut()
+        .unwrap()
+        .set_bit_reduction(Some(params))
+        .unwrap();
+    state.retro_state_mut().unwrap().pattern_toggle(2).unwrap();
+    state
+        .retro_state_mut()
+        .unwrap()
+        .pattern_set_note(2, 67)
+        .unwrap();
+    state.save_project_file(&path).unwrap();
+
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut legacy = saved.clone();
+    legacy["saved_profile"] = serde_json::json!("retro");
+    legacy["retro_document"] = legacy["daw_document"].clone();
+    legacy["daw_document"] = Value::Null;
+    legacy["retro_settings"] = legacy["daw_settings"].clone();
+    legacy["daw_settings"] = Value::Null;
+    std::fs::write(&path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+
+    let mut fresh = ShellState::new(ProfileId::Daw).unwrap();
+    let report = fresh.load_project_file(&path).unwrap();
+    assert_eq!(report.saved_profile.as_deref(), Some("daw"));
+    assert!(report.daw_document_title.is_some());
+    let daw = fresh.daw_state().unwrap();
+    assert_eq!(daw.notes().len(), 1);
+    assert_eq!(daw.bit_reduction(), Some(params));
+    assert_eq!(
+        daw.sfz_path(),
+        Some(std::fs::canonicalize(&sfz).unwrap().as_path())
+    );
+    assert!(daw.pattern().steps()[2].on);
+    assert_eq!(daw.pattern().steps()[2].note, 67);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_v2_both_daw_and_retro_docs_merge_without_losing_timeline_or_notes() {
+    use kss_core::SamplePos;
+    use kss_engine::{AudioBuffer, encode_wav_pcm16};
+
+    let dir = unique_dir("mergelegacy");
+    let path = dir.join("combined.kssproj");
+    let sfz = write_sfz(&dir, "combined.sfz");
+
+    let mut daw_state = ShellState::new(ProfileId::Daw).unwrap();
+    {
+        let mut buf = AudioBuffer::new(48_000, 1, 200).unwrap();
+        buf.samples_mut().fill(0.125);
+        daw_state
+            .daw_state_mut()
+            .unwrap()
+            .import_wav_new_track("timeline.wav", encode_wav_pcm16(&buf), SamplePos(0))
+            .unwrap();
+    }
+    let daw_value: Value =
+        serde_json::from_str(&project_to_json_string(&daw_state).unwrap()).unwrap();
+
+    let mut retro_state = ShellState::new(ProfileId::Retro).unwrap();
+    retro_state.execute_command("retro.add_note").unwrap();
+    retro_state.set_retro_sfz_file(&sfz).unwrap();
+    retro_state
+        .retro_state_mut()
+        .unwrap()
+        .pattern_toggle(3)
+        .unwrap();
+    retro_state
+        .retro_state_mut()
+        .unwrap()
+        .pattern_set_note(3, 69)
+        .unwrap();
+    let retro_value: Value =
+        serde_json::from_str(&project_to_json_string(&retro_state).unwrap()).unwrap();
+
+    let mut combined = daw_value.clone();
+    combined["retro_document"] = retro_value["daw_document"].clone();
+    combined["retro_settings"] = retro_value["daw_settings"].clone();
+    std::fs::write(&path, serde_json::to_string_pretty(&combined).unwrap()).unwrap();
+
+    let mut fresh = ShellState::new(ProfileId::Daw).unwrap();
+    let report = fresh.load_project_file(&path).unwrap();
+    assert!(
+        report.warnings.iter().any(|w| w.contains("統合")),
+        "{:?}",
+        report.warnings
+    );
+    let daw = fresh.daw_state().unwrap();
+    assert_eq!(daw.timeline_regions().len(), 1);
+    assert_eq!(daw.notes().len(), 1);
+    assert!(daw.pattern().steps()[3].on);
+    assert_eq!(daw.pattern().steps()[3].note, 69);
+    assert_eq!(
+        daw.sfz_path(),
+        Some(std::fs::canonicalize(&sfz).unwrap().as_path())
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn vst3_test_plugin() -> Option<std::path::PathBuf> {
+    let plugin = std::env::var_os("KSS_VST3_PLUGIN").map(std::path::PathBuf::from)?;
+    if !plugin.exists() {
+        return None;
+    }
+    let worker = std::env::var_os("KSS_VST3_WORKER")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../native/vst3-worker/kss-vst3-worker")
+        });
+    if !worker.is_file() {
+        return None;
+    }
+    Some(plugin)
+}
+
+fn vst3_peak(state: &mut ShellState) -> Result<f32, String> {
+    let prev = state.daw_state().and_then(|d| d.bit_reduction());
+    let daw = state
+        .daw_state_mut()
+        .ok_or_else(|| "DAW state missing".to_string())?;
+    daw.set_bit_reduction(None)?;
+    let frames = 16_000usize;
+    let mut samples = vec![0.0f32; frames * 2];
+    let events = [
+        kss_container_daw::PluginEvent {
+            frame: 0,
+            kind: kss_container_daw::PluginEventKind::NoteOn {
+                note: 60,
+                velocity: 110,
+            },
+        },
+        kss_container_daw::PluginEvent {
+            frame: 12_000,
+            kind: kss_container_daw::PluginEventKind::NoteOff { note: 60 },
+        },
+    ];
+    daw.process_audio_with_events(&mut samples, 2, 48_000, &events)?;
+    let peak = samples.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+    daw.set_bit_reduction(prev)?;
+    Ok(peak)
+}
+
+#[test]
+fn vst3_plugin_roundtrip_restores_state_and_renders_non_silent_or_skips() {
+    let Some(plugin) = vst3_test_plugin() else {
+        eprintln!(
+            "SKIP vst3_plugin_roundtrip: KSS_VST3_PLUGIN または KSS_VST3_WORKER が利用できません"
+        );
+        return;
+    };
+    let dir = unique_dir("vst3roundtrip");
+    let path = dir.join("vst3.kssproj");
+    let canonical = std::fs::canonicalize(&plugin).unwrap();
+
+    let mut state = ShellState::new(ProfileId::Daw).unwrap();
+    state.set_vst3_plugin_path(plugin.to_string_lossy());
+    let insert = state.execute_command("daw.insert_vst3_plugin").unwrap();
+    assert!(insert.contains("VST3"), "{insert}");
+    {
+        let daw = state.daw_state().unwrap();
+        assert_eq!(daw.plugin_chain().len(), 1);
+        let desc = daw.plugin_host().descriptor(daw.plugin_chain()[0]).unwrap();
+        assert_eq!(desc.format, kss_container_daw::PluginFormat::Vst3);
+        assert_eq!(std::path::Path::new(&desc.id), canonical.as_path());
+    }
+    let param = state.set_last_plugin_parameter("0", 0.6).unwrap();
+    assert!(param.contains("key=0"), "{param}");
+    let state_msg = state.execute_command("daw.save_plugin_state").unwrap();
+    assert!(state_msg.contains("保存"), "{state_msg}");
+    let peak_live = vst3_peak(&mut state).unwrap();
+    assert!(
+        peak_live > 0.001,
+        "sfizz VST3 must be non-silent: peak={peak_live}"
+    );
+    state.save_project_file(&path).unwrap();
+
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let plugins = saved["daw_settings"]["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), 1);
+    assert_eq!(plugins[0]["format"], "vst3");
+    assert_eq!(plugins[0]["id"], canonical.to_string_lossy().as_ref());
+    assert!(!plugins[0]["state_base64"].as_str().unwrap().is_empty());
+
+    let mut fresh = ShellState::new(ProfileId::Daw).unwrap();
+    let report = fresh.load_project_file(&path).unwrap();
+    assert_eq!(report.warnings, Vec::<String>::new());
+    {
+        let daw = fresh.daw_state().unwrap();
+        assert_eq!(daw.plugin_chain().len(), 1);
+        let desc = daw.plugin_host().descriptor(daw.plugin_chain()[0]).unwrap();
+        assert_eq!(desc.format, kss_container_daw::PluginFormat::Vst3);
+    }
+    let peak_restored = vst3_peak(&mut fresh).unwrap();
+    assert!(
+        peak_restored > 0.001,
+        "restored sfizz VST3 must be non-silent: peak={peak_restored}"
+    );
+    fresh.execute_command("daw.remove_plugin").unwrap();
+    assert_eq!(fresh.daw_state().unwrap().plugin_chain().len(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn vst3_ui_path_validation_and_corrupt_project_keep_editing_state() {
+    let mut state = ShellState::new(ProfileId::Daw).unwrap();
+    state.execute_command("daw.add_note").unwrap();
+    assert_eq!(state.daw_state().unwrap().notes().len(), 1);
+
+    state.set_vst3_plugin_path("");
+    let empty = state.execute_command("daw.insert_vst3_plugin").unwrap_err();
+    assert!(empty.contains("空"), "{empty}");
+    assert_eq!(state.daw_state().unwrap().plugin_chain().len(), 0);
+    assert_eq!(state.daw_state().unwrap().notes().len(), 1);
+
+    state.set_vst3_plugin_path("/definitely/missing/plugin.vst3");
+    let missing = state.execute_command("daw.insert_vst3_plugin").unwrap_err();
+    assert!(missing.contains("見つかりません"), "{missing}");
+    assert_eq!(state.daw_state().unwrap().notes().len(), 1);
+
+    // 破損 base64 の VST3 レコードは検証で明示エラーになり、編集を壊さない。
+    let Some(plugin) = vst3_test_plugin() else {
+        eprintln!("SKIP corrupt project VST3 validation: plugin/env unavailable");
+        return;
+    };
+    let dir = unique_dir("vst3corrupt");
+    let path = dir.join("corrupt.kssproj");
+    state.set_vst3_plugin_path(plugin.to_string_lossy());
+    state.execute_command("daw.insert_vst3_plugin").unwrap();
+    state.save_project_file(&path).unwrap();
+    let mut broken: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    broken["daw_settings"]["plugins"][0]["state_base64"] = serde_json::json!("!!!not-base64!!!");
+    std::fs::write(&path, serde_json::to_string_pretty(&broken).unwrap()).unwrap();
+    let err = state.load_project_file(&path).unwrap_err();
+    assert!(err.contains("state_base64"), "{err}");
+    assert_eq!(state.daw_state().unwrap().notes().len(), 1);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

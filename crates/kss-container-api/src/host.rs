@@ -275,6 +275,7 @@ impl ContainerHost {
     /// 新しいプロファイルのコンテナは「初期化可能」にしただけでは
     /// 初期化しない（[`Self::ensure_initialized`] で初めて初期化する）。
     pub fn activate_profile(&mut self, profile: ProfileId) -> Result<()> {
+        let profile = profile.canonical();
         let manifest = profile.manifest();
         let keep: BTreeSet<ContainerId> = manifest.containers.iter().copied().collect();
 
@@ -307,7 +308,7 @@ impl ContainerHost {
         let profile =
             ProfileId::parse(name).ok_or_else(|| HostError::UnknownProfile(name.to_string()))?;
         self.activate_profile(profile)?;
-        Ok(profile)
+        Ok(profile.canonical())
     }
 
     /// コンテナを遅延初期化する。初期化済みなら即座に戻り `Ok(false)`。

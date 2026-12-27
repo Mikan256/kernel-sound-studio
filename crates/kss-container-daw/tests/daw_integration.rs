@@ -272,6 +272,8 @@ fn plugin_state_is_saved_and_restored_across_daw_states() {
 fn daw_latency_report_and_pdc_mix_align_impulse() {
     let desc = kss_container_daw::builtin_descriptor("mock.clap.delay64").unwrap();
     let mut daw = DawState::with_plugin_host(in_process_host());
+    // 統合既定のビット低減を外し、純粋な PDC のインパルス整列を検証する。
+    daw.set_bit_reduction(None).unwrap();
     let id = daw.load_plugin(&desc).unwrap();
     let summary = daw.latency_summary().unwrap();
     assert_eq!(summary.plugins.len(), 1);

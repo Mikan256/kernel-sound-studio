@@ -16,3 +16,4 @@
 | [ADR-0008](0008-sfz-playback-sfizz-render-worker.md) | SFZ 再生統合（外部 sfizz_render ワーカー）と Retro ワークフロー | Accepted |
 | [ADR-0009](0009-sfz-clap-worker-and-retro-pattern.md) | 実 SFZ CLAP ワーカー統合と Retro ステップパターン | Accepted |
 | [ADR-0010](0010-distribution-and-sfizz-bundling.md) | 配布形態と sfizz 同梱方針（ダウンロード取得・都度ビルド） | Accepted |
+| [ADR-0011](0011-vst3-sdk-worker-license.md) | VST3 SDK ワーカー統合とライセンス実測（MIT） | Accepted |

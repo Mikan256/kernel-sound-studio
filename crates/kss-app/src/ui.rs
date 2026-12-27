@@ -2525,7 +2525,7 @@ pub fn panel_kind(panel_id: &str) -> PanelKind {
         "daw-piano-roll" => PanelKind::DawPianoRoll,
         "daw-plugin-rack" => PanelKind::DawPluginRack,
         "daw-bit-reduction" => PanelKind::DawBitReduction,
-        "retro-view" => PanelKind::RetroView,
+        "daw-pattern" | "retro-view" => PanelKind::RetroView,
         "daw-keyboard" | "retro-keyboard" => PanelKind::ScreenKeyboard,
         _ => PanelKind::Placeholder,
     }
@@ -4220,18 +4220,33 @@ impl Render for DawPianoRollPanel {
     }
 }
 
-/// プラグインラックパネル（Inspector）。
+/// プラグインラックパネル（Inspector）。VST3 パスの読み込み・パラメータ・状態管理。
 pub struct DawPluginRackPanel {
     state: SharedState,
     message: Rc<RefCell<String>>,
+    vst3_path_input: Entity<InputState>,
+    param_key_input: Entity<InputState>,
+    param_value_input: Entity<InputState>,
     focus_handle: FocusHandle,
 }
 
 impl DawPluginRackPanel {
-    fn new(state: SharedState, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(state: SharedState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let initial_path = state.borrow().vst3_plugin_path().to_string();
+        let vst3_path_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/plugin.vst3"));
+        vst3_path_input.update(cx, |input, cx| {
+            input.set_value(initial_path, window, cx);
+        });
+        let param_key_input = cx.new(|cx| InputState::new(window, cx).placeholder("キー (例: 0)"));
+        let param_value_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("値 (例: 0.5)"));
         Self {
             state,
             message: Rc::new(RefCell::new(String::new())),
+            vst3_path_input,
+            param_key_input,
+            param_value_input,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -4262,117 +4277,489 @@ impl Panel for DawPluginRackPanel {
 
 impl Render for DawPluginRackPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tokens, lines, error) = {
+        let (tokens, plugins, sfz_display, saved_plugins, latency_summary, error) = {
             let guard = self.state.borrow();
             let tokens = ThemeTokens::for_theme(guard.theme());
-            let mut lines = Vec::new();
+            let mut plugins: Vec<(String, String, String, String, usize)> = Vec::new();
+            let mut sfz_display = "未指定（ノート再生には .sfz の設定が必要です）".to_string();
+            let mut latency_summary = String::new();
             let mut error: Option<String> = None;
             if let Some(daw) = guard.daw_state() {
-                let chain = daw.plugin_chain();
-                lines.push(format!("プラグイン: {} 件", chain.len()));
-                for &id in chain {
-                    let desc = daw
-                        .plugin_host()
-                        .descriptor(id)
-                        .map(|d| format!("{} [{}]", d.name, d.format))
-                        .unwrap_or_else(|| "不明".into());
+                for &id in daw.plugin_chain() {
+                    let (name, format, path_note) = match daw.plugin_host().descriptor(id) {
+                        Some(d) => {
+                            let fmt = format!("{}", d.format).to_uppercase();
+                            // VST3 は descriptor.id に canonical なバンドル/モジュールパスを持つ。
+                            let path_note = if fmt.eq_ignore_ascii_case("VST3") {
+                                d.id.clone()
+                            } else {
+                                String::new()
+                            };
+                            (d.name.clone(), fmt, path_note)
+                        }
+                        None => ("不明".into(), "?".into(), String::new()),
+                    };
                     let latency = daw
                         .plugin_host()
                         .latency_samples(id)
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|_| "-".into());
-                    lines.push(format!("  {id}: {desc} / latency {latency} samples"));
+                        .map(|v| format!("{v} samples"))
+                        .unwrap_or_else(|e| format!("取得失敗 ({e})"));
+                    let saved_bytes = daw
+                        .plugin_host()
+                        .last_saved_state(id)
+                        .map(|s| s.len())
+                        .unwrap_or(0);
+                    let label = if path_note.is_empty() {
+                        format!("{id}")
+                    } else {
+                        format!("{id} · {path_note}")
+                    };
+                    plugins.push((label, name, format, latency, saved_bytes));
                 }
                 match daw.latency_summary() {
-                    Ok(summary) => lines.push(format!(
-                        "合計レイテンシ: {} samples / PDC 対象 {} 件",
-                        summary.total_latency_samples,
-                        summary.plugins.len()
-                    )),
-                    Err(e) => lines.push(format!("レイテンシ取得失敗: {e}")),
+                    Ok(summary) => {
+                        latency_summary = format!(
+                            "合計レイテンシ {} samples（PDC {} 件）",
+                            summary.total_latency_samples,
+                            summary.plugins.len()
+                        );
+                    }
+                    Err(e) => latency_summary = format!("レイテンシ集計失敗: {e}"),
                 }
-                match daw.sfz_path() {
-                    Some(path) => lines.push(format!("SFZ 音源: {}", path.display())),
-                    None => lines
-                        .push("SFZ 音源: 未指定（ノート再生には .sfz の設定が必要です）".into()),
+                if let Some(path) = daw.sfz_path() {
+                    sfz_display = path.display().to_string();
                 }
                 if let Some(err) = daw.last_error() {
                     error = Some(err.to_string());
-                    lines.push(format!("エラー: {err}"));
                 }
             } else {
-                lines.push("DAW コンテナ未初期化".into());
+                error = Some("DAW コンテナ未初期化".into());
             }
-            lines.push(format!(
-                "保存済みプラグイン状態: {} 件",
-                guard.daw_saved_plugin_states()
-            ));
-            (tokens, lines, error)
+            (
+                tokens,
+                plugins,
+                sfz_display,
+                guard.daw_saved_plugin_states(),
+                latency_summary,
+                error,
+            )
         };
+
         let weak = cx.weak_entity();
         let state = self.state.clone();
-        let mut body = div()
+        let message_rc = self.message.clone();
+
+        let command_button =
+            |id: &'static str, label: &'static str, command: &'static str, active: bool| {
+                let st = state.clone();
+                let wk = weak.clone();
+                let msg = message_rc.clone();
+                compact_tool_button(id, label, &tokens, active, move |_ev, _window, cx| {
+                    let result = st.borrow_mut().execute_command(command);
+                    *msg.borrow_mut() = match result {
+                        Ok(s) => s,
+                        Err(e) => format!("エラー: {e}"),
+                    };
+                    let _ = wk.update(cx, |_, cx| cx.notify());
+                })
+            };
+
+        let vst3_load_button = {
+            let input = self.vst3_path_input.clone();
+            let st = state.clone();
+            let wk = weak.clone();
+            let msg = message_rc.clone();
+            tool_button(
+                "daw-load-vst3",
+                "VST3を読込",
+                &tokens,
+                false,
+                move |_ev, _window, cx| {
+                    let path = input.read(cx).value().trim().to_string();
+                    let result = {
+                        let mut guard = st.borrow_mut();
+                        guard.set_vst3_plugin_path(path);
+                        guard.execute_command("daw.insert_vst3_plugin")
+                    };
+                    *msg.borrow_mut() = match result {
+                        Ok(s) => s,
+                        Err(e) => format!("エラー: {e}"),
+                    };
+                    let _ = wk.update(cx, |_, cx| cx.notify());
+                },
+            )
+        };
+
+        let apply_param_button = {
+            let key_input = self.param_key_input.clone();
+            let value_input = self.param_value_input.clone();
+            let st = state.clone();
+            let wk = weak.clone();
+            let msg = message_rc.clone();
+            let has_plugin = !plugins.is_empty();
+            compact_tool_button_disabled(
+                "daw-apply-param",
+                "適用",
+                &tokens,
+                !has_plugin,
+                move |_ev, _window, cx| {
+                    let key = key_input.read(cx).value().trim().to_string();
+                    let raw_value = value_input.read(cx).value().trim().to_string();
+                    let result = match raw_value.parse::<f64>() {
+                        Ok(value) => st.borrow_mut().set_last_plugin_parameter(&key, value),
+                        Err(_) => Err(format!(
+                            "パラメータ値が数値ではありません（例: 0.5）: {raw_value}"
+                        )),
+                    };
+                    *msg.borrow_mut() = match result {
+                        Ok(s) => s,
+                        Err(e) => format!("エラー: {e}"),
+                    };
+                    let _ = wk.update(cx, |_, cx| cx.notify());
+                },
+            )
+        };
+
+        let mut plugin_cards = div().w_full().flex().flex_col().gap(px(tokens.spacing_xs));
+        if plugins.is_empty() {
+            plugin_cards = plugin_cards.child(
+                div()
+                    .font(ui_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("まだプラグインはありません。VST3 を読み込むか、参照 CLAP を挿入してください。"),
+            );
+        }
+        for (id_label, name, format, latency, saved_bytes) in &plugins {
+            let is_vst3 = format.eq_ignore_ascii_case("VST3");
+            plugin_cards = plugin_cards.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .px(px(tokens.spacing_sm))
+                    .py(px(tokens.spacing_xs))
+                    .rounded(px(tokens.radius))
+                    .bg(rgb(tokens.surface_alt))
+                    .border_1()
+                    .border_color(rgb(if is_vst3 {
+                        mix_color(tokens.accent, tokens.border, 0.45)
+                    } else {
+                        tokens.border
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_xs))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .h(px(18.0))
+                                    .px(px(tokens.spacing_xs))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(tokens.radius))
+                                    .bg(rgb(if is_vst3 {
+                                        tokens.accent_soft
+                                    } else {
+                                        tokens.surface
+                                    }))
+                                    .border_1()
+                                    .border_color(rgb(if is_vst3 {
+                                        tokens.accent
+                                    } else {
+                                        tokens.border
+                                    }))
+                                    .font(ui_font_weight(600.0))
+                                    .text_size(px(tokens.font_size_sm))
+                                    .text_color(rgb(if is_vst3 {
+                                        tokens.accent
+                                    } else {
+                                        tokens.text_muted
+                                    }))
+                                    .child(format.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .font(ui_font_weight(600.0))
+                                    .text_size(px(tokens.font_size_sm))
+                                    .text_color(rgb(tokens.text))
+                                    .child(name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(id_label.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(format!(
+                                "レイテンシ {latency} · 保存状態 {saved_bytes} bytes"
+                            )),
+                    ),
+            );
+        }
+
+        let load_card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs))
+            .p(px(tokens.spacing_sm))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.surface_alt))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(text_label("VST3 プラグイン", &tokens, TextKind::Body).into_any_element())
+                    .child(
+                        div()
+                            .font(ui_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child("バンドル / .so"),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .child(Input::new(&self.vst3_path_input).w(px(232.0))),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(vst3_load_button)
+                    .child(command_button(
+                        "daw-insert-plugin",
+                        "参照CLAP挿入",
+                        "daw.insert_plugin",
+                        false,
+                    )),
+            )
+            .child(
+                div()
+                    .font(ui_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("パス例: /path/to/plugin.vst3（ディレクトリ）または .so。KSS_VST3_WORKER を使用します。"),
+            );
+
+        let controls_card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs))
+            .p(px(tokens.spacing_sm))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.surface_alt))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        text_label("パラメータ / 状態", &tokens, TextKind::Body).into_any_element(),
+                    )
+                    .child(
+                        div()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(format!("保存 {saved_plugins} 件")),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(Input::new(&self.param_key_input).w(px(72.0)))
+                    .child(Input::new(&self.param_value_input).w(px(88.0)))
+                    .child(apply_param_button),
+            )
+            .child(
+                div()
+                    .font(ui_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("最後のプラグインへ適用（sfizz VST3 はキー例: 0、値 0.0–1.0）"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(tokens.spacing_xs))
+                    .child(command_button(
+                        "daw-save-plugin-state",
+                        "状態保存",
+                        "daw.save_plugin_state",
+                        false,
+                    ))
+                    .child(command_button(
+                        "daw-recover-plugin",
+                        "復旧",
+                        "daw.recover_plugin",
+                        false,
+                    ))
+                    .child(command_button(
+                        "daw-remove-plugin",
+                        "最後を削除",
+                        "daw.remove_plugin",
+                        false,
+                    )),
+            );
+
+        let sfz_card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs))
+            .p(px(8.0))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.surface))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(text_label("SFZ 音源", &tokens, TextKind::Muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(sfz_display.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(tokens.spacing_xs))
+                    .child(compact_tool_button(
+                        "daw-open-sfz",
+                        "SFZを開く",
+                        &tokens,
+                        false,
+                        open_file_click!(
+                            state,
+                            weak,
+                            self.message.clone(),
+                            "SFZ 音源を開く",
+                            |s: &mut ShellState, p: &std::path::Path| s.set_daw_sfz_file(p)
+                        ),
+                    ))
+                    .child(command_button(
+                        "daw-clear-sfz",
+                        "SFZ解除",
+                        "daw.clear_sfz",
+                        false,
+                    )),
+            );
+
+        let message = self.message.borrow().clone();
+        let is_error_message = message.starts_with("エラー")
+            || message.contains("失敗")
+            || message.contains("できません")
+            || message.contains("見つかりません");
+        let content = div()
+            .w_full()
             .px(px(tokens.spacing_md))
             .py(px(tokens.spacing_sm))
             .flex()
             .flex_col()
-            .gap(px(2.0));
-        for line in lines {
-            body = body.child(
+            .gap(px(tokens.spacing_sm))
+            .when_some(error, |this, err| {
+                this.child(error_card("プラグイン状態", err, &tokens, None))
+            })
+            .when(is_error_message, |this| {
+                this.child(error_card("プラグイン操作", message.clone(), &tokens, None))
+            })
+            .when(!message.is_empty() && !is_error_message, |this| {
+                this.child(text_label(message.clone(), &tokens, TextKind::Muted))
+            })
+            .child(load_card)
+            .child(
                 div()
-                    .font(mono_font())
-                    .text_size(px(tokens.font_size_sm))
-                    .text_color(rgb(tokens.text_muted))
-                    .child(line),
-            );
-        }
-        let buttons = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(tokens.spacing_xs))
-            .child(compact_tool_button(
-                "daw-insert-plugin",
-                "プラグイン挿入",
-                &tokens,
-                false,
-                command_click!(state, weak, "daw.insert_plugin"),
-            ))
-            .child(compact_tool_button(
-                "daw-save-plugin-state",
-                "状態保存",
-                &tokens,
-                false,
-                command_click!(state, weak, "daw.save_plugin_state"),
-            ))
-            .child(compact_tool_button(
-                "daw-recover-plugin",
-                "復旧",
-                &tokens,
-                false,
-                command_click!(state, weak, "daw.recover_plugin"),
-            ))
-            .child(compact_tool_button(
-                "daw-open-sfz",
-                "SFZを開く",
-                &tokens,
-                false,
-                open_file_click!(
-                    state,
-                    weak,
-                    self.message.clone(),
-                    "SFZ 音源を開く",
-                    |s: &mut ShellState, p: &std::path::Path| s.set_daw_sfz_file(p)
-                ),
-            ))
-            .child(compact_tool_button(
-                "daw-clear-sfz",
-                "SFZ解除",
-                &tokens,
-                false,
-                command_click!(state, weak, "daw.clear_sfz"),
-            ));
-        let message = self.message.borrow().clone();
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens.spacing_xs))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                text_label("プラグインチェーン", &tokens, TextKind::Body)
+                                    .into_any_element(),
+                            )
+                            .child(
+                                div()
+                                    .font(mono_font())
+                                    .text_size(px(tokens.font_size_sm))
+                                    .text_color(rgb(tokens.text_muted))
+                                    .child(format!("{} 件", plugins.len())),
+                            ),
+                    )
+                    .child(plugin_cards)
+                    .when(!latency_summary.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .font(mono_font())
+                                .text_size(px(tokens.font_size_sm))
+                                .text_color(rgb(tokens.text_muted))
+                                .child(latency_summary.clone()),
+                        )
+                    }),
+            )
+            .child(controls_card)
+            .child(sfz_card);
         div()
             .id("daw-plugin-rack-panel")
             .track_focus(&self.focus_handle)
@@ -4382,30 +4769,15 @@ impl Render for DawPluginRackPanel {
             .bg(rgb(tokens.surface))
             .font(ui_font())
             .text_color(rgb(tokens.text))
-            .when_some(error, |this, err| {
-                this.child(
-                    div()
-                        .px(px(tokens.spacing_md))
-                        .pt(px(tokens.spacing_sm))
-                        .child(error_card("プラグイン状態", err, &tokens, None)),
-                )
-            })
-            .child(body)
             .child(
                 div()
+                    .id("daw-plugin-rack-scroll")
                     .w_full()
-                    .px(px(tokens.spacing_md))
-                    .pb(px(tokens.spacing_sm))
-                    .child(buttons),
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .child(content),
             )
-            .when(!message.is_empty(), |this| {
-                this.child(
-                    div()
-                        .px(px(tokens.spacing_md))
-                        .pb(px(tokens.spacing_sm))
-                        .child(text_label(message, &tokens, TextKind::Muted)),
-                )
-            })
     }
 }
 
@@ -4870,10 +5242,10 @@ impl BasePanel for RetroViewPanel {
 
 impl Panel for RetroViewPanel {
     fn tab_name(&self, _cx: &App) -> Option<gpui::SharedString> {
-        Some("Retro".into())
+        Some("パターン / SFZ".into())
     }
     fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        "Retro"
+        "パターン / SFZ"
     }
 }
 
@@ -5732,17 +6104,20 @@ impl ShellView {
         let mut contributions: Vec<_> = self.state.borrow().host().panels_for_active_profile();
         // A Quiet Console の既定タブ: DAW 中央=タイムライン、下部=画面鍵盤。
         // マニフェストの所有権・寄与は変えず、表示順だけを安定ソートする。
-        contributions.sort_by_key(|(_, c)| match (profile, c.slot, c.panel_id) {
-            (_, PanelSlot::Center, "daw-timeline")
-            | (_, PanelSlot::Center, "score-view")
-            | (_, PanelSlot::Center, "retro-view") => 0,
-            (_, PanelSlot::Center, "audio-waveform") => 1,
-            (_, PanelSlot::Center, "daw-piano-roll") => 2,
-            (_, PanelSlot::Inspector, "audio-inspector") => 0,
-            (_, PanelSlot::Inspector, "daw-mixer") => 1,
-            (_, PanelSlot::Inspector, "daw-plugin-rack") => 2,
-            (_, PanelSlot::Bottom, "daw-keyboard") | (_, PanelSlot::Bottom, "retro-keyboard") => 0,
-            (_, PanelSlot::Bottom, "daw-bit-reduction") => 1,
+        // KSS_VST3_AUTOLOAD=1 の撮影/検証時のみ Inspector の先頭をプラグインラックにする。
+        let plugin_first = profile == Some(ProfileId::Daw)
+            && std::env::var("KSS_VST3_AUTOLOAD").as_deref() == Ok("1");
+        contributions.sort_by_key(|(_, c)| match (c.slot, c.panel_id) {
+            (PanelSlot::Center, "daw-timeline") | (PanelSlot::Center, "score-view") => 0,
+            (PanelSlot::Center, "audio-waveform") => 1,
+            (PanelSlot::Center, "daw-piano-roll") => 2,
+            (PanelSlot::Center, "daw-pattern") | (PanelSlot::Center, "retro-view") => 3,
+            (PanelSlot::Inspector, "daw-plugin-rack") if plugin_first => 0,
+            (PanelSlot::Inspector, "audio-inspector") => i32::from(plugin_first),
+            (PanelSlot::Inspector, "daw-mixer") => 1 + i32::from(plugin_first),
+            (PanelSlot::Inspector, "daw-plugin-rack") => 2,
+            (PanelSlot::Bottom, "daw-keyboard") | (PanelSlot::Bottom, "retro-keyboard") => 0,
+            (PanelSlot::Bottom, "daw-bit-reduction") => 1,
             _ => 5,
         });
         let mut weaks = PanelWeaks::default();
@@ -6130,14 +6505,6 @@ impl Render for ShellView {
                                 weak.clone(),
                                 tokens,
                                 profile,
-                            ))
-                            .child(profile_button(
-                                "profile-retro",
-                                "Retro",
-                                ProfileId::Retro,
-                                weak.clone(),
-                                tokens,
-                                profile,
                             )),
                     ),
             )
@@ -6473,7 +6840,7 @@ impl Render for ShellView {
                                     .child(match profile {
                                         Some(ProfileId::Daw) => "DAW",
                                         Some(ProfileId::Score) => "Score",
-                                        Some(ProfileId::Retro) => "Retro",
+                                        Some(ProfileId::Retro) => "DAW",
                                         None => "DAW",
                                     }),
                             ),

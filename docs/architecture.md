@@ -14,7 +14,7 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 ┌──────────────────────────────────────────────────────────────┐
 │ 単一 GPUI アプリ（gpui 0.3.0 + gpui-component 1.1.0）          │
 │  シェル / ドッキング / トランスポート / ビュー・スロット       │
-│  プロファイル: DAW / Score / Retro（遅延初期化）               │
+│  プロファイル: DAW（Retro統合）/ Score（遅延初期化）           │
 ├──────────────────────────────────────────────────────────────┤
 │ 薄い Rust コア                                                │
 │  非破壊メディアストア │ 時間/テンポモデル │ コマンド/Undo     │
@@ -50,7 +50,7 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 | 仕組み | 方式 | 備考 |
 | :--- | :--- | :--- |
 | コンテナ | コンパイル時組込 | 拡張コンテナをビルド時に組み込む。実行時の動的 UI ロードはしない |
-| プロファイル | DAW / Score / Retro を遅延初期化 | 起動時は最小構成のみ初期化し、選択されたプロファイルを遅延初期化する |
+| プロファイル | DAW（Retro 統合）/ Score を遅延初期化 | 起動時は最小構成のみ初期化し、選択されたプロファイルを遅延初期化する。`retro` は後方互換エイリアスとして DAW に正規化する |
 | 実行時 UI プラグイン | 保留 | 現時点では採用しない。将来の検討事項として保持する |
 | 重処理 | 重処理のみ外部 Worker | 採譜・重い解析・AI 推論などは別プロセス Worker。UI スレッド／リアルタイムスレッドでは実行しない |
 | 軽い編集・制御 | コア内コマンド／コンパイル時組込拡張 | UI は GPUI ネイティブ描画で完結。宣言的 UI スキーマは将来の拡張候補として保留 |
@@ -93,9 +93,9 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 テンポマップ ──► 時間/テンポモデル ──► ドキュメントモデル ──► コマンド/Undo 履歴
                       │                      │
                       │                      ├─► DAW プロファイル（遅延初期化）
+                      │                      ├─► DAW プロファイル（Retro パターン/SFZ を統合）
                       │                      ├─► Score プロファイル（遅延初期化）
                       │                      │     └─ 純 Rust ヘッドレスレイアウト ─► GPUI 描画
-                      │                      └─► Retro プロファイル（遅延初期化）
                       │
 重い解析ジョブ ──► 外部 Worker ──► 候補 MIDI / MusicXML / 記譜案 ──► レビュー ──► 確定
 ```
@@ -110,13 +110,13 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 
 ## 8. 音声エンジンとプラグインホスト
 
-根拠: [ADR-0007](decisions/0007-audio-engine-sfz-clap.md)、[ADR-0002](decisions/0002-compile-time-container-profiles-external-worker.md)、[ADR-0008](decisions/0008-sfz-playback-sfizz-render-worker.md)、[ADR-0009](decisions/0009-sfz-clap-worker-and-retro-pattern.md)
+根拠: [ADR-0007](decisions/0007-audio-engine-sfz-clap.md)、[ADR-0002](decisions/0002-compile-time-container-profiles-external-worker.md)、[ADR-0008](decisions/0008-sfz-playback-sfizz-render-worker.md)、[ADR-0009](decisions/0009-sfz-clap-worker-and-retro-pattern.md)、[ADR-0011](decisions/0011-vst3-sdk-worker-license.md)
 
 - 共通エンジン（`kss-engine`）は GPUI 非依存のヘッドレス実装とし、WAV 入出力、非破壊トリム／フェード／ゲイン、決定論的オフラインレンダ、MIDI イベント／テンポ変換、サンプル正確なトランスポートを担います。ヘッドレスレンダ CLI（`kss-cli`）がその実行経路です。
 - SFZ 再生は T13 で **外部 `sfizz_render` を別プロセスワーカーとする決定的オフライン SFZ 合成** をエンジンへ接続しました（[ADR-0008](decisions/0008-sfz-playback-sfizz-render-worker.md)）。T19 で **実 `sfizz.clap` を外部 C++ ワーカー（`native/clap-worker/kss-clap-worker`、g++ のみでビルド可能、CLAP ヘッダ MIT 同梱）で別プロセスロードする経路** を追加し（[ADR-0009](decisions/0009-sfz-clap-worker-and-retro-pattern.md)）、統一レンダ `render_sfz_offline_ex` が CLAP を優先して `sfizz_render` へフォールバックします。ワーカーはレンダごとに子プロセス起動され、状態保存→復元・レイテンシ報告・クラッシュ時の明示エラーを担います。パス探索は `KSS_SFIZZ_CLAP`/`KSS_CLAP_WORKER` → 実行ファイル隣/`plugins/` です。`libsfizz` は Rust ワークスペースへ直結しません（ADR-0007）。
-- Retro のステップパターン（16 ステップ、ON/OFF・音高・ベロシティ、スナップショット Undo/Redo、ループ変換、ライブスケジュール変換）は `kss-container-retro::pattern` が持ち、Retro パネルのグリッドとコマンド経由で操作します。試聴は SFZ オフライン描画（CLAP 優先）で音を確認し、ライブ試聴キューへは簡易シンセ発音を投入します。パターンはプロジェクト v2 の `retro_settings.pattern` に保存します（欠落互換）。
+- ステップパターン（16 ステップ、ON/OFF・音高・ベロシティ・選択ステップ、スナップショット Undo/Redo、ループ変換、ライブスケジュール変換）は T37 で `kss-container-daw::pattern` に移設し、単一の `DawState` が保持します。`kss-container-retro` は `RetroState = DawState` / `RetroContainer = DawContainer` の薄い再エクスポート・互換エイリアスで、別状態・別コンテナ・循環依存を持ちません（`kss-container-retro::pattern` も再エクスポート）。旧 `retro.*` コマンドは統合 DAW 状態の互換エイリアスで、`daw.pattern_*` コマンドも同じ状態を操作します。試聴は SFZ オフライン描画（CLAP 優先）で音を確認し、ライブ試聴キューへは簡易シンセ発音を投入します。パターンはプロジェクト v2 の `daw_settings.pattern` に保存します（旧 `retro_settings.pattern` は互換読込）。
 - 検証確定（T25）: 実 `sfizz.clap` × `kss-clap-worker` の非無音レンダ・状態保存→復元（復元波形が初回と一致）・ワーカー異常終了/abort の隔離と明示エラー・`sfizz_render` フォールバック・不正 SFZ 後のホスト生存を自動テストで確定します。Retro 16 ステップパターンは編集・Undo/Redo・v2 永続化・CLAP 優先の非無音試聴までテストとスモークで確認します。`KSS_SFIZZ_CLAP`/`KSS_CLAP_WORKER`/`KSS_SFIZZ_RENDER` を明示した検証実行では、未解決や非 CLAP フォールバックを SKIP／成功として握り潰さず失敗にします。実機での聴感確認は [手動検証チェックリスト](manual-checklist.md) の T25 節／手動項目に残します。
-- プラグインホスト（`kss-plugin-host`）は CLAP 優先・プロセス隔離を基本とし、状態保存／復元、クラッシュ復旧、レイテンシ／PDC を担います。VST3 は SDK のライセンス方針が確定するまで製品同梱せず、CI では同じワーカー境界で動く決定的な参照モックで検証します。
+- プラグインホスト（`kss-plugin-host`）は CLAP 優先・プロセス隔離を基本とし、状態保存／復元、クラッシュ復旧、レイテンシ／PDC を担います。T36（[ADR-0011](decisions/0011-vst3-sdk-worker-license.md)）で **VST3 実装を統合**しました: `PluginFormat::Vst3` のパス形式 ID は外部 C++ ワーカー `native/vst3-worker/kss-vst3-worker`（`KSS_VST3_WORKER` → 実行ファイル隣接 → `native/vst3-worker/` → `plugins/`）で別プロセスロードします。ワーカーは既存 framed protocol（LOAD/PROCESS/SAVE_STATE/LOAD_STATE/SET_PARAM/SIMULATE_CRASH/SHUTDOWN）を実装し、状態保存／復元・レイテンシ報告・クラッシュ時の明示エラーを担います。`Vst3Policy` は既定 `Enabled`、`Disabled` で明示拒否でき、旧称 `EnabledExperimental` を互換維持します。CLAP／参照モック用 `kss-plugin-worker`（`KSS_PLUGIN_WORKER`）または in-process モックと形式別に共存し、非パス ID の参照モック（`mock.vst3.gain` 等）は従来経路を維持します。VST3 SDK はリポジトリへ同梱せず `native/vst3-worker/build.sh` が固定 commit で取得し、実測ライセンスは MIT（写しを同梱）です。検証は実 `sfizz.vst3` の非無音発音・状態復元・クラッシュ隔離まで行い、環境依存が無い場合は理由付きスキップします。T37 で DAW 状態・プロジェクト・ワークスペースへの統合を完了し、VST3 プラグインの GUI エディタ／アプリ UI 統合（T38）は残課題です。
 
 ### 8.1 DAW マルチトラック・タイムライン＋ミキサー（T17）
 
@@ -128,10 +128,40 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 ### 8.2 リアルタイム音声スレッド＋試聴（T18）
 
 - スレッド構成は従来どおり「UI → mpsc コマンド → ポンプスレッド（ブロックレンダ）→ SPSC リング → cpal コールバック（読むだけ）」です。T18 で追加したのは、UI／MIDI スレッドからポンプ側の試聴シンセへノートとパラメータを届けるロックフリー制御キュー（`kss-audio-output::live::ControlQueue`、事前確保の `AtomicU64` リング、CAS 予約＋原子的ストア、満杯時はドロップして詰まらせない）です。cpal コールバックはこのキューにも触らず、ロック・ヒープ割当なしの根拠は「コールバックは事前確保リングの読出しと、固定状態のフェード計算のみ」です。ポンプ側の試聴シンセも固定長ボイス配列で割当を行いません。
-- 試聴経路: すべての実時間音源は `ShellState::push_output_source` で `LiveAuditionSource` にラップされ、内側のタイムライン／音声編集／Score／Retro 再生へ、画面鍵盤（DAW／Retro の「画面鍵盤」パネル）と外部 MIDI 入力（`midir`、feature `midi-input`）のノートを重ねます。イベント適用とゲインランプはフレーム単位のためブロック分割に依存しません。MIDI 入力はデバイス不在・機能無効・`KSS_MIDI_INPUT=off` でも起動を継続し、状態ラベルだけを残します。試聴シンセは簡易正弦波です。T19 で SFZ 音そのものは CLAP ワーカー優先のオフライン描画経路（§8）から到達できるようになりましたが、ライブキューへの投入は簡易シンセ発音であり、SFZ の完全リアルタイム発音（長寿命ワーカー）は残課題です。
+- 試聴経路: すべての実時間音源は `ShellState::push_output_source` で `LiveAuditionSource` にラップされ、内側のタイムライン／音声編集／Score／Retro 再生へ、画面鍵盤（統合 DAW の「画面鍵盤」パネル）と外部 MIDI 入力（`midir`、feature `midi-input`）のノートを重ねます。イベント適用とゲインランプはフレーム単位のためブロック分割に依存しません。MIDI 入力はデバイス不在・機能無効・`KSS_MIDI_INPUT=off` でも起動を継続し、状態ラベルだけを残します。試聴シンセは簡易正弦波です。T19 で SFZ 音そのものは CLAP ワーカー優先のオフライン描画経路（§8）から到達できるようになりましたが、ライブキューへの投入は簡易シンセ発音であり、SFZ の完全リアルタイム発音（長寿命ワーカー）は残課題です。
 - クリック抑制: ポンプ側 `Fader`（再生開始 512 フレームのフェードイン、停止・シーク・差し替え前の 512 フレームのフェードアウト後に遷移を実行）、ループ境界前後のマイクロフェード（64 フレーム）、およびリングフラッシュ世代番号を検知するコールバック側フェードイン（128 フレーム）を組み合わせます。シーク・差し替え時は即時性を優先してリングをフラッシュし、両側のフェードインで不連続を抑えます。停止時はフラッシュせずフェードアウト末尾をリングに残します。`KSS_AUDIO_OUTPUT=null` でも同じポンプ／フェード経路を通ります。
 - 検証確定（T24）: cpal 実機テスト（再生位置進行・再生中シーク／ループ／音源差し替えの各フェード経路・MIDI バイト列→ライブ試聴・停止位置固定・`has_error` 無し）、画面鍵盤→実機 cpal の結合テスト、および `KSS_AUDIO_OUTPUT=cpal` 明示時のスモーク全プロファイル（Null フォールバック時は失敗、`has_error` 時も失敗）で確定します。自動確認はコールバック消費とエラー無しまでであり、聴感（音が聞こえること・クリック音の有無）と物理 MIDI キーボードでの発音は [手動検証チェックリスト](manual-checklist.md) の手動項目として残ります。
 - 残課題: SFZ の完全リアルタイム化（長寿命 CLAP ワーカー。通常のノード再生/パターン試聴は CLAP 優先オフライン描画で到達）、コンピュータキーボードからの演奏（現状は画面鍵盤と外部 MIDI のみ）、画面鍵盤のオクターブ移動（現状 MIDI 48〜72 固定）、物理 MIDI デバイスでの接続・発音・聴感確認、ループフェード適用範囲がブロック境界を跨ぐ場合に境界を含むブロック内だけへ適用される点、内側エンジン（`MidiSynth`）のノートオフにリリースランプが無い点（試聴シンセ側には有り）等。
+
+### 8.3 DAW＋Retro 統合（T37）
+
+- **単一状態/コンテナ:** `kss-container-daw::DawState` がタイムライン・ミキサー・MIDI ノート・
+  プラグインチェーン・SFZ 設定・ビット低減・16 ステップパターン（選択ステップ、パターン
+  Undo/Redo、試聴、ライブスケジュール）をすべて所有します。既定ビット低減は統合後
+  **8 bit / 24 kHz ON**（DAW / Retro 共通）。`DawContainer` が唯一のコンテナ登録で、
+  `kss-container-retro` は型・関数・pattern の薄い互換エイリアスです。
+- **プロファイル/マニフェスト:** `DAW_PROFILE`（`DAW_EDITOR_MANIFEST`）に `daw-timeline` /
+  `audio-waveform` / `daw-piano-roll` / `daw-pattern`（パターン / SFZ）/ `daw-mixer` /
+  `daw-plugin-rack` / `daw-bit-reduction` / `daw-keyboard` を集約。UI のプロファイル選択は
+  **DAW / Score の 2 つ**で、`--profile retro` は `ProfileId::Retro` を `Daw` に正規化する
+  後方互換エイリアスとして統合 DAW ワークスペースを起動します。`RETRO_PROFILE` /
+  `RETRO_EDITOR_MANIFEST` / `RETRO_EDITOR` は DAW 側のエイリアスです。
+- **コマンド:** 既存の `daw.*`・`retro.*` を同一 `DawState` へルーティングし、
+  `daw.pattern_clear` / `daw.pattern_undo` / `daw.pattern_redo` / `daw.pattern_note_*` /
+  `daw.pattern_velocity_*` / `daw.pattern_preview` を追加しています。
+- **UI:** `daw-pattern` / 旧 `retro-view` は同じ `RetroViewPanel`（タブ名「パターン / SFZ」）で
+  描画し、鍵盤は `daw-keyboard` に一本化（`retro-keyboard` は廃止）。プロファイルタブと
+  `Scene` は DAW/Score の 2 系統で、Retro のテーマ/パレットはテーマ `retro` として残ります。
+- **永続化:** 保存は `daw_document` + `daw_settings`（`pattern` / `selected_step` を含む）に
+  統合し、`retro_document` / `retro_settings` は `null` を出力。旧 v2 Retro スロットの移行、
+  および旧 v2 で DAW/Retro 両ドキュメント/設定がある場合の DAW 優先・Retro ノート/パターン
+  取り込みに対応します。T36 の VST3 プラグインレコード形式（`format: "vst3"`）は維持します。
+- **検証:** `project_file` 統合往復・旧 Retro 移行・両ドキュメントマージ、`host_integration`
+  プロファイル/パネル/コマンド統合、`daw_profile` / `retro_profile` / `realtime_keyboard` /
+  `daw_integration` の更新、および `--smoke --profile daw|score|retro` で確認します。
+  スモークログは `profile=<effective> requested=<要求名> effective=<正規プロファイル>` を出力し、
+  `--profile retro` では `requested=retro effective=daw` になります（要求名は互換入力、
+  effective が実際に初期化されたワークスペース）。
 
 ## 9. 配布・回帰検証・性能ベースライン（T22）
 
@@ -150,7 +180,7 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 - 本体は OSS（Apache-2.0）として公開します。`gpui = "0.3.0"` と `gpui-component = "1.1.0"` はいずれも Apache-2.0 です。GPL の Zed 本体 `ui` / `workspace` クレートは流用しません。
 - 音楽フォント Bravura は OFL（SIL Open Font License 1.1）に従って使用します。
 - UI 書体 Instrument Sans / IBM Plex Sans JP / JetBrains Mono も SIL OFL 1.1 として同梱・登録し、ライセンス本文（`assets/fonts/OFL-*.txt`）を配布物へ含めます（[design-system](design-system.md)）。
-- VST3 SDK（GPLv3 または Steinberg ライセンスのデュアル）、sfizz、CLAP、外部エングレーバ等の条件・配布形態は ADR-0006 に従い、採用／スパイク前に確認し、依存ライセンス一覧で追跡します。外部エングレーバはテスト用のみとし、製品動作には組み込みません。
+- VST3 SDK は T36 の実測で現行固定 commit の `LICENSE.txt` が **MIT License**（Copyright (c) 2026 Steinberg Media Technologies GmbH）であることを確認しました（以前の ADR-0006 は GPLv3／Steinberg デュアル前提）。SDK はリポジトリへ同梱せずビルド時取得とし、MIT ライセンス写しを `native/vst3-worker/THIRD_PARTY_VST3_SDK_LICENSE.txt` に置きます。プロジェクト全体の配布ライセンスとの整合、GPLv3 を選ぶ場合の条件、Steinberg 商用ライセンス代替の要否は [ADR-0011](decisions/0011-vst3-sdk-worker-license.md) の Open Questions として Conductor／ユーザー確認を残します。sfizz、CLAP、外部エングレーバ等の条件・配布形態は ADR-0006 に従い、依存ライセンス一覧で追跡します。外部エングレーバはテスト用のみとし、製品動作には組み込みません。
 
 
 ## 11. UI デザインシステム（Refined Console v2・T31/T32）
@@ -159,7 +189,7 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 
 - パレットは **glacial-ink**（Dark / Light）と **warm-tape**（Retro）。`kss-ui::ThemeTokens` が色・型・余白・角丸・寸法・モーション、`primitives` が状態付きボタン/タブ/バナー/空状態/エラーカード/progress/fader/鍵盤を提供します。単一アクセント（accent/focus/playhead）で、series 色はクロームに使いません。
 - 書体は Instrument Sans（UI・表示・タイムコード）/ IBM Plex Sans JP（和文フォールバック）/ JetBrains Mono（数値・コード）を `assets/fonts/` に同梱し、`kss_ui::register_ui_fonts` が全プロファイル起動時に GPUI へ登録します（失敗時は Noto Sans CJK JP 等へフォールバックし panic しない）。
-- シェルは既存の Center / Inspector 288px / Bottom 164px の DockArea 構成を維持し、トップバー 60px（中央トランスポート・34px Instrument Sans タイムコード）・フッター 28px、テーマ切替、無彩色タイムライン/静かなミキサー/画面鍵盤/Score/Retro、Score Canvas のトークン追従を適用しています。
-- キーバインド・マニフェスト・コマンド・プロファイル所有権・スモーク手順は不変です。`design/` のモックアップ/仕様はローカルのみ（gitignored）で、実装の正本は `docs/design-system.md` と `crates/kss-ui` です。
-- T30 視覚レビュー反映: Score は `LayoutOptions::justify_systems`（既定 false、Score 表示でのみ有効）で小節をページ幅へ水平展開し、幅フィット＋上端基準表示、Bravura は `ttf-parser` の OTF アウトラインを Canvas Path として直接描画します。DAW は GUI 起動時のみデモ音源リージョンを追加して実波形ピークを表示し、Retro は SFZ パスバー/16 ステップパッド、画面鍵盤は `layout_keyboard` による連続配置＋高コントラストラベルです。詳細と再撮影結果は [design-system §5-6](design-system.md) を参照してください。
+- シェルは既存の Center / Inspector 288px / Bottom 164px の DockArea 構成を維持し、トップバー 60px（中央トランスポート・34px Instrument Sans タイムコード）・フッター 28px、テーマ切替、無彩色タイムライン/静かなミキサー/画面鍵盤/Score/統合 DAW の「パターン / SFZ」、Score Canvas のトークン追従を適用しています。
+- T37 で Retro を DAW に統合したため、プロファイル所有権は DAW / Score の 2 つに整理されました（`daw-pattern` を DAW の Center に追加、`retro-keyboard` を廃止、旧 `retro.*` は互換エイリアス）。それ以外のキーバインド・コマンド・スモーク手順は維持しています。`design/` のモックアップ/仕様はローカルのみ（gitignored）で、実装の正本は `docs/design-system.md` と `crates/kss-ui` です。
+- T30 視覚レビュー反映: Score は `LayoutOptions::justify_systems`（既定 false、Score 表示でのみ有効）で小節をページ幅へ水平展開し、幅フィット＋上端基準表示、Bravura は `ttf-parser` の OTF アウトラインを Canvas Path として直接描画します。DAW は GUI 起動時のみデモ音源リージョンを追加して実波形ピークを表示し、統合された「パターン / SFZ」パネルは SFZ パスバー/16 ステップパッド、画面鍵盤は `layout_keyboard` による連続配置＋高コントラストラベルです。詳細と再撮影結果は [design-system §5-6](design-system.md) を参照してください。
 - 残課題: hover/press の 120ms 補間とタブ内容の 200ms 切替（GPUI 標準の即時状態切替を使用）、ローディング進捗 UI（`progress_bar` は実装済みだが非同期スキャン UI は未接続）、フォーカスリングの外側 offset（GPUI border 代替）、Score 専用スクロールバー、波形キャッシュ/非同期デコード。詳細は [design-system §7](design-system.md) を参照してください。

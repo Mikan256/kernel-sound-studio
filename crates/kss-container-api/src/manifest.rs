@@ -30,8 +30,8 @@ pub const DAW_EDITOR: ContainerId = ContainerId("daw-editor");
 pub const DAW_CONTAINER: ContainerId = DAW_EDITOR;
 /// 譜面コンテナ（T8 で実装。T5 時点は遅延初期化の対象マニフェストのみ）。
 pub const SCORE_EDITOR: ContainerId = ContainerId("score-editor");
-/// レトロコンテナ（T13 実装。ピアノロールMIDI＋SFZ音源＋ビット低減）。
-pub const RETRO_EDITOR: ContainerId = ContainerId("retro-editor");
+/// レトロ互換エイリアス（T37: DAW コンテナへ統合済み）。
+pub const RETRO_EDITOR: ContainerId = DAW_EDITOR;
 
 /// パネルの寄与先スロット（シェル側の Dock 配置への写像はアプリ層の責務）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +159,11 @@ const DAW_PANELS: &[PanelContribution] = &[
         slot: PanelSlot::Center,
     },
     PanelContribution {
+        panel_id: "daw-pattern",
+        title: "パターン / SFZ",
+        slot: PanelSlot::Center,
+    },
+    PanelContribution {
         panel_id: "daw-piano-roll",
         title: "ピアノロール",
         slot: PanelSlot::Center,
@@ -266,15 +271,146 @@ const DAW_COMMANDS: &[CommandContribution] = &[
         title: "SFZ 音源を解除",
         shortcut: None,
     },
+    CommandContribution {
+        id: "daw.insert_vst3_plugin",
+        title: "VST3 プラグインを読込",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.remove_plugin",
+        title: "最後のプラグインを削除",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.set_last_plugin_parameter",
+        title: "最後のプラグインのパラメータを設定",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.pattern_clear",
+        title: "パターンをクリア",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.pattern_undo",
+        title: "パターン Undo",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.pattern_redo",
+        title: "パターン Redo",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.pattern_note_up",
+        title: "パターン音高を上げる",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.pattern_note_down",
+        title: "パターン音高を下げる",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.pattern_velocity_up",
+        title: "パターン velocity を上げる",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.pattern_velocity_down",
+        title: "パターン velocity を下げる",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "daw.pattern_preview",
+        title: "パターンを試聴",
+        shortcut: None,
+    },
+    // T37: 旧 retro.* コマンドは統合 DAW 状態の互換エイリアス。
+    CommandContribution {
+        id: "retro.open",
+        title: "Retro パターンを開く",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.add_note",
+        title: "ノート追加",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.delete_note",
+        title: "ノート削除",
+        shortcut: Some("delete"),
+    },
+    CommandContribution {
+        id: "retro.undo",
+        title: "Retro 元に戻す",
+        shortcut: Some("ctrl+z"),
+    },
+    CommandContribution {
+        id: "retro.redo",
+        title: "Retro やり直し",
+        shortcut: Some("ctrl+shift+z"),
+    },
+    CommandContribution {
+        id: "retro.toggle_bit_reduction",
+        title: "ビット低減 FX を切替",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.clear_sfz",
+        title: "SFZ 音源を解除",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.pattern_clear",
+        title: "パターンをクリア",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.pattern_undo",
+        title: "パターン Undo",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.pattern_redo",
+        title: "パターン Redo",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.pattern_note_up",
+        title: "パターン音高を上げる",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.pattern_note_down",
+        title: "パターン音高を下げる",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.pattern_velocity_up",
+        title: "パターン velocity を上げる",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.pattern_velocity_down",
+        title: "パターン velocity を下げる",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "retro.pattern_preview",
+        title: "パターンを試聴",
+        shortcut: None,
+    },
 ];
 
 /// DAW 拡張コンテナのマニフェスト（T6 実装）。
 pub const DAW_EDITOR_MANIFEST: ContainerManifest = ContainerManifest {
     id: DAW_EDITOR,
-    name: "DAW",
+    name: "DAW（Retro 統合）",
     panels: DAW_PANELS,
     commands: DAW_COMMANDS,
-    required_assets: &[],
+    required_assets: &["retro-palette"],
 };
 
 const SCORE_PANELS: &[PanelContribution] = &[PanelContribution {
@@ -444,72 +580,14 @@ pub const SCORE_EDITOR_MANIFEST: ContainerManifest = ContainerManifest {
     required_assets: &["bravura-font", "score-layout"],
 };
 
-const RETRO_PANELS: &[PanelContribution] = &[
-    PanelContribution {
-        panel_id: "retro-view",
-        title: "Retro",
-        slot: PanelSlot::Center,
-    },
-    PanelContribution {
-        panel_id: "retro-keyboard",
-        title: "画面鍵盤",
-        slot: PanelSlot::Bottom,
-    },
-];
-
-const RETRO_COMMANDS: &[CommandContribution] = &[
-    CommandContribution {
-        id: "retro.open",
-        title: "Retro を開く",
-        shortcut: None,
-    },
-    CommandContribution {
-        id: "retro.add_note",
-        title: "ノート追加",
-        shortcut: None,
-    },
-    CommandContribution {
-        id: "retro.delete_note",
-        title: "ノート削除",
-        shortcut: Some("delete"),
-    },
-    CommandContribution {
-        id: "retro.undo",
-        title: "Retro 元に戻す",
-        shortcut: Some("ctrl+z"),
-    },
-    CommandContribution {
-        id: "retro.redo",
-        title: "Retro やり直し",
-        shortcut: Some("ctrl+shift+z"),
-    },
-    CommandContribution {
-        id: "retro.toggle_bit_reduction",
-        title: "ビット低減 FX を切替",
-        shortcut: None,
-    },
-    CommandContribution {
-        id: "retro.clear_sfz",
-        title: "SFZ 音源を解除",
-        shortcut: None,
-    },
-];
-
-/// レトロコンテナのマニフェスト（T13 実装）。
-pub const RETRO_EDITOR_MANIFEST: ContainerManifest = ContainerManifest {
-    id: RETRO_EDITOR,
-    name: "Retro",
-    panels: RETRO_PANELS,
-    commands: RETRO_COMMANDS,
-    required_assets: &["retro-palette"],
-};
+/// レトロ互換エイリアス（T37: DAW マニフェストへ統合済み）。
+pub const RETRO_EDITOR_MANIFEST: ContainerManifest = DAW_EDITOR_MANIFEST;
 
 /// 組込みコンテナの全マニフェスト。
 pub const BUILTIN_MANIFESTS: &[&ContainerManifest] = &[
     &AUDIO_EDITOR_MANIFEST,
     &DAW_EDITOR_MANIFEST,
     &SCORE_EDITOR_MANIFEST,
-    &RETRO_EDITOR_MANIFEST,
 ];
 
 /// プロファイル ID。
@@ -519,13 +597,13 @@ pub enum ProfileId {
     Daw,
     /// 譜面（採譜・記譜中心。音声編集UIは出さない）。
     Score,
-    /// レトロ（低ビット MIDI＋SFZ 音源）。
+    /// 互換エイリアス（T37 で DAW に統合。UI の一覧には出さず DAW として扱う）。
     Retro,
 }
 
 impl ProfileId {
     /// 全プロファイル。
-    pub const ALL: [ProfileId; 3] = [ProfileId::Daw, ProfileId::Score, ProfileId::Retro];
+    pub const ALL: [ProfileId; 2] = [ProfileId::Daw, ProfileId::Score];
 
     /// 安定キー（CLI `--profile` の値）。
     pub const fn as_str(self) -> &'static str {
@@ -546,12 +624,20 @@ impl ProfileId {
         }
     }
 
-    /// このプロファイルのマニフェスト。
-    pub const fn manifest(self) -> &'static ProfileManifest {
+    /// 正規のプロファイルへ寄せる（Retro は DAW の互換エイリアス）。
+    pub const fn canonical(self) -> Self {
         match self {
+            ProfileId::Retro => ProfileId::Daw,
+            other => other,
+        }
+    }
+
+    /// このプロファイルのマニフェスト（Retro は DAW マニフェストを返す）。
+    pub const fn manifest(self) -> &'static ProfileManifest {
+        match self.canonical() {
             ProfileId::Daw => &DAW_PROFILE,
             ProfileId::Score => &SCORE_PROFILE,
-            ProfileId::Retro => &RETRO_PROFILE,
+            ProfileId::Retro => &DAW_PROFILE,
         }
     }
 }
@@ -592,12 +678,8 @@ pub const SCORE_PROFILE: ProfileManifest = ProfileManifest {
     containers: &[SCORE_EDITOR],
 };
 
-/// Retro プロファイル。レトロコンテナ＋音声編集。
-pub const RETRO_PROFILE: ProfileManifest = ProfileManifest {
-    id: ProfileId::Retro,
-    title: "Retro",
-    containers: &[RETRO_EDITOR, AUDIO_EDITOR],
-};
+/// Retro 互換エイリアス（T37: DAW プロファイルへ統合済み）。
+pub const RETRO_PROFILE: ProfileManifest = DAW_PROFILE;
 
-/// 組込みプロファイル一覧。
-pub const BUILTIN_PROFILES: &[&ProfileManifest] = &[&DAW_PROFILE, &SCORE_PROFILE, &RETRO_PROFILE];
+/// 組込みプロファイル一覧（UI は DAW と Score の 2 つ）。
+pub const BUILTIN_PROFILES: &[&ProfileManifest] = &[&DAW_PROFILE, &SCORE_PROFILE];

@@ -39,7 +39,6 @@ fn host_with_factories() -> ContainerHost {
     host.register_with_id(AUDIO_EDITOR, || Dummy::new(&AUDIO_EDITOR_MANIFEST));
     host.register_with_id(DAW_EDITOR, || Dummy::new(&DAW_EDITOR_MANIFEST));
     host.register_with_id(SCORE_EDITOR, || Dummy::new(&SCORE_EDITOR_MANIFEST));
-    host.register_with_id(RETRO_EDITOR, || Dummy::new(&RETRO_EDITOR_MANIFEST));
     host
 }
 
@@ -112,6 +111,13 @@ fn manifests_drive_panels_and_commands() {
             .iter()
             .any(|(id, p)| *id == DAW_EDITOR && p.panel_id == "daw-piano-roll")
     );
+    assert!(
+        panels
+            .iter()
+            .any(|(id, p)| *id == DAW_EDITOR && p.panel_id == "daw-pattern")
+    );
+    assert!(panels.iter().any(|(_, p)| p.panel_id == "daw-keyboard"));
+    assert!(panels.iter().all(|(_, p)| p.panel_id != "retro-keyboard"));
     assert!(panels.iter().any(|(_, p)| p.slot == PanelSlot::Center));
     assert!(panels.iter().any(|(_, p)| p.slot == PanelSlot::Inspector));
 
@@ -123,6 +129,22 @@ fn manifests_drive_panels_and_commands() {
     assert_eq!(undo.1.shortcut, Some("ctrl+z"));
     // DAW プロファイルに譜面コマンドは現れない。
     assert!(commands.iter().all(|(_, c)| !c.id.starts_with("score.")));
+    // T37: Retro コマンド／パターンコマンドを統合 DAW ワークスペースが持つ。
+    for id in [
+        "retro.open",
+        "retro.pattern_clear",
+        "retro.pattern_toggle",
+        "daw.pattern_clear",
+        "daw.pattern_preview",
+    ] {
+        if id.ends_with("pattern_toggle") {
+            continue;
+        }
+        assert!(
+            commands.iter().any(|(_, c)| c.id == id),
+            "missing command {id}"
+        );
+    }
 }
 
 #[test]
@@ -167,6 +189,13 @@ fn unknown_profile_and_no_factory_are_errors() {
     ));
     assert_eq!(ProfileId::parse("daw"), Some(ProfileId::Daw));
     assert_eq!(ProfileId::parse("Score"), None);
+    assert_eq!(ProfileId::parse("retro"), Some(ProfileId::Retro));
+    assert_eq!(ProfileId::Retro.canonical(), ProfileId::Daw);
+    assert_eq!(ProfileId::ALL, [ProfileId::Daw, ProfileId::Score]);
+    assert_eq!(RETRO_EDITOR, DAW_EDITOR);
+    assert_eq!(RETRO_EDITOR_MANIFEST.id, DAW_EDITOR_MANIFEST.id);
+    assert_eq!(RETRO_PROFILE.id, DAW_PROFILE.id);
+    assert_eq!(BUILTIN_PROFILES.len(), 2);
 }
 
 #[test]

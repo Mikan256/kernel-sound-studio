@@ -154,12 +154,16 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
 
 ## 5. A Quiet Console の実装（`crates/kss-app/src/ui.rs`）
 
-- **シェル:** トップバー 60px（ブランド＋プロファイル segmented、中央に undo/redo／
+- **シェル（T37 統合）:** プロファイル segmented は **DAW / Score の 2 つ**。Retro は
+  DAW ワークスペースへ統合済みで、`--profile retro` は `ProfileId::Retro` を `Daw` に
+  正規化する後方互換エイリアス（スモークは `profile=daw requested=retro effective=daw`）。
+  トップバー 60px（ブランド＋プロファイル segmented、中央に undo/redo／
   play 40px／stop／34px Instrument Sans のタイムコード＋11px samples、右に「再生中」チップ・
   「保存済み / 未保存の変更あり」ピル・テーマ切替・終了 quiet ボタン）。フッター 28px
   （プロジェクト名・BPM・拍子・サンプルレート／ショートカット・プロファイル）。
-  DockArea は Center / Inspector 288px / Bottom 164px を維持し、Dock / PanelSlot /
-  コマンド / ショートカット / プロジェクト形式は不変。
+  DockArea は Center / Inspector 288px / Bottom 164px を維持し、T37 で DAW の Center に
+  「パターン / SFZ」、Bottom に統合鍵盤を追加（鍵盤は `daw-keyboard` に一本化）。
+  `retro.*` コマンドは `daw.*` の互換エイリアスとして同一状態へルーティングする。
 - **DAW タイムライン:** 単一行の compact ツールバー（WAV追加・トラック追加/削除・
   リージョン分割/末尾トリム/削除・←→移動・ミックスWAV書出をセパレータでグルーピング）。
   波形は無彩色（`text_muted`）、選択リージョンのみ 2px accent 枠＋accent_soft 混合面＋
@@ -177,10 +181,31 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
 - **画面鍵盤:** 15 白＋10 黒の連続配置（`layout_keyboard`）、ラベルは C3 / C4 / C5 のみ、
   押下 C4 は accent、MIDI 48–72。実効キー高は 80px（上記寸法式）に適応し、見出し/
   ステータス行を 28px コンパクトボタン＋py 2px で整列してクリップを防ぐ。
-- **Retro:** SFZ バー（36px、ラベルは muted「SFZ 音源」）、compact ツールバー、
+- **パターン / SFZ（T37 で DAW に統合）:** 旧 Retro プロファイルの専用パネルは廃止し、
+  統合 DAW の Center タブ **「パターン / SFZ」**（`daw-pattern`、内部実装は `RetroViewPanel`）として
+  利用する。左の SFZ バー（36px、ラベルは muted「SFZ 音源」）、compact ツールバー、
   ビット低減状態行、16 ステップパッド＋状態行を `surface` セクションにまとめ、
-  パッドのマイクロテキストは opacity を使わず fg を明示（低コントラスト改善）、
-  パターン/ピアノロールはテーマトークンに追従、デフォルトのヒント文を削除。
+  選択ステップ・ON/OFF・音名・ベロシティを表示。パッドのマイクロテキストは opacity を
+  使わず fg を明示（低コントラスト改善）、パターン/ピアノロールはテーマトークンに追従。
+  既定ビット低減は統合状態で **8 bit / 24 kHz ON**。SFZ 設定、パターン試聴、パターン
+  Undo/Redo、16 ステップの `retro.pattern_*` と `daw.pattern_*` は同じ `DawState` を操作する。
+  Retro のテーマ/パレット（キー名 `retro`）だけはテーマとして残る。
+- **Retro 互換レイヤー:** `kss-container-retro` は `RetroState = DawState`、
+  `RetroContainer = DawContainer`、pattern 型の再エクスポートのみ。別状態・別コンテナ・
+  重複鍵盤パネル（`retro-keyboard`）を持たず、`RETRO_EDITOR` / `RETRO_EDITOR_MANIFEST` /
+  `RETRO_PROFILE` は DAW 側のエイリアス。テスト用 pattern 実装は
+  `kss-container-daw::pattern` に移設した。
+- **VST3 プラグインラック（T38）:** DAW Inspector の「プラグイン」タブ（`daw-plugin-rack`）に
+  VST3 バンドル/`.so` のパス入力と raised **「VST3を読込」**、参照 CLAP 挿入（既存
+  `daw-insert-plugin`）を配置。`KSS_VST3_PLUGIN` があれば入力欄を初期化し、
+  `KSS_VST3_AUTOLOAD=1` の検証・撮影時のみ起動直後にロードする（通常は手動）。
+  プラグインカードは **VST3/CLAP バッジ**（VST3 は accent、CLAP は muted）、名前、
+  ホスト ID/パス、レイテンシ、保存状態バイト数を表示。パラメータ欄はキー（既定例 `0`）＋
+  値（例 `0.5`）＋「適用」で最後のプラグインへ送り、状態保存／復旧／最後を削除
+  （`daw-save-plugin-state` / `daw-recover-plugin` / `daw-remove-plugin`）と SFZ 開く/解除を
+  raised カード内に整理。空欄・存在しないパス・worker 不在・ロード失敗は `error_card` で
+  明示し、既存チェーン/編集を保持する。コマンドは `daw.insert_vst3_plugin`（State の
+  `vst3_plugin_path` を参照）、`daw.remove_plugin`、`daw.set_last_plugin_parameter` を追加。
 - **Score（T34 モード化）:** 上部は **48px 単一コマンドバー**。左に「新規 4/8/16 小節」の
   segmented グループ＋undo/redo アイコン、中央に**入力 / 編集 / パート**のモード segmented
   （既定 = **入力**、選択状態は accent_soft＋accent 枠）、右に「ファイル ▾」ポップオーバー
@@ -221,11 +246,20 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
 
 ## 6. 検証とスクリーンショット
 
-- 必須検証（T32）: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace`, 3 プロファイルの `--smoke`（指定の環境変数）、Markdown 内部リンク、
-  `sha256sum` 照合。結果は最終報告／T33 で確認する。
+- 必須検証（T32/T34/T37）: `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`、
+  `--smoke --profile daw|score|retro`（指定の環境変数）、Markdown 内部リンク、`sha256sum` 照合。
+  結果は最終報告で確認する。T37 追加テスト: `project_file` の統合往復・旧 Retro 移行・
+  両ドキュメントマージ、`host_integration` のプロファイル/パネル/コマンド、Retro alias 単体。
 - スクリーンショット: 旧 `design/app-shots/` は v1 の記録。v2 の実アプリ撮影は
-  `design/app-shots2/app-{daw,score,retro}.png` に保存済み（niri で T32 最新ビルドを撮影、2026-12-27、976×1040）。
+  `design/app-shots2/app-{daw,score,retro}.png` に保存済み（niri で最新ビルドを撮影、976×1040）。
+  T37 では `app-daw.png` に DAW の「パターン / SFZ」タブと DAW/Score の 2 プロファイル、
+  鍵盤一本化を写し、`--profile retro` で撮影する `app-retro.png` も同じ統合 DAW
+  ワークスペース（プロファイル表示は DAW）になることを確認しました。T38 では
+  `KSS_VST3_AUTOLOAD=1`＋`KSS_VST3_PLUGIN` で実 `sfizz.vst3` をロードした
+  `design/app-shots2/app-daw-vst3.png` を追加し、プラグインラックのパス入力・
+  VST3 バッジ・レイテンシ／保存状態・パラメータ／状態ボタンが収まることを確認します。
+  既存の `app-daw.png` / `app-score.png` / `app-retro.png` も回帰撮影します。
   DAW ツールバーはラベル短縮（`トラック+` / `トラック−` / `分割` / `削除`）とコンパクト余白で
   全ボタンが 1 行に収まり、`ミックスWAV書出` の折返しを解消した。トップバーは左グループ・
   中央 transport・右グループの 3 分割で、左右を等しい `flex_1`、中央を `flex_none` にして
@@ -250,7 +284,7 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
 - **B / C 案:** B Focus Stage（左レール＋フローティング・トランスポート＋オーバーレイ）と
   C Split Mix（常設ミキサー）は比較用の別案。T32 では推奨 A Quiet Console のみ実装した。
   Score / Retro の専用モックアップボードは無く、実装は既存レイアウト＋新トークンで適用。
-- **実アプリの視覚確認:** 3 プロファイルの smoke と niri スクリーンショット（`design/app-shots2/app-{daw,score,retro}.png`, 976×1040）で確認し、
+- **実アプリの視覚確認:** daw/score/retro（retro は DAW 互換エイリアス）の smoke と niri スクリーンショット（`design/app-shots2/app-{daw,score,retro}.png`, 976×1040）で確認し、
   詳細なピクセル比較・狭幅 960×600・実機 IME / 物理 MIDI は手動チェックリストへ残す。T34 では
   Score の入力/編集/パート各モードを一時デフォルト切替のビルドでキャプチャ検査し、既定の
   入力モードを最終スクリーンショットに保存した。モード UI 専用の自動 UI テストは無く、
@@ -261,5 +295,13 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
   利用できるが、より高度な小節操作（分割・複製など）は今後の課題。
 - **系列色:** データ可視化用に予備トークンを保持しているが、クロームへの利用は禁止のまま。
   将来の解析グラフ等で `contrast.py --palette` による再監査が必要。
+- **T37 統合の既知制約:** UI のプロファイルタブから Retro は消え、`--profile retro` と
+  `retro.*` コマンドは DAW 互換エイリアスとして残る。保存メディアは
+  `app-shots2/app-retro.png` のファイル名を後方互換で維持するが、内容は統合 DAW
+  ワークスペース。旧 v2 で DAW/Retro 両ドキュメントがある場合は MIDI ノートを DAW に
+  統合し、競合設定は DAW 優先で警告を出す（音声/メディアの完全な二重保持はしない）。
+  T38 で VST3 の UI 読み込み・パラメータ・状態保存/復旧・v2 永続化を統合した。
+  残課題は VST3 GUI エディタ（`IPlugView`）、パラメータ列挙 UI、プリセット管理、
+  OS ファイル選択ダイアログ、Windows/macOS ワーカー、他社 VST3 での検証。
 - **デザインモックアップの整合:** 凍結コピーは `design/kss-refined-mockup.v2-approved.html`。
   モックアップの B/C ボードやモーションの完全再現は実装対象外（承認済み仕様の参照資料）。

@@ -2,9 +2,12 @@
 //!
 //! 形式 v2: `{format:"kss-project", version:2, document, daw_document,
 //! retro_document, score, daw_settings, retro_settings}`。
+//! T37 統合後は DAW/Retro を単一の DAW 状態として `daw_document` /
+//! `daw_settings` に保存する（`pattern` も `daw_settings` 内）。旧 v2 の
+//! `retro_document` / `retro_settings` は後方互換で読み込み、統合状態へ移行する。
 //! 各スロットは `kss-core` / `kss-score-model` の版付き JSON で、無効な
 //! スロットは `null`。メディアはハッシュ参照＋埋め込みバイト列で保持する。
-//! `daw_settings` / `retro_settings` には SFZ 音源パス・ビット低減設定・
+//! 統合 `daw_settings`（旧 `retro_settings` は互換読込）には SFZ 音源パス・ビット低減設定・
 //! プラグインチェーン状態（ディスクリプタ＋状態バイト列の Base64）を含む。
 //! v1（設定スロット無し）も読み込める。その場合は現在の設定を保持する。
 //!
@@ -22,11 +25,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use kss_container_api::{AUDIO_EDITOR, DAW_EDITOR, ProfileId, RETRO_EDITOR, SCORE_EDITOR};
+use kss_container_api::{AUDIO_EDITOR, DAW_EDITOR, ProfileId, SCORE_EDITOR};
 use kss_container_daw::{
-    BitReductionParams, DawState, PluginDescriptor, PluginFormat, PluginStateRecord,
+    BitReductionParams, DawState, PATTERN_STEPS, PatternStep, PluginDescriptor, PluginFormat,
+    PluginStateRecord, StepPattern,
 };
-use kss_container_retro::{PATTERN_STEPS, PatternStep, RetroState, StepPattern};
+use kss_core::TickPos;
 use kss_core::hash::{base64_decode, base64_encode, sha256};
 
 use crate::{Result, ShellState};
@@ -217,8 +221,10 @@ struct ContainerSettings {
     sfz_path: Option<PathBuf>,
     bit_reduction: Option<BitReductionParams>,
     plugins: Vec<PluginStateRecord>,
-    /// Retro パターン（`retro_settings.pattern`、無ければ `None` = 既定空パターン保持）。
+    /// 統合パターン（`daw_settings.pattern` または旧 `retro_settings.pattern`）。
     pattern: Option<StepPattern>,
+    /// パターン編集で選択していたステップ（任意・後方互換）。
+    pattern_selected_step: Option<usize>,
 }
 
 fn bit_reduction_value(params: Option<BitReductionParams>) -> Value {
@@ -234,6 +240,7 @@ fn bit_reduction_value(params: Option<BitReductionParams>) -> Value {
 fn daw_settings_value(state: &DawState) -> Value {
     json!({
         "sfz_path": state.sfz_path().map(|p| p.to_string_lossy().into_owned()),
+        "pattern": pattern_value(state.pattern(), state.pattern_selected_step()),
         "bit_reduction": bit_reduction_value(state.bit_reduction()),
         "plugins": state.plugin_state_records_cached().iter().map(|r| json!({
             "id": r.descriptor.id,
@@ -246,9 +253,10 @@ fn daw_settings_value(state: &DawState) -> Value {
 }
 
 /// Retro パターンの JSON 表現（検証は [`parse_pattern_value`]）。
-fn pattern_value(pattern: &StepPattern) -> Value {
+fn pattern_value(pattern: &StepPattern, selected_step: usize) -> Value {
     json!({
         "bpm": pattern.bpm(),
+        "selected_step": selected_step,
         "steps": pattern.steps().iter().map(|s| json!({
             "on": s.on,
             "note": s.note,
@@ -321,19 +329,72 @@ fn parse_pattern_value(
     Ok(Some(pattern))
 }
 
-fn retro_settings_value(state: &RetroState) -> Value {
-    json!({
-        "sfz_path": state.sfz_path().map(|p| p.to_string_lossy().into_owned()),
-        "pattern": pattern_value(state.pattern()),
-        "bit_reduction": bit_reduction_value(state.bit_reduction()),
-        "plugins": state.plugin_state_records_cached().iter().map(|r| json!({
-            "id": r.descriptor.id,
-            "name": r.descriptor.name,
-            "format": r.descriptor.format.as_str(),
-            "latency_samples": r.latency_samples,
-            "state_base64": base64_encode(&r.state),
-        })).collect::<Vec<_>>(),
-    })
+fn merge_container_settings(
+    daw: Option<ContainerSettings>,
+    retro: Option<ContainerSettings>,
+    warnings: &mut Vec<String>,
+) -> Option<ContainerSettings> {
+    match (daw, retro) {
+        (None, None) => None,
+        (Some(s), None) | (None, Some(s)) => Some(s),
+        (Some(d), Some(r)) => {
+            if d.sfz_path.is_some() && r.sfz_path.is_some() && d.sfz_path != r.sfz_path {
+                warnings.push(
+                    "daw_settings と retro_settings の SFZ パスが異なるため daw_settings を優先しました"
+                        .into(),
+                );
+            }
+            let bit_reduction = if d.bit_reduction.is_some() {
+                if r.bit_reduction.is_some() && d.bit_reduction != r.bit_reduction {
+                    warnings.push(
+                        "daw_settings と retro_settings のビット低減設定が異なるため daw_settings を優先しました"
+                            .into(),
+                    );
+                }
+                d.bit_reduction
+            } else {
+                r.bit_reduction
+            };
+            let d_pattern_active = d
+                .pattern
+                .as_ref()
+                .is_some_and(|p| p.steps().iter().any(|s| s.on));
+            let r_pattern_active = r
+                .pattern
+                .as_ref()
+                .is_some_and(|p| p.steps().iter().any(|s| s.on));
+            let pattern = match (d.pattern, r.pattern) {
+                (Some(dp), Some(rp)) => {
+                    if r_pattern_active && !d_pattern_active {
+                        Some(rp)
+                    } else {
+                        if d_pattern_active && r_pattern_active && dp != rp {
+                            warnings.push(
+                                "daw_settings と retro_settings のパターンが異なるため daw_settings を優先しました"
+                                    .into(),
+                            );
+                        }
+                        Some(dp)
+                    }
+                }
+                (Some(dp), None) => Some(dp),
+                (None, Some(rp)) => Some(rp),
+                (None, None) => None,
+            };
+            let plugins = if d.plugins.is_empty() {
+                r.plugins
+            } else {
+                d.plugins
+            };
+            Some(ContainerSettings {
+                sfz_path: d.sfz_path.or(r.sfz_path),
+                bit_reduction,
+                plugins,
+                pattern,
+                pattern_selected_step: d.pattern_selected_step.or(r.pattern_selected_step),
+            })
+        }
+    }
 }
 
 fn plugin_format_from_str(s: &str, ctx: &str) -> Result<PluginFormat> {
@@ -472,13 +533,28 @@ fn parse_container_settings(
             latency_samples,
         });
     }
-    // パターン（Retro のみ。DAW 設定に同キーがあっても検証だけ行い破棄する）。
+    // パターン（T37: DAW/Retro 統合設定のどちらにも任意で含まれる）。
     let pattern = parse_pattern_value(obj, &ctx)?;
+    let pattern_selected_step = match obj.get("pattern").and_then(|p| p.get("selected_step")) {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| {
+                format!("{ctx}.pattern.selected_step が数値ではありません（現在の編集は保持されています）")
+            })? as usize;
+            if n >= PATTERN_STEPS {
+                return Err(format!(
+                    "{ctx}.pattern.selected_step は 0..{PATTERN_STEPS} である必要があります（現在の編集は保持されています）"
+                ));
+            }
+            Some(n)
+        }
+    };
     Ok(Some(ContainerSettings {
         sfz_path,
         bit_reduction,
         plugins,
         pattern,
+        pattern_selected_step,
     }))
 }
 
@@ -490,11 +566,12 @@ pub fn project_value(state: &ShellState) -> Value {
         "application": kss_core::APP_NAME,
         "saved_profile": state.profile().map(|p| p.as_str()),
         "document": state.audio_state().map(|a| kss_core::project::document_to_json(a.document())),
+        // T37: DAW/Retro は単一状態。保存は daw_document / daw_settings に統合する。
         "daw_document": state.daw_state().map(|d| kss_core::project::document_to_json(d.document())),
-        "retro_document": state.retro_state().map(|r| kss_core::project::document_to_json(r.document())),
+        "retro_document": Value::Null,
         "score": state.score_state().map(|s| kss_score_model::project::score_to_json(s.score())),
         "daw_settings": state.daw_state().map(daw_settings_value),
-        "retro_settings": state.retro_state().map(retro_settings_value),
+        "retro_settings": Value::Null,
     })
 }
 
@@ -643,7 +720,13 @@ impl ShellState {
         let saved_profile = value
             .get("saved_profile")
             .and_then(|v| v.as_str())
-            .map(str::to_string);
+            .map(|s| {
+                if s == "retro" {
+                    "daw".to_string()
+                } else {
+                    s.to_string()
+                }
+            });
 
         for slot in ["document", "daw_document", "retro_document"] {
             resolve_media_refs(&mut value, slot, base_dir)?;
@@ -664,114 +747,90 @@ impl ShellState {
                     .into(),
             );
         }
-        let needs_retro_profile = retro_document.is_some();
-        let needs_daw_profile =
-            daw_document.is_some() || (document.is_some() && !needs_retro_profile);
         let needs_score_profile = score.is_some();
-        if (document.is_some() || daw_document.is_some() || needs_retro_profile)
-            && needs_score_profile
-        {
+        let has_combined_docs = daw_document.is_some() || retro_document.is_some();
+        if (document.is_some() || has_combined_docs) && needs_score_profile {
             return Err(
                 "このプロジェクトには音声/DAW/Retro ドキュメントと譜面の両方が含まれており、現在のプロファイル構成では同時に開けません（現在の編集は保持されています）"
                     .into(),
             );
         }
-        if daw_document.is_some() && needs_retro_profile {
+        let mut warnings: Vec<String> = Vec::new();
+        let retro_document_title = retro_document.as_ref().map(|d| d.title().to_string());
+
+        // T37: 旧 v2 で DAW / Retro 両ドキュメントがある場合は DAW ドキュメントへ
+        // 統合し、Retro 側の MIDI ノートを取り込む（単一状態で失わない）。
+        let mut merged_retro_notes: Vec<(i64, u64, u8, u8)> = Vec::new();
+        let unified_daw_document = match (daw_document, retro_document) {
+            (Some(daw_doc), Some(retro_doc)) => {
+                let mut existing: std::collections::HashSet<(i64, u64, u8, u8)> = daw_doc
+                    .notes()
+                    .map(|n| (n.start_tick().0, n.length_ticks(), n.pitch(), n.velocity()))
+                    .collect();
+                for n in retro_doc.notes() {
+                    let key = (n.start_tick().0, n.length_ticks(), n.pitch(), n.velocity());
+                    if existing.insert(key) {
+                        merged_retro_notes.push(key);
+                    }
+                }
+                warnings.push(format!(
+                    "DAW と Retro の両ドキュメントを単一状態へ統合しました（Retro から {} 音符を取り込み）",
+                    merged_retro_notes.len()
+                ));
+                Some(daw_doc)
+            }
+            (Some(doc), None) | (None, Some(doc)) => Some(doc),
+            (None, None) => None,
+        };
+        let unified_sample_rate = unified_daw_document
+            .as_ref()
+            .map(|d| d.tempo_map().sample_rate().get())
+            .unwrap_or(48_000);
+        let needs_daw_profile = unified_daw_document.is_some() || document.is_some();
+
+        // v2 設定（SFZ パス・ビット低減・プラグイン状態・パターン）を適用前に検証する。
+        // v1 には設定スロットが無いため `None` になり、現在の設定を保持する。
+        let daw_settings =
+            parse_container_settings(&value, "daw_settings", unified_sample_rate, base_dir)?;
+        let retro_settings =
+            parse_container_settings(&value, "retro_settings", unified_sample_rate, base_dir)?;
+        if daw_settings.is_some() && unified_daw_document.is_none() {
             return Err(
-                "このプロジェクトには DAW と Retro の両方のドキュメントが含まれており、現在のプロファイル構成では同時に開けません（現在の編集は保持されています）"
+                "プロジェクト内の daw_settings には対応する DAW/Retro ドキュメントがありません（現在の編集は保持されています）"
                     .into(),
             );
         }
-
-        // v2 設定（SFZ パス・ビット低減・プラグイン状態）を適用前に検証する。
-        // v1 には設定スロットが無いため `None` になり、現在の設定を保持する。
-        let daw_settings = match (
-            &daw_document,
-            parse_container_settings(
-                &value,
-                "daw_settings",
-                daw_document
-                    .as_ref()
-                    .map(|d| d.tempo_map().sample_rate().get())
-                    .unwrap_or(48_000),
-                base_dir,
-            )?,
-        ) {
-            (None, Some(_)) => {
-                return Err(
-                    "プロジェクト内の daw_settings には対応する daw_document がありません（現在の編集は保持されています）"
-                        .into(),
-                );
-            }
-            (_, parsed) => parsed,
-        };
-        let retro_settings = match (
-            &retro_document,
-            parse_container_settings(
-                &value,
-                "retro_settings",
-                retro_document
-                    .as_ref()
-                    .map(|d| d.tempo_map().sample_rate().get())
-                    .unwrap_or(48_000),
-                base_dir,
-            )?,
-        ) {
-            (None, Some(_)) => {
-                return Err(
-                    "プロジェクト内の retro_settings には対応する retro_document がありません（現在の編集は保持されています）"
-                        .into(),
-                );
-            }
-            (_, parsed) => parsed,
-        };
-        // VST3 は現行ホスト方針ではロードできないため、適用前に弾く。
-        for settings in [&daw_settings, &retro_settings].into_iter().flatten() {
-            for record in &settings.plugins {
-                if record.descriptor.format == PluginFormat::Vst3 {
-                    return Err(format!(
-                        "プロジェクト内のプラグイン {} は VST3 で現行ホストではロードできません（現在の編集は保持されています）",
-                        record.descriptor.id
-                    ));
-                }
-            }
+        if retro_settings.is_some() && unified_daw_document.is_none() {
+            return Err(
+                "プロジェクト内の retro_settings には対応する DAW/Retro ドキュメントがありません（現在の編集は保持されています）"
+                    .into(),
+            );
         }
-        let mut warnings: Vec<String> = Vec::new();
-        for (label, settings) in [("DAW", &daw_settings), ("Retro", &retro_settings)] {
-            if let Some(sfz) = settings.as_ref().and_then(|s| s.sfz_path.as_ref())
-                && !sfz.is_file()
-            {
-                warnings.push(format!(
-                    "{label} SFZ 音源が見つかりません: {}（パスは保持されています）",
-                    sfz.display()
-                ));
-            }
+        let merged_settings = merge_container_settings(daw_settings, retro_settings, &mut warnings);
+        if let Some(sfz) = merged_settings.as_ref().and_then(|s| s.sfz_path.as_ref())
+            && !sfz.is_file()
+        {
+            warnings.push(format!(
+                "DAW/Retro SFZ 音源が見つかりません: {}（パスは保持されています）",
+                sfz.display()
+            ));
         }
 
         let media_count = document
             .as_ref()
             .map(|d| d.media_store().len())
             .unwrap_or(0)
-            + daw_document
-                .as_ref()
-                .map(|d| d.media_store().len())
-                .unwrap_or(0)
-            + retro_document
+            + unified_daw_document
                 .as_ref()
                 .map(|d| d.media_store().len())
                 .unwrap_or(0);
         let document_title = document.as_ref().map(|d| d.title().to_string());
-        let daw_document_title = daw_document.as_ref().map(|d| d.title().to_string());
-        let retro_document_title = retro_document.as_ref().map(|d| d.title().to_string());
+        let daw_document_title = unified_daw_document.as_ref().map(|d| d.title().to_string());
         let score_title = score.as_ref().map(|s| s.title().to_string());
 
         // 必要なコンテナが無いプロファイルでは、検証後に切り替えてから適用する。
         if needs_score_profile && !self.host.is_initialized(SCORE_EDITOR) {
             self.activate_profile(ProfileId::Score)?;
-        } else if needs_retro_profile
-            && !(self.host.is_initialized(AUDIO_EDITOR) && self.host.is_initialized(RETRO_EDITOR))
-        {
-            self.activate_profile(ProfileId::Retro)?;
         } else if needs_daw_profile
             && !(self.host.is_initialized(AUDIO_EDITOR) && self.host.is_initialized(DAW_EDITOR))
         {
@@ -784,13 +843,13 @@ impl ShellState {
                 .ok_or_else(|| "音声編集コンテナが初期化されていません".to_string())?;
             state.replace_document(doc)?;
         }
-        if let Some(doc) = daw_document {
+        if let Some(doc) = unified_daw_document {
             let state = self
                 .daw_state_mut()
                 .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
             // プラグイン復元をドキュメント差し替えより先に行い、失敗時は
             // ドキュメントを差し替えない（チェーン自体も失敗時は保持される）。
-            let daw_plugin_count = match &daw_settings {
+            let daw_plugin_count = match &merged_settings {
                 Some(settings) => {
                     state.restore_plugin_chain(&settings.plugins)?;
                     settings.plugins.len()
@@ -798,27 +857,26 @@ impl ShellState {
                 None => 0,
             };
             state.replace_document(doc)?;
-            if let Some(settings) = &daw_settings {
-                state.restore_sfz_path(settings.sfz_path.clone());
-                state.set_bit_reduction(settings.bit_reduction)?;
-            }
-            self.daw_saved_plugin_states = daw_plugin_count;
-        }
-        if let Some(doc) = retro_document {
-            let state = self
-                .retro_state_mut()
-                .ok_or_else(|| "Retro コンテナが初期化されていません".to_string())?;
-            if let Some(settings) = &retro_settings {
-                state.restore_plugin_chain(&settings.plugins)?;
-            }
-            state.replace_document(doc)?;
-            if let Some(settings) = &retro_settings {
+            if let Some(settings) = &merged_settings {
                 state.restore_sfz_path(settings.sfz_path.clone());
                 state.set_bit_reduction(settings.bit_reduction)?;
                 if let Some(pattern) = &settings.pattern {
                     state.restore_pattern(pattern.clone());
                 }
+                if let Some(step) = settings.pattern_selected_step {
+                    state.set_pattern_selected_step(step)?;
+                }
             }
+            // 統合時に取り込んだ Retro MIDI ノートを追加する。
+            for (start_tick, length_ticks, pitch, velocity) in merged_retro_notes {
+                state.add_note(
+                    TickPos(start_tick),
+                    length_ticks.max(1),
+                    pitch,
+                    velocity.max(1),
+                )?;
+            }
+            self.daw_saved_plugin_states = daw_plugin_count;
         }
         if let Some(score) = score {
             let state = self
