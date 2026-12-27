@@ -15,6 +15,14 @@
 //   state_save=<true|false> bytes=<n>
 // Exit codes: 0 ok, 2 usage, 3..15 load/process failures (see stderr).
 // Env KSS_CLAP_WORKER_CRASH=1 forces abort() (crash-isolation tests).
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#endif
 #include <algorithm>
 #include <clap/clap.h>
 #if defined(_WIN32)

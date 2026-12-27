@@ -39,6 +39,14 @@
 // duplicated; mono: average of each bus's channels; channels >2 ignored).
 //
 // Env KSS_VST3_WORKER_CRASH=1 makes the worker abort at startup (test only).
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#endif
 #include <algorithm>
 #include <cctype>
 #include <iostream>
