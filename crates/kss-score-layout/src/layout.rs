@@ -335,7 +335,32 @@ impl LayoutResult {
         }
         let span = (chosen.tick_end - chosen.tick_start).max(1);
         let frac = ((t - chosen.tick_start).clamp(0, span)) as f64 / span as f64;
-        let x = chosen.content_x + (chosen.x + chosen.width - chosen.content_x) * frac;
+        // tick0 ではクレフ/調号/拍子記号グリフの実際の右端より後ろから始める。
+        // content_x の属性幅推定だけでは大きな拍子グリフに重なる場合がある。
+        let attr_end = self
+            .glyphs
+            .iter()
+            .filter(|g| {
+                g.measure == Some(chosen.id)
+                    && matches!(
+                        g.role,
+                        GlyphRole::Clef | GlyphRole::KeySignature | GlyphRole::TimeSignature
+                    )
+            })
+            .map(|g| g.x + g.advance_px)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let safe_start = if attr_end.is_finite() {
+            chosen
+                .content_x
+                .max(attr_end + self.options.staff_space * 0.35)
+        } else {
+            chosen.content_x
+        };
+        let x = if frac <= 0.0 {
+            safe_start
+        } else {
+            safe_start.max(safe_start + (chosen.x + chosen.width - safe_start) * frac)
+        };
         let system = self
             .systems
             .get(chosen.system)

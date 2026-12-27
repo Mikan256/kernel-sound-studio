@@ -1472,7 +1472,7 @@ impl Render for ScoreViewPanel {
             .flex_wrap()
             .items_center()
             .gap(px(tokens.spacing_xs))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "score-note-input-mode",
                 if note_input_on {
                     "音符入力 ON"
@@ -1484,7 +1484,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score.toggle_note_input_mode()),
             ))
             .child(sep())
-            .child(compact_tool_button(
+            .child(tool_button(
                 "dur-whole",
                 "全",
                 &tokens,
@@ -1492,7 +1492,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Whole, 0)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "dur-half",
                 "2分",
                 &tokens,
@@ -1500,7 +1500,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Half, 0)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "dur-quarter",
                 "4分",
                 &tokens,
@@ -1508,7 +1508,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Quarter, 0)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "dur-eighth",
                 "8分",
                 &tokens,
@@ -1516,7 +1516,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Eighth, 0)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "dur-sixteenth",
                 "16分",
                 &tokens,
@@ -1524,7 +1524,7 @@ impl Render for ScoreViewPanel {
                 score_click!(state, weak, |score| score
                     .set_input_duration(NoteType::Sixteenth, 0)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "score-toggle-dot",
                 "付点",
                 &tokens,
@@ -1534,7 +1534,7 @@ impl Render for ScoreViewPanel {
                     score.set_input_duration(t, if d == 0 { 1 } else { 0 })
                 }),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "rest-toggle",
                 "休符",
                 &tokens,
@@ -2814,6 +2814,13 @@ impl Render for DawTimelinePanel {
             )
         };
         let row_count = tracks.len().max(1);
+        let empty_lane_messages: Vec<Option<String>> = tracks
+            .iter()
+            .map(|t| {
+                empty_lane_placeholder(&t.name, regions.iter().any(|r| r.track_id == t.id))
+                    .map(str::to_string)
+            })
+            .collect();
         let total_samples = end_sample.max(1);
         let playhead_frac = (playhead.max(0) as f64 / total_samples as f64).clamp(0.0, 1.0) as f32;
         let muted_ids: Vec<kss_core::TrackId> =
@@ -3452,7 +3459,25 @@ impl Render for DawTimelinePanel {
                     *drag.borrow_mut() = None;
                 }
             })
-            .child(timeline_canvas.size_full());
+            .child(timeline_canvas.size_full())
+            .when(empty_lane_messages.iter().any(|m| m.is_some()), |this| {
+                let mut overlay = div()
+                    .absolute()
+                    .top(px(dimensions::TIMELINE_RULER_HEIGHT))
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .flex()
+                    .flex_col();
+                for msg in &empty_lane_messages {
+                    let mut row = div().flex_1().flex().items_center().justify_center();
+                    if let Some(m) = msg {
+                        row = row.child(text_label(m.clone(), &tokens, TextKind::Muted));
+                    }
+                    overlay = overlay.child(row);
+                }
+                this.child(overlay)
+            });
 
         let err = {
             let guard = self.state.borrow();
@@ -4415,6 +4440,18 @@ fn busy_progress_fraction(busy: bool) -> Option<f32> {
     busy.then_some(0.45)
 }
 
+/// 空トラックのレーンに表示するプレースホルダ文言。
+fn empty_lane_placeholder(name: &str, has_regions: bool) -> Option<&'static str> {
+    if has_regions {
+        return None;
+    }
+    if name.to_lowercase().contains("piano") || name.contains("ピアノ") {
+        Some("ピアノロールにノートがありません（音符追加 / MIDI インポート）")
+    } else {
+        Some("リージョンがありません")
+    }
+}
+
 /// VST3 Inspector の主要セクション順（パラメータ一覧より前にプログラム/プリセット）。
 #[cfg(test)]
 pub(crate) const PLUGIN_SECTION_ORDER: [&str; 5] =
@@ -5012,10 +5049,6 @@ impl Render for DawPluginRackPanel {
                     .child("参照 CLAP")
                     .into_any_element()
             };
-            let editor_status = match editor_window {
-                Some(window_id) => format!("エディタ: 表示中 (window 0x{window_id:x})"),
-                None => "エディタ: 閉".to_string(),
-            };
             plugin_cards = plugin_cards.child(
                 div()
                     .w_full()
@@ -5076,12 +5109,13 @@ impl Render for DawPluginRackPanel {
                                     .text_size(px(tokens.font_size_sm))
                                     .text_color(rgb(tokens.text))
                                     .child(name.clone()),
-                            ),
+                            )
+                            .child(editor_button),
                     )
                     .child(
                         div()
                             .w_full()
-                            .overflow_hidden()
+                            .truncate()
                             .font(mono_font())
                             .text_size(px(tokens.font_size_sm))
                             .text_color(rgb(tokens.text_muted))
@@ -5090,36 +5124,20 @@ impl Render for DawPluginRackPanel {
                     .child(
                         div()
                             .w_full()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap(px(tokens.spacing_sm))
+                            .truncate()
                             .font(mono_font())
                             .text_size(px(tokens.font_size_sm))
                             .text_color(rgb(tokens.text_muted))
-                            .child(format!("レイテンシ {latency}"))
-                            .child(format!("保存状態 {saved_bytes} bytes")),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .font(ui_font())
-                            .text_size(px(tokens.font_size_sm))
-                            .text_color(rgb(if editor_window.is_some() {
-                                tokens.accent
-                            } else {
-                                tokens.text_muted
-                            }))
-                            .child(editor_status),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(tokens.spacing_xs))
-                            .child(editor_button),
+                            .when_some(*editor_window, |this, window_id| {
+                                this.child(format!(
+                                    "レイテンシ {latency} · 保存 {saved_bytes} B · editor 0x{window_id:x}"
+                                ))
+                            })
+                            .when(editor_window.is_none(), |this| {
+                                this.child(format!(
+                                    "レイテンシ {latency} · 保存 {saved_bytes} B"
+                                ))
+                            }),
                     ),
             );
         }
@@ -5141,7 +5159,7 @@ impl Render for DawPluginRackPanel {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .pr(px(tokens.spacing_xs))
+                    .pr(px(tokens.spacing_sm))
                     .child(
                         text_label("VST3 プラグイン", &tokens, TextKind::Body).into_any_element(),
                     )
@@ -5150,7 +5168,8 @@ impl Render for DawPluginRackPanel {
                             .font(ui_font())
                             .text_size(px(tokens.font_size_sm))
                             .text_color(rgb(tokens.text_muted))
-                            .child("バンドル / .so"),
+                            .truncate()
+                            .child("VST3/.so"),
                     ),
             )
             .child(
@@ -5177,13 +5196,6 @@ impl Render for DawPluginRackPanel {
                         "daw.insert_plugin",
                         false,
                     )),
-            )
-            .child(
-                div()
-                    .font(ui_font())
-                    .text_size(px(tokens.font_size_sm))
-                    .text_color(rgb(tokens.text_muted))
-                    .child("パス例: /path/to/plugin.vst3 または内部 .so（自動で .vst3 バンドルへ正規化）。KSS_VST3_WORKER を使用します。"),
             );
 
         // パラメータセクション（フィルタ＋遅延表示＋選択編集＋特殊パラメータ）。
@@ -5316,7 +5328,7 @@ impl Render for DawPluginRackPanel {
         }
         let param_count_label = if params_total > 0 {
             format!(
-                "表示 {} / フィルタ {} / 全 {} 件（最大 48 件表示）",
+                "表示 {} / 絞込 {} / 全 {}",
                 visible_params.len(),
                 params_filtered,
                 params_total
@@ -5324,7 +5336,7 @@ impl Render for DawPluginRackPanel {
         } else {
             "パラメータなし（VST3 を読み込むと一覧を取得します）".to_string()
         };
-        let mut param_card = div()
+        let param_header_card = div()
             .w_full()
             .flex()
             .flex_col()
@@ -5341,6 +5353,7 @@ impl Render for DawPluginRackPanel {
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .pr(px(tokens.spacing_sm))
                     .child(text_label("パラメータ", &tokens, TextKind::Body).into_any_element())
                     .child(
                         div()
@@ -5361,6 +5374,33 @@ impl Render for DawPluginRackPanel {
             .when_some(params_error.clone(), |this, e| {
                 this.child(error_card("パラメータ取得", e, &tokens, None))
             });
+        let mut param_list_card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs))
+            .p(px(10.0))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.surface_alt))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pr(px(tokens.spacing_sm))
+                    .child(text_label("パラメータ一覧", &tokens, TextKind::Body).into_any_element())
+                    .child(
+                        div()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(format!("{} / {}", visible_params.len(), params_total)),
+                    ),
+            );
         if !special_params.is_empty() {
             let mut special_row = div()
                 .w_full()
@@ -5398,10 +5438,10 @@ impl Render for DawPluginRackPanel {
                     },
                 ));
             }
-            param_card = param_card.child(special_row);
+            param_list_card = param_list_card.child(special_row);
         }
         if !visible_params.is_empty() {
-            param_card = param_card.child(param_rows);
+            param_list_card = param_list_card.child(param_rows);
         }
         if let Some((pid, title, display, current, step, read_only)) = selected_snapshot {
             let title_short: String = parameter_title_for_display(&title).to_string();
@@ -5500,7 +5540,7 @@ impl Render for DawPluginRackPanel {
                     let _ = wk.update(cx, |_, cx| cx.notify());
                 }
             };
-            param_card = param_card.child(
+            param_list_card = param_list_card.child(
                 selected_controls
                     .child(
                         div()
@@ -5543,18 +5583,55 @@ impl Render for DawPluginRackPanel {
         }
 
         // プログラム / ユニット管理。
+        let program_header_meta = programs_snapshot
+            .as_ref()
+            .map(|(lists, programs, _, _, _, err)| {
+                if err.is_some() {
+                    "取得エラー".to_string()
+                } else if *lists == 0 {
+                    "非対応".to_string()
+                } else {
+                    format!("{}L / {}P", lists, programs)
+                }
+            })
+            .unwrap_or_else(|| "未取得".to_string());
         let mut program_card = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(tokens.spacing_xs))
-            .p(px(10.0))
+            .gap(px(2.0))
+            .p(px(8.0))
             .rounded(px(tokens.radius_panel))
             .bg(rgb(tokens.surface_alt))
             .border_1()
             .border_color(rgb(tokens.border))
-            .child(text_label("プログラム / ユニット", &tokens, TextKind::Body).into_any_element());
-        if let Some((list_count, total_programs, list_id, list_name, programs, prog_err)) =
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pr(px(tokens.spacing_sm))
+                    .child(
+                        div()
+                            .flex_none()
+                            .truncate()
+                            .font(ui_font_weight(600.0))
+                            .text_size(px(tokens.font_size))
+                            .text_color(rgb(tokens.text))
+                            .child("プログラム"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(program_header_meta.clone()),
+                    ),
+            );
+        if let Some((list_count, _total_programs, list_id, list_name, programs, prog_err)) =
             programs_snapshot
         {
             if let Some(err) = prog_err {
@@ -5593,8 +5670,8 @@ impl Render for DawPluginRackPanel {
                     .find(|p| p.index == current_index)
                     .map(|p| p.name.clone());
                 let preview_text = match preview_name {
-                    Some(n) => format!("選擇: プログラム {n}（index {current_index}）"),
-                    None => format!("プログラム index {current_index}（範囲外）"),
+                    Some(n) => format!("{n} (idx {current_index})"),
+                    None => format!("範囲外 (idx {current_index})"),
                 };
                 let load_program = {
                     let input = self.program_index_input.clone();
@@ -5631,7 +5708,7 @@ impl Render for DawPluginRackPanel {
                             .gap(px(tokens.spacing_xs))
                             .child(compact_tool_button(
                                 "daw-program-prev-list",
-                                "前リスト",
+                                "前",
                                 &tokens,
                                 false,
                                 prev_list,
@@ -5648,23 +5725,10 @@ impl Render for DawPluginRackPanel {
                             )
                             .child(compact_tool_button(
                                 "daw-program-next-list",
-                                "次リスト",
+                                "次",
                                 &tokens,
                                 false,
                                 next_list,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .font(mono_font())
-                            .text_size(px(tokens.font_size_sm))
-                            .text_color(rgb(tokens.text_muted))
-                            .child(format!(
-                                "{} リスト / {} プログラム · 現在リスト {} 件",
-                                list_count,
-                                total_programs,
-                                programs.len()
                             )),
                     )
                     .child(
@@ -5674,22 +5738,24 @@ impl Render for DawPluginRackPanel {
                             .flex_row()
                             .items_center()
                             .gap(px(tokens.spacing_xs))
-                            .child(Input::new(&self.program_index_input).w(px(92.0)))
+                            .child(Input::new(&self.program_index_input).w(px(76.0)))
                             .child(compact_tool_button(
                                 "daw-program-load",
                                 "読込",
                                 &tokens,
                                 false,
                                 load_program,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .font(mono_font())
-                            .text_size(px(tokens.font_size_sm))
-                            .text_color(rgb(tokens.text_muted))
-                            .child(preview_text),
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .font(mono_font())
+                                    .text_size(px(tokens.font_size_sm))
+                                    .text_color(rgb(tokens.text_muted))
+                                    .child(preview_text),
+                            ),
                     );
             }
         } else {
@@ -5707,8 +5773,8 @@ impl Render for DawPluginRackPanel {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(tokens.spacing_xs))
-            .p(px(10.0))
+            .gap(px(2.0))
+            .p(px(8.0))
             .rounded(px(tokens.radius_panel))
             .bg(rgb(tokens.surface_alt))
             .border_1()
@@ -5720,10 +5786,8 @@ impl Render for DawPluginRackPanel {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(
-                        text_label("ユーザープリセット", &tokens, TextKind::Body)
-                            .into_any_element(),
-                    )
+                    .pr(px(tokens.spacing_sm))
+                    .child(text_label("プリセット", &tokens, TextKind::Body).into_any_element())
                     .child(
                         div()
                             .font(mono_font())
@@ -5754,15 +5818,6 @@ impl Render for DawPluginRackPanel {
             .flex()
             .flex_col()
             .gap(px(tokens.spacing_xs));
-        if shown_presets.is_empty() && presets_filtered_count == 0 {
-            preset_rows = preset_rows.child(
-                div()
-                    .font(ui_font())
-                    .text_size(px(tokens.font_size_sm))
-                    .text_color(rgb(tokens.text_muted))
-                    .child("このプラグインの保存済みプリセットはありません。"),
-            );
-        }
         for (idx, preset) in shown_presets.iter().enumerate() {
             let name = preset.name.clone();
             let created = preset.created_at.clone();
@@ -5998,7 +6053,7 @@ impl Render for DawPluginRackPanel {
             .py(px(tokens.spacing_sm))
             .flex()
             .flex_col()
-            .gap(px(tokens.spacing_sm))
+            .gap(px(8.0))
             .when_some(busy_fraction, |this, fraction| {
                 this.child(
                     div()
@@ -6067,9 +6122,10 @@ impl Render for DawPluginRackPanel {
                         )
                     }),
             )
+            .child(param_header_card)
             .child(program_card)
             .child(preset_card)
-            .child(param_card)
+            .child(param_list_card)
             .child(controls_card)
             .child(sfz_card);
         div()
@@ -8195,6 +8251,21 @@ mod t42_tests {
         assert!(score_menu_should_close(true, None, true));
         assert!(!score_menu_should_close(false, Some("escape"), false));
         assert!(!score_menu_should_close(true, Some("enter"), false));
+    }
+
+    #[test]
+    fn empty_lane_placeholder_handles_piano_roll_and_other_tracks() {
+        assert!(
+            empty_lane_placeholder("Piano Roll", false)
+                .unwrap()
+                .contains("ピアノロール")
+        );
+        assert!(empty_lane_placeholder("ボーカル", true).is_none());
+        assert!(
+            empty_lane_placeholder("Drums", false)
+                .unwrap()
+                .contains("リージョン")
+        );
     }
 
     #[test]

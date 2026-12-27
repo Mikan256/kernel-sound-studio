@@ -897,3 +897,33 @@ fn import_unsupported_elements_are_visible_in_state() {
     assert!(!state.has_import_warnings());
     assert!(state.import_warning_lines().is_empty());
 }
+
+#[test]
+fn playback_cursor_at_tick_zero_is_after_clef_and_time_signature() {
+    let mut state = ScoreEditorState::new_score();
+    state.set_input_duration(NoteType::Quarter, 0);
+    state.insert_pitch(Step::C, 4, None).unwrap();
+    let cursor = state.playback_cursor();
+    assert_eq!(cursor.tick, 0);
+    let first_measure = state.layout().measures[0].id;
+    let attr_end = state
+        .layout()
+        .glyphs
+        .iter()
+        .filter(|g| {
+            g.measure == Some(first_measure)
+                && matches!(
+                    g.role,
+                    GlyphRole::Clef | GlyphRole::KeySignature | GlyphRole::TimeSignature
+                )
+        })
+        .map(|g| g.x + g.advance_px)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(attr_end.is_finite());
+    assert!(
+        cursor.x >= attr_end + 0.1,
+        "tick0 cursor {} must be after clef/time-signature end {}",
+        cursor.x,
+        attr_end
+    );
+}

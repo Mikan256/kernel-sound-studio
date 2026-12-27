@@ -438,13 +438,7 @@ pub fn paint_score_canvas(
     if let Some(cursor) = data.cursor
         && cursor.page == data.page
     {
-        // 1 小節目先頭ではクレフ/拍子記号に重ならないよう少し右へ寄せる。
-        let nudge = if cursor.tick == 0 {
-            layout.options.staff_space as f32 * scale * 0.45
-        } else {
-            0.0
-        };
-        let x = tx(cursor.x) + nudge;
+        let x = tx(cursor.x);
         if let Some(sys) = layout.systems.get(cursor.system) {
             let top = ty(sys.y) - 8.0 * scale;
             let bottom = ty(sys.y + sys.height) + 8.0 * scale;
