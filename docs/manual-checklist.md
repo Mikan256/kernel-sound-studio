@@ -80,7 +80,7 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | Score パートモード | Part モードで `↑`/`↓` によりパート一覧選択が移動し、端でクランプ、一覧スクロールと名前/略称入力欄が追従。Alt/Ctrl/Shift 付きは既存操作のまま |
 | Score 入力ドック | 2 行目の音名 C〜B/F♯・タイ・スラー・歌詞入力が控えめなボタン面＋hover/press を持ち、既存 ID/動作不変 |
 | モーション/フォーカス | バナー/進捗/Score ファイルバー/ドック/VST3 コンテンツのアニメーション（120/200/200/300ms）。focus ring は 2px accent＋BoxShadow。OS/GPUI の reduced-motion で即時になることを確認 |
-| DAW 見た目 | 波形がリージョン縦中央で対称、Piano Roll 0 件時に空状態メッセージ、Score 再生カーソルが小節頭クレフ/拍子グリフ右端の後ろから開始（座標テスト）
+| DAW 見た目 | 波形がリージョン縦中央で対称、Piano Roll 0 件時に空状態メッセージ、Score 再生カーソルが小節頭クレフ/拍子グリフ右端＋staff_space（8px）の後ろから開始し、音符がある場合は音符位置優先（座標テスト）
 | DAW タイムライン | 空トラック（Piano Roll 等）のレーンに「ピアノロールにノートがありません」等の空状態メッセージが通常画面で表示される |
 | VST3 Inspector | プログラム/プリセットがパラメータ一覧より上、パラメータ名が ellipsis、カード余白/スクロールバー視認性、パス選択ダイアログ待機中に busy/progress 表示。params 一覧スクロール維持 |
 | 自動テスト | `cargo test -p kss-app --lib t42_tests`、`cargo test -p kss-app --test score_profile score_part_keyboard`、`cargo test -p kss-ui`（motion/progress）、既存 `vst3_ui`/`vst3_integration` を含む全 workspace テスト |

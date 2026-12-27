@@ -349,12 +349,23 @@ impl LayoutResult {
             })
             .map(|g| g.x + g.advance_px)
             .fold(f64::NEG_INFINITY, f64::max);
-        let safe_start = if attr_end.is_finite() {
-            chosen
-                .content_x
-                .max(attr_end + self.options.staff_space * 0.35)
+        // 拍子記号などの送り幅 + 1 staff space を確保し、さらに同じ小節頭に
+        // 音符があればその開始位置（ただし属性右端より右）を優先する。
+        let attr_safe = if attr_end.is_finite() {
+            chosen.content_x.max(attr_end + self.options.staff_space)
         } else {
             chosen.content_x
+        };
+        let first_note_x = self
+            .notes
+            .iter()
+            .filter(|n| n.measure_id == chosen.id && n.tick_start == chosen.tick_start)
+            .map(|n| n.x)
+            .fold(f64::INFINITY, f64::min);
+        let safe_start = if first_note_x.is_finite() && first_note_x > attr_safe {
+            first_note_x - self.options.staff_space * 0.25
+        } else {
+            attr_safe
         };
         let x = if frac <= 0.0 {
             safe_start

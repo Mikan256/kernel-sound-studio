@@ -900,14 +900,13 @@ fn import_unsupported_elements_are_visible_in_state() {
 
 #[test]
 fn playback_cursor_at_tick_zero_is_after_clef_and_time_signature() {
-    let mut state = ScoreEditorState::new_score();
-    state.set_input_duration(NoteType::Quarter, 0);
-    state.insert_pitch(Step::C, 4, None).unwrap();
+    // 空の小節: 拍子記号の advance 右端 + staff_space より右から開始する。
+    let state = ScoreEditorState::new_score();
     let cursor = state.playback_cursor();
     assert_eq!(cursor.tick, 0);
-    let first_measure = state.layout().measures[0].id;
-    let attr_end = state
-        .layout()
+    let layout = state.layout();
+    let first_measure = layout.measures[0].id;
+    let attr_end = layout
         .glyphs
         .iter()
         .filter(|g| {
@@ -920,10 +919,59 @@ fn playback_cursor_at_tick_zero_is_after_clef_and_time_signature() {
         .map(|g| g.x + g.advance_px)
         .fold(f64::NEG_INFINITY, f64::max);
     assert!(attr_end.is_finite());
+    let sp = layout.options.staff_space;
+    let min_x = layout.measures[0].content_x.max(attr_end + sp);
     assert!(
-        cursor.x >= attr_end + 0.1,
-        "tick0 cursor {} must be after clef/time-signature end {}",
+        cursor.x >= min_x - 0.01,
+        "tick0 cursor x={} must be >= content/attr_safe={} (attr_end={}, staff_space={})",
         cursor.x,
-        attr_end
+        min_x,
+        attr_end,
+        sp
+    );
+    eprintln!(
+        "T42 cursor(empty): attr_end={attr_end:.2} content_x={:.2} cursor.x={:.2} staff_space={sp:.2}",
+        layout.measures[0].content_x, cursor.x
+    );
+
+    // 音符がある場合も属性右端を侵さず、最初の音符位置より手前を優先する。
+    let mut with_note = ScoreEditorState::new_score();
+    with_note.set_input_duration(NoteType::Quarter, 0);
+    let note_id = with_note.insert_pitch(Step::C, 4, None).unwrap();
+    let cursor_n = with_note.playback_cursor();
+    let layout_n = with_note.layout();
+    let attr_end_n = layout_n
+        .glyphs
+        .iter()
+        .filter(|g| {
+            g.measure == Some(layout_n.measures[0].id)
+                && matches!(
+                    g.role,
+                    GlyphRole::Clef | GlyphRole::KeySignature | GlyphRole::TimeSignature
+                )
+        })
+        .map(|g| g.x + g.advance_px)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let note = layout_n
+        .notes
+        .iter()
+        .find(|n| n.note_id == note_id)
+        .unwrap();
+    let sp_n = layout_n.options.staff_space;
+    assert!(
+        cursor_n.x >= attr_end_n + sp_n - 0.01,
+        "cursor with note x={} must be after attr_end+sp={}",
+        cursor_n.x,
+        attr_end_n + sp_n
+    );
+    assert!(
+        cursor_n.x <= note.x + 0.01,
+        "cursor with note x={} should prefer first note x={}",
+        cursor_n.x,
+        note.x
+    );
+    eprintln!(
+        "T42 cursor(note): attr_end={attr_end_n:.2} cursor.x={:.2} note.x={:.2} staff_space={sp_n:.2}",
+        cursor_n.x, note.x
     );
 }
