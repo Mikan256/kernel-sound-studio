@@ -173,7 +173,7 @@ fn build_tool_button(
         rgb(colors.bg).into()
     };
     let border: gpui::Hsla = if disabled {
-        rgb(colors.border).into()
+        rgb(mix_color(t.text_muted, colors.border, 0.45)).into()
     } else if quiet {
         transparent_black()
     } else {
@@ -462,6 +462,26 @@ pub fn icon_tool_button(
         selected,
         ButtonVariant::Normal,
         false,
+        on_click,
+    )
+}
+
+/// disabled 状態を明示できる小型ツールバーボタン。
+pub fn compact_tool_button_disabled(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    tokens: &ThemeTokens,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    build_tool_button(
+        id,
+        label,
+        tokens,
+        false,
+        disabled,
+        ButtonVariant::Normal,
+        true,
         on_click,
     )
 }

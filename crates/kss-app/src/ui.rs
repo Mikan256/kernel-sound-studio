@@ -4,7 +4,7 @@
 //! 駆動する: アクティブなプロファイルのパネルだけが構築され、
 //! 不要なコンテナのパネルは作られない。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -27,9 +27,9 @@ use kss_container_score::{
 use kss_score_model::{Accidental, NoteType, Step};
 use kss_ui::{
     BannerKind, DEFAULT_SAMPLE_RATE, FONT_MONO, FONT_UI, IconKind, TextKind, ThemeTokens, badge,
-    banner, compact_icon_tool_button, compact_tool_button, dimensions, display_font, empty_state,
-    error_card, icon_tool_button, key_colors, mix_color, mono_font, primary_icon_tool_button,
-    text_label, ui_font, ui_font_weight,
+    banner, compact_icon_tool_button, compact_tool_button, compact_tool_button_disabled,
+    dimensions, display_font, empty_state, error_card, icon_tool_button, key_colors, mix_color,
+    mono_font, primary_icon_tool_button, text_label, tool_button, ui_font, ui_font_weight,
 };
 
 use crate::ShellState;
@@ -867,6 +867,13 @@ impl Render for AudioInspectorPanel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScoreUiMode {
+    Input,
+    Edit,
+    Part,
+}
+
 /// 譜面パネル（GPUI ネイティブ Canvas + 編集ツールバー + 歌詞 IME 入力）。
 ///
 /// 描画は `kss-container-score::paint_score_canvas` に委譲し、
@@ -886,6 +893,10 @@ pub struct ScoreViewPanel {
     dragging: Rc<RefCell<bool>>,
     /// 矩形選択の開始ページ座標（空き場所ドラッグ時）。
     rect_drag: Rc<RefCell<Option<(f64, f64)>>>,
+    /// 上部コマンドバーのモード（入力 / 編集 / パート）。再描画・プロファイル切替で保持。
+    mode: Rc<Cell<ScoreUiMode>>,
+    /// ファイルメニュー（MusicXML / プロジェクト）の開閉状態。
+    file_menu_open: Rc<Cell<bool>>,
 }
 
 impl ScoreViewPanel {
@@ -943,6 +954,8 @@ impl ScoreViewPanel {
             canvas_bounds: Rc::new(RefCell::new(None)),
             dragging: Rc::new(RefCell::new(false)),
             rect_drag: Rc::new(RefCell::new(None)),
+            mode: Rc::new(Cell::new(ScoreUiMode::Input)),
+            file_menu_open: Rc::new(Cell::new(false)),
         }
     }
 }
@@ -973,7 +986,7 @@ impl Panel for ScoreViewPanel {
 impl Render for ScoreViewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = ThemeTokens::for_theme(self.state.borrow().theme());
-        let (data, statuses, parts_snapshot, warnings, error) = {
+        let (data, statuses, parts_snapshot, warnings, error, meta) = {
             let guard = self.state.borrow();
             let data = guard.score_state().map(ScoreCanvasData::from_state);
             let mut statuses = Vec::new();
@@ -981,13 +994,37 @@ impl Render for ScoreViewPanel {
             let mut error = None;
             let mut parts_snapshot: Vec<(kss_score_model::PartId, String, String, u32, bool)> =
                 Vec::new();
+            let mut meta = (
+                0_usize,
+                0_usize,
+                0_usize,
+                NoteType::Quarter,
+                0_u8,
+                false,
+                false,
+                1_u32,
+                false,
+                0_usize,
+                1_usize,
+                1.0_f64,
+            );
             if let Some(score) = guard.score_state() {
-                statuses.push(format!(
-                    "音符 {} · 小節 {} · 選択 {}件",
+                let (nt, dots) = score.input_duration();
+                let pages = score.layout().pages.len().max(1);
+                meta = (
                     score.score().note_count(),
+                    score.selected_notes().len(),
                     score.score().measure_count(),
-                    score.selected_notes().len()
-                ));
+                    nt,
+                    dots,
+                    score.input_is_rest(),
+                    score.note_input_mode(),
+                    score.active_staff(),
+                    score.has_clipboard(),
+                    score.view().page,
+                    pages,
+                    score.view().zoom,
+                );
                 let active_pid = score.active_part();
                 for p in score.score().parts() {
                     parts_snapshot.push((
@@ -998,18 +1035,13 @@ impl Render for ScoreViewPanel {
                         active_pid == Some(p.id()),
                     ));
                 }
-                let (nt, dots) = score.input_duration();
                 statuses.push(format!(
-                    "入力 {:?}{} · スタッフ {} · 音符入力 {}",
-                    nt,
-                    if dots > 0 { "." } else { "" },
-                    score.active_staff(),
-                    if score.note_input_mode() { "ON" } else { "OFF" }
-                ));
-                statuses.push(format!(
-                    "表示 {}/{} ページ · zoom {:.2} · コピー {}",
+                    "音符 {} · 小節 {} · 選択 {}件 · ページ {}/{} · zoom {:.2} · コピー {}",
+                    score.score().note_count(),
+                    score.score().measure_count(),
+                    score.selected_notes().len(),
                     score.view().page + 1,
-                    score.layout().pages.len().max(1),
+                    pages,
                     score.view().zoom,
                     if score.has_clipboard() {
                         "あり"
@@ -1026,8 +1058,24 @@ impl Render for ScoreViewPanel {
                 error = score.last_error().map(str::to_string);
                 warnings.extend(score.import_warning_lines());
             }
-            (data, statuses, parts_snapshot, warnings, error)
+            (data, statuses, parts_snapshot, warnings, error, meta)
         };
+        let (
+            note_count,
+            selected_count,
+            _measure_count,
+            input_nt,
+            input_dots,
+            input_rest,
+            note_input_on,
+            active_staff,
+            has_clipboard,
+            _page_index,
+            _page_count,
+            _view_zoom,
+        ) = meta;
+        let mode = self.mode.get();
+        let file_menu_open = self.file_menu_open.get();
         let message = self.message.borrow().clone();
         let weak = cx.weak_entity();
         let state = self.state.clone();
@@ -1050,276 +1098,219 @@ impl Render for ScoreViewPanel {
                 }
             },
         );
-        let row = |children: Vec<gpui::Stateful<gpui::Div>>| {
-            let mut r = div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(tokens.spacing_xs));
-            for c in children {
-                r = r.child(c);
-            }
-            r
+        let sep = || {
+            div()
+                .w(px(1.0))
+                .h(px(18.0))
+                .flex_none()
+                .mx(px(tokens.spacing_xs))
+                .bg(rgb(tokens.border))
         };
-        let row1 = row(vec![
+        let duration_label = match input_nt {
+            NoteType::Whole => "全",
+            NoteType::Half => "2分",
+            NoteType::Quarter => "4分",
+            NoteType::Eighth => "8分",
+            NoteType::Sixteenth => "16分",
+            _ => "音価",
+        };
+
+        // 上部 48px 単一コマンドバー: 新規 / undo・redo / モード / ファイル / 表示。
+        let mode_cell = self.mode.clone();
+        let mode_button = |id: &'static str, label: &'static str, target: ScoreUiMode| {
+            let cell = mode_cell.clone();
+            let weak_mode = weak.clone();
             compact_tool_button(
+                id,
+                label,
+                &tokens,
+                mode == target,
+                move |_ev, _window, cx| {
+                    cell.set(target);
+                    let _ = weak_mode.update(cx, |_, cx| cx.notify());
+                },
+            )
+        };
+        let new_group = div()
+            .flex()
+            .flex_none()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .h(px(34.0))
+            .p(px(2.0))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.background))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(
+                div()
+                    .px(px(tokens.spacing_xs))
+                    .font(ui_font_weight(500.0))
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("新規"),
+            )
+            .child(compact_tool_button(
                 "score-new",
-                "新規(4小節)",
+                "4小節",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.reset_new_score()),
-            ),
-            compact_tool_button(
+            ))
+            .child(compact_tool_button(
                 "score-new8",
-                "新規8小節",
+                "8小節",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.reset_new_score_with_measures(8)),
-            ),
-            compact_tool_button(
+            ))
+            .child(compact_tool_button(
                 "score-new16",
-                "新規16小節",
+                "16小節",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.reset_new_score_with_measures(16)),
-            ),
-            compact_tool_button(
-                "score-add-note",
-                "音符追加",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.insert_at_cursor()),
-            ),
-            compact_tool_button(
-                "score-add-rest",
-                "休符追加",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| {
-                    score.set_input_rest(true);
-                    let r = score.insert_at_cursor();
-                    score.set_input_rest(false);
-                    r
-                }),
-            ),
-            compact_tool_button(
-                "score-delete",
-                "削除",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.delete_selected()),
-            ),
-            compact_tool_button(
-                "score-prev",
-                "選択←",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.select_step(-1)),
-            ),
-            compact_tool_button(
-                "score-next",
-                "選択→",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.select_step(1)),
-            ),
-            compact_tool_button(
-                "score-undo",
-                "元に戻す",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.undo()),
-            ),
-            compact_tool_button(
-                "score-redo",
-                "やり直し",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.redo()),
-            ),
-        ]);
-        let row2 = row(vec![
-            compact_tool_button(
-                "dur-whole",
-                "全",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score
-                    .set_input_duration(NoteType::Whole, 0)),
-            ),
-            compact_tool_button(
-                "dur-half",
-                "2分",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score
-                    .set_input_duration(NoteType::Half, 0)),
-            ),
-            compact_tool_button(
-                "dur-quarter",
-                "4分",
-                &tokens,
-                true,
-                score_click!(state, weak, |score| score
-                    .set_input_duration(NoteType::Quarter, 0)),
-            ),
-            compact_tool_button(
-                "dur-eighth",
-                "8分",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score
-                    .set_input_duration(NoteType::Eighth, 0)),
-            ),
-            compact_tool_button(
-                "dur-sixteenth",
-                "16分",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score
-                    .set_input_duration(NoteType::Sixteenth, 0)),
-            ),
-            compact_tool_button(
-                "part-add",
-                "パート追加",
-                &tokens,
-                false,
-                command_click!(state, weak, "score.add_part"),
-            ),
-            compact_tool_button(
-                "part-remove",
-                "パート削除",
-                &tokens,
-                false,
-                command_click!(state, weak, "score.remove_part"),
-            ),
-            compact_tool_button(
-                "part-next",
-                "次パート",
-                &tokens,
-                false,
-                command_click!(state, weak, "score.next_part"),
-            ),
-            compact_tool_button(
-                "staff-1",
-                "上段",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.set_active_staff(1)),
-            ),
-            compact_tool_button(
-                "staff-2",
-                "下段",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.set_active_staff(2)),
-            ),
-            compact_tool_button(
-                "rest-toggle",
-                "休符切替",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| {
-                    let next = !score.input_is_rest();
-                    score.set_input_rest(next);
-                }),
-            ),
-        ]);
-        let row3 = row(vec![
-            compact_tool_button(
-                "pitch-c4",
-                "C4",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.insert_pitch(Step::C, 4, None)),
-            ),
-            compact_tool_button(
-                "pitch-d4",
-                "D4",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.insert_pitch(Step::D, 4, None)),
-            ),
-            compact_tool_button(
-                "pitch-e4",
-                "E4",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.insert_pitch(Step::E, 4, None)),
-            ),
-            compact_tool_button(
-                "pitch-f4",
-                "F4",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.insert_pitch(Step::F, 4, None)),
-            ),
-            compact_tool_button(
-                "pitch-g4",
-                "G4",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.insert_pitch(Step::G, 4, None)),
-            ),
-            compact_tool_button(
-                "pitch-a4",
-                "A4",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.insert_pitch(Step::A, 4, None)),
-            ),
-            compact_tool_button(
-                "pitch-b4",
-                "B4",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.insert_pitch(Step::B, 4, None)),
-            ),
-            compact_tool_button(
-                "pitch-fs4",
-                "F#4",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.insert_pitch(
-                    Step::F,
-                    4,
-                    Some(Accidental::Sharp)
-                )),
-            ),
-        ]);
-        let row4 = row(vec![
-            compact_tool_button(
-                "lyric-begin",
-                "歌詞入力開始",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.begin_lyric_input(None)),
-            ),
-            compact_tool_button(
-                "xml-export",
-                "MusicXMLを保存",
-                &tokens,
-                false,
-                save_file_click!(
-                    state,
-                    weak,
-                    self.message.clone(),
-                    "score.musicxml",
-                    |s: &mut ShellState, p: &std::path::Path| {
-                        let score = s
-                            .score_state_mut()
-                            .ok_or_else(|| "譜面コンテナ未初期化".to_string())?;
-                        let bytes = score.export_musicxml().len();
-                        score.export_musicxml_file(p)?;
-                        Ok(format!(
-                            "MusicXMLを保存しました ({bytes} bytes): {}",
-                            p.display()
-                        ))
-                    }
-                ),
-            ),
-            compact_tool_button(
+            ));
+        let mode_group = div()
+            .flex()
+            .flex_none()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .h(px(34.0))
+            .p(px(2.0))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.background))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(mode_button("score-mode-input", "入力", ScoreUiMode::Input))
+            .child(mode_button("score-mode-edit", "編集", ScoreUiMode::Edit))
+            .child(mode_button("score-mode-part", "パート", ScoreUiMode::Part));
+        let file_cell = self.file_menu_open.clone();
+        let untiled_file_button = compact_tool_button(
+            "score-file-menu",
+            if file_menu_open {
+                "ファイル ▴"
+            } else {
+                "ファイル ▾"
+            },
+            &tokens,
+            file_menu_open,
+            {
+                let cell = file_cell.clone();
+                let weak_file = weak.clone();
+                move |_ev, _window, cx| {
+                    cell.set(!cell.get());
+                    let _ = weak_file.update(cx, |_, cx| cx.notify());
+                }
+            },
+        );
+        let command_bar = div()
+            .w_full()
+            .min_h(px(48.0))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(tokens.spacing_sm))
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_xs))
+            .bg(rgb(tokens.surface))
+            .border_b_1()
+            .border_color(rgb(tokens.border))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .min_w(px(0.0))
+                    .child(new_group)
+                    .child(sep())
+                    .child(compact_icon_tool_button(
+                        "score-undo",
+                        IconKind::Undo,
+                        "元に戻す",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.undo()),
+                    ))
+                    .child(compact_icon_tool_button(
+                        "score-redo",
+                        IconKind::Redo,
+                        "やり直し",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.redo()),
+                    ))
+                    .child(sep())
+                    .child(mode_group),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(untiled_file_button)
+                    .child(sep())
+                    .child(compact_tool_button(
+                        "score-prev-page",
+                        "前ページ",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.prev_page()),
+                    ))
+                    .child(compact_tool_button(
+                        "score-next-page",
+                        "次ページ",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.next_page()),
+                    ))
+                    .child(compact_tool_button(
+                        "score-follow",
+                        "追従",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.follow_playback_cursor()),
+                    ))
+                    .child(compact_tool_button(
+                        "score-zoom-out",
+                        "−",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.zoom_view_by(0.8)),
+                    ))
+                    .child(compact_tool_button(
+                        "score-zoom-in",
+                        "＋",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.zoom_view_by(1.25)),
+                    )),
+            );
+
+        // ファイルポップオーバー（ファイルボタンで開閉。既存 ID を維持）。
+        let file_strip = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens.spacing_xs))
+            .px(px(tokens.spacing_md))
+            .py(px(tokens.spacing_xs))
+            .bg(rgb(tokens.surface_alt))
+            .border_b_1()
+            .border_color(rgb(tokens.border))
+            .child(text_label("ファイル", &tokens, TextKind::Muted))
+            .child(compact_tool_button(
                 "xml-import",
                 "MusicXMLを開く",
                 &tokens,
@@ -1343,23 +1334,32 @@ impl Render for ScoreViewPanel {
                         ))
                     }
                 ),
-            ),
-            compact_tool_button(
-                "score-project-save",
-                "プロジェクト保存",
+            ))
+            .child(compact_tool_button(
+                "xml-export",
+                "MusicXMLを保存",
                 &tokens,
                 false,
                 save_file_click!(
                     state,
                     weak,
                     self.message.clone(),
-                    "untitled.kssproj",
-                    |s: &mut ShellState, p: &std::path::Path| s
-                        .save_project_file(p)
-                        .map(|_| format!("プロジェクトを保存しました: {}", p.display()))
+                    "score.musicxml",
+                    |s: &mut ShellState, p: &std::path::Path| {
+                        let score = s
+                            .score_state_mut()
+                            .ok_or_else(|| "譜面コンテナ未初期化".to_string())?;
+                        let bytes = score.export_musicxml().len();
+                        score.export_musicxml_file(p)?;
+                        Ok(format!(
+                            "MusicXMLを保存しました ({bytes} bytes): {}",
+                            p.display()
+                        ))
+                    }
                 ),
-            ),
-            compact_tool_button(
+            ))
+            .child(sep())
+            .child(compact_tool_button(
                 "score-project-open",
                 "プロジェクトを開く",
                 &tokens,
@@ -1373,99 +1373,38 @@ impl Render for ScoreViewPanel {
                         .load_project_file(p)
                         .map(|r| r.summary())
                 ),
-            ),
-        ]);
-        let row5 = row(vec![
-            compact_tool_button(
-                "score-prev-page",
-                "前ページ",
+            ))
+            .child(compact_tool_button(
+                "score-project-save",
+                "プロジェクトを保存",
                 &tokens,
                 false,
-                score_click!(state, weak, |score| score.prev_page()),
-            ),
-            compact_tool_button(
-                "score-next-page",
-                "次ページ",
+                save_file_click!(
+                    state,
+                    weak,
+                    self.message.clone(),
+                    "untitled.kssproj",
+                    |s: &mut ShellState, p: &std::path::Path| s
+                        .save_project_file(p)
+                        .map(|_| format!("プロジェクトを保存しました: {}", p.display()))
+                ),
+            ))
+            .child(div().flex_1().min_w(px(8.0)))
+            .child(text_label(
+                "「ファイル」を再クリックで閉じる",
                 &tokens,
-                false,
-                score_click!(state, weak, |score| score.next_page()),
-            ),
-            compact_tool_button(
-                "score-follow",
-                "再生追従",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.follow_playback_cursor()),
-            ),
-            compact_tool_button(
-                "score-add-measure",
-                "小節追加",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.add_measure()),
-            ),
-            compact_tool_button(
-                "score-remove-measure",
-                "小節削除",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.remove_selected_measure()),
-            ),
-            compact_tool_button(
-                "score-copy",
-                "コピー",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.copy_selected()),
-            ),
-            compact_tool_button(
-                "score-paste",
-                "貼付け",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.paste_at_cursor()),
-            ),
-            compact_tool_button(
-                "score-nudge-left",
-                "←移動",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| {
-                    score.nudge_selected_offset(-(kss_core::PPQ / 4))
-                }),
-            ),
-            compact_tool_button(
-                "score-nudge-right",
-                "→移動",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| {
-                    score.nudge_selected_offset(kss_core::PPQ / 4)
-                }),
-            ),
-            compact_tool_button(
-                "score-zoom-in",
-                "拡大",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.zoom_view_by(1.25)),
-            ),
-            compact_tool_button(
-                "score-zoom-out",
-                "縮小",
-                &tokens,
-                false,
-                score_click!(state, weak, |score| score.zoom_view_by(0.8)),
-            ),
-        ]);
-        let note_input_on = self
-            .state
-            .borrow()
-            .score_state()
-            .map(|s| s.note_input_mode())
-            .unwrap_or(false);
-        let row6 = row(vec![
-            compact_tool_button(
+                TextKind::Muted,
+            ));
+
+        // 入力モードの楽譜直下ドック。現行の入力状態を選択状態で可視化する。
+        let input_dock_row1 = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens.spacing_xs))
+            .child(compact_tool_button(
                 "score-note-input-mode",
                 if note_input_on {
                     "音符入力 ON"
@@ -1475,61 +1414,411 @@ impl Render for ScoreViewPanel {
                 &tokens,
                 note_input_on,
                 score_click!(state, weak, |score| score.toggle_note_input_mode()),
-            ),
-            compact_tool_button(
-                "score-toggle-dot",
-                "付点切替",
+            ))
+            .child(sep())
+            .child(compact_tool_button(
+                "dur-whole",
+                "全",
                 &tokens,
-                false,
+                input_nt == NoteType::Whole,
+                score_click!(state, weak, |score| score
+                    .set_input_duration(NoteType::Whole, 0)),
+            ))
+            .child(compact_tool_button(
+                "dur-half",
+                "2分",
+                &tokens,
+                input_nt == NoteType::Half,
+                score_click!(state, weak, |score| score
+                    .set_input_duration(NoteType::Half, 0)),
+            ))
+            .child(compact_tool_button(
+                "dur-quarter",
+                "4分",
+                &tokens,
+                input_nt == NoteType::Quarter,
+                score_click!(state, weak, |score| score
+                    .set_input_duration(NoteType::Quarter, 0)),
+            ))
+            .child(compact_tool_button(
+                "dur-eighth",
+                "8分",
+                &tokens,
+                input_nt == NoteType::Eighth,
+                score_click!(state, weak, |score| score
+                    .set_input_duration(NoteType::Eighth, 0)),
+            ))
+            .child(compact_tool_button(
+                "dur-sixteenth",
+                "16分",
+                &tokens,
+                input_nt == NoteType::Sixteenth,
+                score_click!(state, weak, |score| score
+                    .set_input_duration(NoteType::Sixteenth, 0)),
+            ))
+            .child(compact_tool_button(
+                "score-toggle-dot",
+                "付点",
+                &tokens,
+                input_dots > 0,
                 score_click!(state, weak, |score| {
                     let (t, d) = score.input_duration();
                     score.set_input_duration(t, if d == 0 { 1 } else { 0 })
                 }),
-            ),
-            compact_tool_button(
+            ))
+            .child(compact_tool_button(
+                "rest-toggle",
+                "休符",
+                &tokens,
+                input_rest,
+                score_click!(state, weak, |score| {
+                    let next = !score.input_is_rest();
+                    score.set_input_rest(next);
+                }),
+            ))
+            .child(div().flex_1().min_w(px(8.0)))
+            .child(tool_button(
+                "score-add-note",
+                "音符追加",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.insert_at_cursor()),
+            ))
+            .child(tool_button(
+                "score-add-rest",
+                "休符追加",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| {
+                    score.set_input_rest(true);
+                    let r = score.insert_at_cursor();
+                    score.set_input_rest(false);
+                    r
+                }),
+            ));
+        let input_dock_row2 = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens.spacing_xs))
+            .child(text_label("音名", &tokens, TextKind::Muted))
+            .child(compact_tool_button(
+                "pitch-c4",
+                "C",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.insert_pitch(Step::C, 4, None)),
+            ))
+            .child(compact_tool_button(
+                "pitch-d4",
+                "D",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.insert_pitch(Step::D, 4, None)),
+            ))
+            .child(compact_tool_button(
+                "pitch-e4",
+                "E",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.insert_pitch(Step::E, 4, None)),
+            ))
+            .child(compact_tool_button(
+                "pitch-f4",
+                "F",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.insert_pitch(Step::F, 4, None)),
+            ))
+            .child(compact_tool_button(
+                "pitch-g4",
+                "G",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.insert_pitch(Step::G, 4, None)),
+            ))
+            .child(compact_tool_button(
+                "pitch-a4",
+                "A",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.insert_pitch(Step::A, 4, None)),
+            ))
+            .child(compact_tool_button(
+                "pitch-b4",
+                "B",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.insert_pitch(Step::B, 4, None)),
+            ))
+            .child(compact_tool_button(
+                "pitch-fs4",
+                "F♯",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.insert_pitch(
+                    Step::F,
+                    4,
+                    Some(Accidental::Sharp)
+                )),
+            ))
+            .child(sep())
+            .child(compact_tool_button(
                 "score-toggle-tie",
                 "タイ",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.toggle_tie_selected()),
-            ),
-            compact_tool_button(
+            ))
+            .child(compact_tool_button(
                 "score-toggle-slur",
                 "スラー",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.toggle_slur_selected()),
-            ),
-            compact_tool_button(
+            ))
+            .child(compact_tool_button(
+                "lyric-begin",
+                "歌詞入力",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.begin_lyric_input(None)),
+            ))
+            .child(div().flex_1().min_w(px(8.0)))
+            .child(
+                div()
+                    .font(ui_font_weight(500.0))
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(if note_input_on {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    }))
+                    .child(format!(
+                        "{} · {}{} · {}",
+                        if note_input_on {
+                            "入力 ON"
+                        } else {
+                            "入力 OFF"
+                        },
+                        duration_label,
+                        if input_dots > 0 { "・付点" } else { "" },
+                        if input_rest { "休符" } else { "音符" }
+                    )),
+            );
+        let input_dock = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .px(px(tokens.spacing_md))
+            .pb(px(tokens.spacing_sm))
+            .pt(px(tokens.spacing_xs))
+            .bg(rgb(tokens.surface))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(px(tokens.spacing_md))
+                    .py(px(tokens.spacing_sm))
+                    .rounded(px(tokens.radius_panel))
+                    .bg(rgb(tokens.surface_alt))
+                    .border_1()
+                    .border_color(rgb(tokens.border))
+                    .child(input_dock_row1)
+                    .child(input_dock_row2),
+            );
+
+        // 編集モードの文脈バー。選択数に応じて内容と無効状態を切り替える。
+        let selection_chip = div()
+            .h(px(dimensions::TOGGLE_HEIGHT))
+            .px(px(tokens.spacing_sm))
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded(px(tokens.radius))
+            .bg(rgb(if selected_count > 0 {
+                tokens.accent_soft
+            } else {
+                tokens.surface_alt
+            }))
+            .border_1()
+            .border_color(rgb(if selected_count > 0 {
+                tokens.accent
+            } else {
+                tokens.border
+            }))
+            .font(ui_font_weight(600.0))
+            .text_size(px(tokens.font_size_sm))
+            .text_color(rgb(if selected_count > 0 {
+                tokens.accent
+            } else {
+                tokens.text_muted
+            }))
+            .child(if selected_count > 0 {
+                format!("{selected_count}音選択")
+            } else {
+                "選択なし".to_string()
+            });
+        let edit_hint = if selected_count > 0 {
+            "コピー・貼付け・移動・音高・タイ・スラーを編集できます"
+        } else {
+            "音符をクリック / ドラッグで選択（Shift+クリックで追加）"
+        };
+        let no_sel = selected_count == 0;
+        let no_clip = !has_clipboard;
+        let edit_dock_row1 = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(tokens.spacing_sm))
+            .child(selection_chip)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .font(ui_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child(edit_hint),
+            );
+        let edit_dock_row2 = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens.spacing_xs))
+            .child(compact_tool_button_disabled(
+                "score-copy",
+                "コピー",
+                &tokens,
+                no_sel,
+                score_click!(state, weak, |score| score.copy_selected()),
+            ))
+            .child(compact_tool_button_disabled(
+                "score-paste",
+                "貼付け",
+                &tokens,
+                no_clip,
+                score_click!(state, weak, |score| score.paste_at_cursor()),
+            ))
+            .child(compact_tool_button_disabled(
+                "score-delete",
+                "削除",
+                &tokens,
+                no_sel,
+                score_click!(state, weak, |score| score.delete_selected()),
+            ))
+            .child(sep())
+            .child(compact_tool_button_disabled(
+                "score-nudge-left",
+                "←移動",
+                &tokens,
+                no_sel,
+                score_click!(state, weak, |score| {
+                    score.nudge_selected_offset(-(kss_core::PPQ / 4))
+                }),
+            ))
+            .child(compact_tool_button_disabled(
+                "score-nudge-right",
+                "→移動",
+                &tokens,
+                no_sel,
+                score_click!(state, weak, |score| {
+                    score.nudge_selected_offset(kss_core::PPQ / 4)
+                }),
+            ))
+            .child(compact_tool_button_disabled(
                 "score-pitch-up",
                 "音高↑",
                 &tokens,
-                false,
+                no_sel,
                 score_click!(state, weak, |score| score.nudge_selected_pitch_steps(1)),
-            ),
-            compact_tool_button(
+            ))
+            .child(compact_tool_button_disabled(
                 "score-pitch-down",
                 "音高↓",
                 &tokens,
-                false,
+                no_sel,
                 score_click!(state, weak, |score| score.nudge_selected_pitch_steps(-1)),
-            ),
-            compact_tool_button(
-                "score-part-up",
-                "パート上へ",
+            ))
+            .child(compact_tool_button_disabled(
+                "score-toggle-tie",
+                "タイ",
+                &tokens,
+                no_sel,
+                score_click!(state, weak, |score| score.toggle_tie_selected()),
+            ))
+            .child(compact_tool_button_disabled(
+                "score-toggle-slur",
+                "スラー",
+                &tokens,
+                no_sel,
+                score_click!(state, weak, |score| score.toggle_slur_selected()),
+            ))
+            .child(sep())
+            .child(compact_tool_button(
+                "score-prev",
+                "選択←",
                 &tokens,
                 false,
-                command_click!(state, weak, "score.move_part_up"),
-            ),
-            compact_tool_button(
-                "score-part-down",
-                "パート下へ",
+                score_click!(state, weak, |score| score.select_step(-1)),
+            ))
+            .child(compact_tool_button(
+                "score-next",
+                "選択→",
                 &tokens,
                 false,
-                command_click!(state, weak, "score.move_part_down"),
-            ),
-        ]);
-        // パート一覧（クリックで選択し、名前・略称欄へ反映する）。
+                score_click!(state, weak, |score| score.select_step(1)),
+            ))
+            .child(sep())
+            .child(compact_tool_button(
+                "score-add-measure",
+                "小節追加",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.add_measure()),
+            ))
+            .child(compact_tool_button(
+                "score-remove-measure",
+                "小節削除",
+                &tokens,
+                false,
+                score_click!(state, weak, |score| score.remove_selected_measure()),
+            ));
+        let edit_dock = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .px(px(tokens.spacing_md))
+            .pb(px(tokens.spacing_sm))
+            .pt(px(tokens.spacing_xs))
+            .bg(rgb(tokens.surface))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(px(tokens.spacing_md))
+                    .py(px(tokens.spacing_sm))
+                    .rounded(px(tokens.radius_panel))
+                    .bg(rgb(tokens.surface_alt))
+                    .border_1()
+                    .border_color(rgb(tokens.border))
+                    .child(edit_dock_row1)
+                    .child(edit_dock_row2),
+            );
+
+        // パート一覧（クリックで選択し、名前・略称欄へ反映する）。パートモードでのみ表示。
         let mut part_rows = div().flex().flex_col().gap(px(tokens.spacing_xs));
         for (idx, (pid, pname, pabbr, nstaff, is_active)) in parts_snapshot.iter().enumerate() {
             let pid = *pid;
@@ -1540,26 +1829,26 @@ impl Render for ScoreViewPanel {
             } else {
                 format!("{}. {} / {}", idx + 1, pname, pabbr)
             };
-            let sub_label = if pabbr.is_empty() {
-                format!("{} スタッフ", nstaff)
-            } else {
-                format!("{} · {} スタッフ", pabbr, nstaff)
-            };
+            let sub_label = format!("{} スタッフ", nstaff);
             let bg = if *is_active {
                 tokens.accent_soft
             } else {
                 tokens.surface
             };
-            let fg = if *is_active {
+            let border = if *is_active {
                 tokens.accent
             } else {
-                tokens.text
+                tokens.border
             };
-            let border = tokens.border;
             let st = state.clone();
             let wk = weak.clone();
             let name_in = self.part_name_input.clone();
             let abbr_in = self.part_abbr_input.clone();
+            let row_bg = if *is_active {
+                tokens.accent_soft
+            } else {
+                tokens.surface
+            };
             part_rows = part_rows.child(
                 div()
                     .id(("score-part-row", idx))
@@ -1568,18 +1857,27 @@ impl Render for ScoreViewPanel {
                     .cursor_pointer()
                     .focusable()
                     .w_full()
+                    .min_h(px(40.0))
                     .px(px(tokens.spacing_sm))
                     .py(px(tokens.spacing_xs))
                     .flex()
                     .flex_col()
+                    .justify_center()
                     .items_start()
-                    .gap(px(1.0))
+                    .gap(px(2.0))
                     .rounded(px(tokens.radius))
                     .bg(rgb(bg))
                     .border_1()
                     .border_color(rgb(border))
+                    .hover(move |style| {
+                        style.bg(rgb(if *is_active {
+                            row_bg
+                        } else {
+                            mix_color(tokens.accent_soft, tokens.surface, 0.45)
+                        }))
+                    })
                     .focus_visible(move |style| style.border_2().border_color(rgb(tokens.focus)))
-                    .text_color(rgb(fg))
+                    .text_color(rgb(tokens.text))
                     .on_click(move |_ev, window, cx| {
                         {
                             let mut guard = st.borrow_mut();
@@ -1595,14 +1893,14 @@ impl Render for ScoreViewPanel {
                     .child(
                         div()
                             .font(ui_font_weight(if *is_active { 600.0 } else { 500.0 }))
-                            .text_size(px(tokens.font_size))
-                            .line_height(relative(1.1))
+                            .text_size(px(tokens.font_size_sm))
+                            .line_height(relative(1.15))
                             .child(label),
                     )
                     .child(
                         div()
                             .font(mono_font())
-                            .text_size(px(11.0))
+                            .text_size(px(tokens.font_size_sm))
                             .line_height(relative(1.0))
                             .text_color(rgb(if *is_active {
                                 tokens.accent
@@ -1666,28 +1964,60 @@ impl Render for ScoreViewPanel {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(3.0))
                     .child(text_label("パート名", &tokens, TextKind::Muted))
                     .child(Input::new(&self.part_name_input).w(px(164.0)))
+                    .child(text_label("略称", &tokens, TextKind::Muted))
                     .child(Input::new(&self.part_abbr_input).w(px(164.0)))
-                    .child(div().flex().justify_end().child(compact_tool_button(
-                        "score-apply-part-name",
-                        "名前適用",
-                        &tokens,
-                        false,
-                        apply_part_name,
-                    ))),
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .child(tool_button(
+                                "score-apply-part-name",
+                                "適用",
+                                &tokens,
+                                false,
+                                apply_part_name,
+                            )),
+                    ),
             )
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(3.0))
                     .child(text_label("歌詞", &tokens, TextKind::Muted))
                     .child(Input::new(&self.lyric_input).w(px(164.0))),
             );
-        // A Quiet Console Score: 左に 196px パートレール、上に 58px 音符パレット（5 行ツールバー）。
+        let staff_group = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .h(px(34.0))
+            .p(px(2.0))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.background))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(compact_tool_button(
+                "staff-1",
+                "上段",
+                &tokens,
+                active_staff == 1,
+                score_click!(state, weak, |score| score.set_active_staff(1)),
+            ))
+            .child(compact_tool_button(
+                "staff-2",
+                "下段",
+                &tokens,
+                active_staff == 2,
+                score_click!(state, weak, |score| score.set_active_staff(2)),
+            ));
         let part_rail = div()
             .w(px(dimensions::SCORE_PART_RAIL_WIDTH))
             .h_full()
@@ -1700,46 +2030,213 @@ impl Render for ScoreViewPanel {
             .border_r_1()
             .border_color(rgb(tokens.border))
             .overflow_hidden()
-            .child(text_label("パート", &tokens, TextKind::Muted))
             .child(
                 div()
                     .w_full()
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(text_label("パート", &tokens, TextKind::Muted))
+                    .child(
+                        div()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(format!("{}", parts_snapshot.len())),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
                     .gap(px(tokens.spacing_xs))
+                    .child(compact_tool_button(
+                        "part-add",
+                        "パート追加",
+                        &tokens,
+                        false,
+                        command_click!(state, weak, "score.add_part"),
+                    ))
+                    .child(compact_tool_button(
+                        "part-remove",
+                        "パート削除",
+                        &tokens,
+                        false,
+                        command_click!(state, weak, "score.remove_part"),
+                    )),
+            )
+            .child(
+                div()
+                    .id("score-part-list")
+                    .w_full()
+                    .max_h(px(156.0))
+                    .overflow_y_scroll()
                     .child(part_rows),
             )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(compact_tool_button(
+                        "score-part-up",
+                        "上へ",
+                        &tokens,
+                        false,
+                        command_click!(state, weak, "score.move_part_up"),
+                    ))
+                    .child(compact_tool_button(
+                        "score-part-down",
+                        "下へ",
+                        &tokens,
+                        false,
+                        command_click!(state, weak, "score.move_part_down"),
+                    ))
+                    .child(compact_tool_button(
+                        "part-next",
+                        "次パート",
+                        &tokens,
+                        false,
+                        command_click!(state, weak, "score.next_part"),
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(staff_group),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(compact_tool_button(
+                        "score-add-measure",
+                        "小節追加",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.add_measure()),
+                    ))
+                    .child(compact_tool_button(
+                        "score-remove-measure",
+                        "小節削除",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.remove_selected_measure()),
+                    )),
+            )
+            .child(div().w_full().h(px(1.0)).bg(rgb(tokens.border)))
             .child(part_editor);
-        let note_palette = div()
+
+        // 空譜面の非侵襲ヒント（キャンバスの上に置き、入力を妨げない）。
+        let empty_hint_card = div()
             .w_full()
-            .h(px(dimensions::NOTE_PALETTE_HEIGHT))
+            .flex_none()
             .px(px(tokens.spacing_md))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_start()
-            .gap(px(tokens.spacing_lg))
-            .bg(rgb(tokens.surface))
-            .border_b_1()
-            .border_color(rgb(tokens.border))
-            .overflow_hidden()
-            .child(row2)
-            .child(row3);
+            .pt(px(tokens.spacing_sm))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_md))
+                    .px(px(tokens.spacing_md))
+                    .py(px(tokens.spacing_sm))
+                    .rounded(px(tokens.radius_panel))
+                    .bg(rgb(tokens.surface_alt))
+                    .border_1()
+                    .border_color(rgb(tokens.border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .font(ui_font_weight(600.0))
+                                    .text_size(px(tokens.font_size))
+                                    .text_color(rgb(tokens.text))
+                                    .child("最初の音符を置いてみましょう"),
+                            )
+                            .child(
+                                div()
+                                    .font(ui_font())
+                                    .text_size(px(tokens.font_size_sm))
+                                    .text_color(rgb(tokens.text_muted))
+                                    .child(
+                                        "n 音符入力 · a–g 音名 · r 休符 · 1–6 音価 · クリックで選択",
+                                    ),
+                            ),
+                    )
+                    .child(tool_button(
+                        "score-empty-add-note",
+                        "音符を追加",
+                        &tokens,
+                        false,
+                        score_click!(state, weak, |score| score.insert_at_cursor()),
+                    ))
+                    .child(tool_button(
+                        "score-empty-xml-open",
+                        "MusicXMLを開く",
+                        &tokens,
+                        false,
+                        open_file_click!(
+                            state,
+                            weak,
+                            self.message.clone(),
+                            "MusicXMLファイルを開く",
+                            |s: &mut ShellState, p: &std::path::Path| {
+                                let score = s
+                                    .score_state_mut()
+                                    .ok_or_else(|| "譜面コンテナ未初期化".to_string())?;
+                                let report = score.import_musicxml_file(p)?;
+                                let notes = score.score().note_count();
+                                Ok(format!(
+                                    "MusicXMLを開きました: {}（{} 音符、未対応 {} 件）",
+                                    p.display(),
+                                    notes,
+                                    report.unsupported_elements.len()
+                                ))
+                            }
+                        ),
+                    )),
+            );
+
         let mut status_strip = div()
             .w_full()
+            .flex_none()
             .px(px(tokens.spacing_md))
             .py(px(tokens.spacing_xs))
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(tokens.spacing_sm));
+            .gap(px(tokens.spacing_sm))
+            .font(ui_font())
+            .text_size(px(tokens.font_size_sm))
+            .text_color(rgb(tokens.text_muted));
         for line in statuses {
-            status_strip = status_strip.child(text_label(line, &tokens, TextKind::Body));
+            status_strip = status_strip.child(text_label(line, &tokens, TextKind::Muted));
         }
         if !message.is_empty() {
             status_strip = status_strip.child(text_label(message, &tokens, TextKind::Muted));
         }
+        let show_empty_hint = note_count == 0 && error.is_none();
         div()
             .id("score-view-panel")
             .track_focus(&self.focus_handle)
@@ -1822,22 +2319,8 @@ impl Render for ScoreViewPanel {
                         .child(banner(BannerKind::Danger, e, &tokens)),
                 )
             })
-            .child(
-                div()
-                    .w_full()
-                    .px(px(tokens.spacing_md))
-                    .py(px(tokens.spacing_xs))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .border_b_1()
-                    .border_color(rgb(tokens.border))
-                    .child(row1)
-                    .child(row4)
-                    .child(row5)
-                    .child(row6),
-            )
-            .child(note_palette)
+            .child(command_bar)
+            .when(file_menu_open, |this| this.child(file_strip))
             .child(status_strip)
             .child(
                 div()
@@ -1848,134 +2331,155 @@ impl Render for ScoreViewPanel {
                     .flex()
                     .flex_row()
                     .items_stretch()
-                    .child(part_rail)
+                    .when(mode == ScoreUiMode::Part, |this| this.child(part_rail))
                     .child(
                         div()
                             .flex_1()
                             .h_full()
                             .min_w(px(0.0))
-                            .bg(rgb(tokens.surface))
-                            .on_mouse_down(gpui::MouseButton::Left, {
-                                let state = state.clone();
-                                let weak = weak.clone();
-                                let bounds = self.canvas_bounds.clone();
-                                let dragging = self.dragging.clone();
-                                let rect_drag = self.rect_drag.clone();
-                                move |event: &gpui::MouseDownEvent,
-                                      _window: &mut Window,
-                                      cx: &mut App| {
-                                    let wx = (event.position.x / px(1.0)) as f64;
-                                    let wy = (event.position.y / px(1.0)) as f64;
-                                    if let Some((x, y)) = score_page_point(&state, &bounds, wx, wy)
-                                    {
-                                        let extend = event.modifiers.shift;
-                                        let hit = {
-                                            let mut guard = state.borrow_mut();
-                                            guard
-                                                .score_state_mut()
-                                                .and_then(|s| {
-                                                    s.select_at_page_point_extended(x, y, extend)
-                                                        .ok()
-                                                })
-                                                .flatten()
-                                        };
-                                        *dragging.borrow_mut() = hit.is_some();
-                                        // 空き場所でのドラッグ開始は矩形選択として記録する。
-                                        *rect_drag.borrow_mut() =
-                                            if hit.is_some() { None } else { Some((x, y)) };
-                                    }
-                                    let _ = weak.update(cx, |_, cx| cx.notify());
-                                }
-                            })
-                            .on_mouse_move({
-                                let state = state.clone();
-                                let weak = weak.clone();
-                                let bounds = self.canvas_bounds.clone();
-                                let dragging = self.dragging.clone();
-                                let rect_drag = self.rect_drag.clone();
-                                move |event: &gpui::MouseMoveEvent,
-                                      _window: &mut Window,
-                                      cx: &mut App| {
-                                    if !event.dragging() {
-                                        return;
-                                    }
-                                    let wx = (event.position.x / px(1.0)) as f64;
-                                    let wy = (event.position.y / px(1.0)) as f64;
-                                    // 矩形選択中は矩形内の音符を選択する。
-                                    if let Some((sx, sy)) = *rect_drag.borrow() {
-                                        if let Some((x, y)) =
-                                            score_page_point(&state, &bounds, wx, wy)
-                                        {
-                                            let mut guard = state.borrow_mut();
-                                            if let Some(score) = guard.score_state_mut() {
-                                                score.select_notes_in_page_rect(sx, sy, x, y);
+                            .flex()
+                            .flex_col()
+                            .when(show_empty_hint, |this| this.child(empty_hint_card))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h(px(120.0))
+                                    .min_w(px(0.0))
+                                    .bg(rgb(tokens.surface))
+                                    .on_mouse_down(gpui::MouseButton::Left, {
+                                        let state = state.clone();
+                                        let weak = weak.clone();
+                                        let bounds = self.canvas_bounds.clone();
+                                        let dragging = self.dragging.clone();
+                                        let rect_drag = self.rect_drag.clone();
+                                        move |event: &gpui::MouseDownEvent,
+                                              _window: &mut Window,
+                                              cx: &mut App| {
+                                            let wx = (event.position.x / px(1.0)) as f64;
+                                            let wy = (event.position.y / px(1.0)) as f64;
+                                            if let Some((x, y)) =
+                                                score_page_point(&state, &bounds, wx, wy)
+                                            {
+                                                let extend = event.modifiers.shift;
+                                                let hit = {
+                                                    let mut guard = state.borrow_mut();
+                                                    guard
+                                                        .score_state_mut()
+                                                        .and_then(|s| {
+                                                            s.select_at_page_point_extended(
+                                                                x, y, extend,
+                                                            )
+                                                            .ok()
+                                                        })
+                                                        .flatten()
+                                                };
+                                                *dragging.borrow_mut() = hit.is_some();
+                                                // 空き場所でのドラッグ開始は矩形選択として記録する。
+                                                *rect_drag.borrow_mut() =
+                                                    if hit.is_some() { None } else { Some((x, y)) };
                                             }
+                                            let _ = weak.update(cx, |_, cx| cx.notify());
                                         }
-                                        let _ = weak.update(cx, |_, cx| cx.notify());
-                                        return;
-                                    }
-                                    if !*dragging.borrow() {
-                                        return;
-                                    }
-                                    if let Some((x, y)) = score_page_point(&state, &bounds, wx, wy)
-                                    {
-                                        let mut guard = state.borrow_mut();
-                                        if let Some(score) = guard.score_state_mut() {
-                                            let _ = score.drag_selected_to_page_x(x);
-                                            let _ = score.drag_selected_to_page_y(y);
+                                    })
+                                    .on_mouse_move({
+                                        let state = state.clone();
+                                        let weak = weak.clone();
+                                        let bounds = self.canvas_bounds.clone();
+                                        let dragging = self.dragging.clone();
+                                        let rect_drag = self.rect_drag.clone();
+                                        move |event: &gpui::MouseMoveEvent,
+                                              _window: &mut Window,
+                                              cx: &mut App| {
+                                            if !event.dragging() {
+                                                return;
+                                            }
+                                            let wx = (event.position.x / px(1.0)) as f64;
+                                            let wy = (event.position.y / px(1.0)) as f64;
+                                            // 矩形選択中は矩形内の音符を選択する。
+                                            if let Some((sx, sy)) = *rect_drag.borrow() {
+                                                if let Some((x, y)) =
+                                                    score_page_point(&state, &bounds, wx, wy)
+                                                {
+                                                    let mut guard = state.borrow_mut();
+                                                    if let Some(score) = guard.score_state_mut() {
+                                                        score.select_notes_in_page_rect(
+                                                            sx, sy, x, y,
+                                                        );
+                                                    }
+                                                }
+                                                let _ = weak.update(cx, |_, cx| cx.notify());
+                                                return;
+                                            }
+                                            if !*dragging.borrow() {
+                                                return;
+                                            }
+                                            if let Some((x, y)) =
+                                                score_page_point(&state, &bounds, wx, wy)
+                                            {
+                                                let mut guard = state.borrow_mut();
+                                                if let Some(score) = guard.score_state_mut() {
+                                                    let _ = score.drag_selected_to_page_x(x);
+                                                    let _ = score.drag_selected_to_page_y(y);
+                                                }
+                                            }
+                                            let _ = weak.update(cx, |_, cx| cx.notify());
                                         }
-                                    }
-                                    let _ = weak.update(cx, |_, cx| cx.notify());
-                                }
-                            })
-                            .on_mouse_up(gpui::MouseButton::Left, {
-                                let dragging = self.dragging.clone();
-                                let rect_drag = self.rect_drag.clone();
-                                move |_: &gpui::MouseUpEvent, _: &mut Window, _: &mut App| {
-                                    *dragging.borrow_mut() = false;
-                                    *rect_drag.borrow_mut() = None;
-                                }
-                            })
-                            .on_mouse_up_out(gpui::MouseButton::Left, {
-                                let dragging = self.dragging.clone();
-                                let rect_drag = self.rect_drag.clone();
-                                move |_: &gpui::MouseUpEvent, _: &mut Window, _: &mut App| {
-                                    *dragging.borrow_mut() = false;
-                                    *rect_drag.borrow_mut() = None;
-                                }
-                            })
-                            .on_scroll({
-                                let state = state.clone();
-                                let weak = weak.clone();
-                                move |event: &gpui::ScrollEvent,
-                                      _window: &mut Window,
-                                      cx: &mut App| {
-                                    let (dx, dy) = match event.delta {
-                                        gpui::ScrollDelta::Lines(p) => {
-                                            (p.x as f64 * 48.0, p.y as f64 * 48.0)
+                                    })
+                                    .on_mouse_up(gpui::MouseButton::Left, {
+                                        let dragging = self.dragging.clone();
+                                        let rect_drag = self.rect_drag.clone();
+                                        move |_: &gpui::MouseUpEvent,
+                                              _: &mut Window,
+                                              _: &mut App| {
+                                            *dragging.borrow_mut() = false;
+                                            *rect_drag.borrow_mut() = None;
                                         }
-                                        gpui::ScrollDelta::Pixels(p) => {
-                                            ((p.x / px(1.0)) as f64, (p.y / px(1.0)) as f64)
+                                    })
+                                    .on_mouse_up_out(gpui::MouseButton::Left, {
+                                        let dragging = self.dragging.clone();
+                                        let rect_drag = self.rect_drag.clone();
+                                        move |_: &gpui::MouseUpEvent,
+                                              _: &mut Window,
+                                              _: &mut App| {
+                                            *dragging.borrow_mut() = false;
+                                            *rect_drag.borrow_mut() = None;
                                         }
-                                    };
-                                    let (dx, dy) = if event.modifiers.shift {
-                                        (dy, 0.0)
-                                    } else {
-                                        (dx, dy)
-                                    };
-                                    if dx == 0.0 && dy == 0.0 {
-                                        return;
-                                    }
-                                    {
-                                        let mut guard = state.borrow_mut();
-                                        if let Some(score) = guard.score_state_mut() {
-                                            score.scroll_view_by(dx, dy);
+                                    })
+                                    .on_scroll({
+                                        let state = state.clone();
+                                        let weak = weak.clone();
+                                        move |event: &gpui::ScrollEvent,
+                                              _window: &mut Window,
+                                              cx: &mut App| {
+                                            let (dx, dy) = match event.delta {
+                                                gpui::ScrollDelta::Lines(p) => {
+                                                    (p.x as f64 * 48.0, p.y as f64 * 48.0)
+                                                }
+                                                gpui::ScrollDelta::Pixels(p) => {
+                                                    ((p.x / px(1.0)) as f64, (p.y / px(1.0)) as f64)
+                                                }
+                                            };
+                                            let (dx, dy) = if event.modifiers.shift {
+                                                (dy, 0.0)
+                                            } else {
+                                                (dx, dy)
+                                            };
+                                            if dx == 0.0 && dy == 0.0 {
+                                                return;
+                                            }
+                                            {
+                                                let mut guard = state.borrow_mut();
+                                                if let Some(score) = guard.score_state_mut() {
+                                                    score.scroll_view_by(dx, dy);
+                                                }
+                                            }
+                                            let _ = weak.update(cx, |_, cx| cx.notify());
                                         }
-                                    }
-                                    let _ = weak.update(cx, |_, cx| cx.notify());
-                                }
-                            })
-                            .child(score_canvas.size_full()),
+                                    })
+                                    .child(score_canvas.size_full()),
+                            )
+                            .when(mode == ScoreUiMode::Input, |this| this.child(input_dock))
+                            .when(mode == ScoreUiMode::Edit, |this| this.child(edit_dock)),
                     ),
             )
     }
