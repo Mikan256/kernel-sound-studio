@@ -21,7 +21,7 @@ Accepted
 - **gpui=0.3.0 と gpui-component=1.1.0 は Apache-2.0** として採用します（[ADR-0003](0003-gpui-stack-wayland-no-webview.md)）。両クレートのライセンス表記を含め、Apache-2.0 の条件を満たします。
 - **Zed 本体の `ui` / `workspace` クレートは GPL のため流用しません。** Zed 本体由来のコードやクレートを、本プロジェクトへコピー・依存しません。必要な UI 部品は `gpui-component` の範囲でまかないます。
 - **Bravura は OFL（SIL Open Font License 1.1）** として使用します（[ADR-0004](0004-score-engraving-from-scratch.md)）。フォントの再配布条件に従い、ライセンス文を含めます。
-- **UI 書体（IBM Plex Sans JP / Barlow Condensed / JetBrains Mono）も SIL OFL 1.1** として同梱・使用します（T29、[design-system](../design-system.md) §4）。各書体の OFL 本文を `assets/fonts/OFL-*.txt` に同梱し、配布アーカイブの `licenses/` へ含めます。
+- **UI 書体（Instrument Sans / IBM Plex Sans JP / JetBrains Mono）も SIL OFL 1.1** として同梱・使用します（T29、[design-system](../design-system.md) §4）。各書体の OFL 本文を `assets/fonts/OFL-*.txt` に同梱し、配布アーカイブの `licenses/` へ含めます。
 - **VST3 SDK は GPLv3 または Steinberg ライセンスのデュアル** です。どちらで配布するかは製品方針として **T3/T6 で確認** します。確認が済むまでは、VST3 SDK を製品に同梱する前提で設計・配布せず、ホスト実装（T6）の着手順序とライセンス条件を切り分けて扱います。
 - **sfizz・CLAP・Verovio/LilyPond/MuseScore 等のライセンスは、採用／スパイク前に確認します。** 特に sfizz と CLAP は T4 の SFZ/CLAP スパイクの前に、Verovio / LilyPond / MuseScore 等の外部エングレーバはテスト利用の範囲と条件を、採用判断の前に確認します。**外部エングレーバはテスト用のみ** とし、製品動作への組込みは行いません（基準データ生成・MuseScore 往復検証のみ）。
 - **依存ライセンス一覧を整備する方針** とします。採用する依存・フォント・SDK・外部ツールについて、名称・ライセンス・配布形態（同梱／リンク／テストのみ）を一覧化し、配布前に最新状態へ追従させます。

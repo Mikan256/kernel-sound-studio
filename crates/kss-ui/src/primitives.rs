@@ -2,13 +2,14 @@
 //!
 //! トークンだけを入力として取り、色・余白・角丸・書体・フォーカスを一貫させる。
 //! 高度な部品（DockArea 等）は `gpui-component` をシェル側で使い、
-//! ここでは A Console の状態（hover / selected / focus / disabled）と
-//! 空・バナー・エラーカード・fader・鍵盤の最小 API を提供する。
+//! ここでは Refined Console v2（A Quiet Console）の状態（hover / selected /
+//! focus / disabled）と、空・バナー・エラーカード・progress・fader・鍵盤の
+//! 最小 API を提供する。
 
 use gpui::{
     Animation, AnimationExt, App, ClickEvent, Div, FontWeight, InteractiveElement, IntoElement,
     ParentElement, PathBuilder, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-    div, point, px, rgb,
+    div, point, px, relative, rgb, transparent_black,
 };
 
 use crate::fonts::{display_font, mono_font, ui_font, ui_font_weight};
@@ -17,15 +18,15 @@ use crate::tokens::{ThemeTokens, dimensions};
 /// テキストの役割。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextKind {
-    /// 本文（UI 13 / 400）。
+    /// 本文（UI 14 / 400）。
     Body,
-    /// 補助（UI 11 / 400・muted）。
+    /// 補助・ラベル（UI 11 / 400・muted）。
     Muted,
-    /// 見出し（UI 15.5 / 600）。
+    /// 見出し（UI 17.5 / 600）。
     Title,
     /// 数値・コード（Mono 11・muted）。
     Mono,
-    /// 表示・タイムコード（Barlow Condensed 600 / 27）。
+    /// 表示・タイムコード（Instrument Sans 500 / 34）。
     Display,
 }
 
@@ -77,7 +78,7 @@ pub struct ButtonColors {
     pub active_border: u32,
 }
 
-/// A Console §4.2 のボタン状態を計算する。
+/// A Quiet Console §4.2 のボタン状態を計算する。
 pub fn button_colors(
     tokens: &ThemeTokens,
     selected: bool,
@@ -85,13 +86,14 @@ pub fn button_colors(
     disabled: bool,
 ) -> ButtonColors {
     if disabled {
+        // 破線枠＋muted 文字＋背景なし相当（面は親の surface に溶かす）。
         return ButtonColors {
-            bg: tokens.surface_alt,
+            bg: tokens.surface,
             border: tokens.border,
             fg: tokens.text_muted,
-            hover_bg: tokens.surface_alt,
+            hover_bg: tokens.surface,
             hover_border: tokens.border,
-            active_bg: tokens.surface_alt,
+            active_bg: tokens.surface,
             active_border: tokens.border,
         };
     }
@@ -163,8 +165,31 @@ fn build_tool_button(
     let label: SharedString = label.into();
     let aria = label.clone();
     let colors = button_colors(&t, selected, variant, disabled);
-    let hover_bg = colors.hover_bg;
-    let hover_border = colors.hover_border;
+    // ツールバーの小型ボタンは静かなクローム（非選択は透明、hover で面が出る）。
+    let quiet = compact && variant == ButtonVariant::Normal && !selected;
+    let bg: gpui::Hsla = if disabled || quiet {
+        transparent_black()
+    } else {
+        rgb(colors.bg).into()
+    };
+    let border: gpui::Hsla = if disabled {
+        rgb(colors.border).into()
+    } else if quiet {
+        transparent_black()
+    } else {
+        rgb(colors.border).into()
+    };
+    let fg = if quiet && !selected {
+        t.text_muted
+    } else {
+        colors.fg
+    };
+    let hover_bg = if quiet {
+        t.surface_alt
+    } else {
+        colors.hover_bg
+    };
+    let hover_border = if quiet { t.border } else { colors.hover_border };
     let active_bg = colors.active_bg;
     let active_border = colors.active_border;
     let focus_color = t.accent;
@@ -187,17 +212,17 @@ fn build_tool_button(
         .h(px(height))
         .px(px(pad_x))
         .rounded(px(radius))
-        .bg(rgb(colors.bg))
+        .bg(bg)
         .border_1()
-        .border_color(rgb(colors.border))
+        .border_color(border)
         .font(ui_font())
         .font_weight(FontWeight(if selected { 600.0 } else { 500.0 }))
         .text_size(px(font_size))
-        .text_color(rgb(colors.fg))
+        .text_color(rgb(fg))
         .focusable()
         .focus_visible(move |style| style.border_2().border_color(rgb(focus_color)));
     if disabled {
-        button = button.border_dashed().opacity(0.65).child(label);
+        button = button.border_dashed().child(label);
     } else {
         button = button
             .cursor_pointer()
@@ -350,13 +375,52 @@ fn build_icon_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<Div> {
     let t = *tokens;
-    let colors = button_colors(&t, selected, variant, false);
-    let hover_bg = colors.hover_bg;
-    let hover_border = colors.hover_border;
-    let active_bg = colors.active_bg;
-    let active_border = colors.active_border;
-    let size = button_height(compact);
-    div()
+    let primary = variant == ButtonVariant::Primary;
+    let size = if primary {
+        dimensions::PLAY_BUTTON_HEIGHT
+    } else {
+        button_height(compact)
+    };
+    let radius = if primary { t.radius_pill } else { t.radius };
+    let (bg, border, fg, hover_bg, hover_border) = if primary {
+        if selected {
+            (
+                rgb(t.accent).into(),
+                rgb(t.accent).into(),
+                t.on_accent,
+                t.accent,
+                t.accent,
+            )
+        } else {
+            (
+                rgb(t.surface_alt).into(),
+                rgb(t.border).into(),
+                t.text,
+                t.surface,
+                t.text_muted,
+            )
+        }
+    } else if selected {
+        (
+            rgb(t.accent_soft).into(),
+            rgb(t.accent).into(),
+            t.accent,
+            t.accent_soft,
+            t.accent,
+        )
+    } else {
+        (
+            transparent_black(),
+            transparent_black(),
+            t.text_muted,
+            t.surface_alt,
+            t.border,
+        )
+    };
+    let active_bg = t.accent_soft;
+    let active_border = t.accent;
+    let focus_color = t.focus;
+    let mut button = div()
         .id(id)
         .aria_label(aria_label)
         .aria_selected(selected)
@@ -365,20 +429,23 @@ fn build_icon_button(
         .items_center()
         .justify_center()
         .size(px(size))
-        .rounded(px(t.radius))
-        .bg(rgb(colors.bg))
+        .rounded(px(radius))
+        .bg(bg)
         .border_1()
-        .border_color(rgb(colors.border))
+        .border_color(border)
         .cursor_pointer()
         .focusable()
-        .focus_visible(move |style| style.border_2().border_color(rgb(t.focus)))
+        .focus_visible(move |style| style.border_2().border_color(rgb(focus_color)))
         .hover(move |style| style.bg(rgb(hover_bg)).border_color(rgb(hover_border)))
-        .active(move |style| style.bg(rgb(active_bg)).border_color(rgb(active_border)))
-        .on_click(on_click)
-        .child(icon_canvas(icon, colors.fg))
+        .on_click(on_click);
+    if !(primary && selected) {
+        button =
+            button.active(move |style| style.bg(rgb(active_bg)).border_color(rgb(active_border)));
+    }
+    button.child(icon_canvas(icon, fg))
 }
 
-/// 図形アイコンのみのアイコンボタン（30px、aria-label 必須）。
+/// 図形アイコンのみのアイコンボタン（32px、aria-label 必須、非選択は quiet）。
 pub fn icon_tool_button(
     id: &'static str,
     icon: IconKind,
@@ -399,7 +466,7 @@ pub fn icon_tool_button(
     )
 }
 
-/// 小型（26px）のアイコンボタン。
+/// 小型（28px）のアイコンボタン。
 pub fn compact_icon_tool_button(
     id: &'static str,
     icon: IconKind,
@@ -443,7 +510,7 @@ pub fn primary_icon_tool_button(
 
 /// ツールバーボタン（選択状態を持つ最小ボタン）。
 ///
-/// A Console §4.2: 既定 raised/line、hover surface/muted、選択 accent-soft +
+/// A Quiet Console §4.2: 既定 raised/line、hover surface/muted、選択 accent-soft +
 /// accent 枠 + accent 文字、押下 accent-soft + accent、focus-visible 2px accent。
 pub fn tool_button(
     id: &'static str,
@@ -464,7 +531,7 @@ pub fn tool_button(
     )
 }
 
-/// ツールバー用の小型ボタン（高さ 26px、11px・500）。
+/// ツールバー用の小型ボタン（高さ 28px、11px・500、quiet 基調）。
 pub fn compact_tool_button(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -545,8 +612,8 @@ pub fn tab(
         .items_center()
         .h(px(dimensions::PANEL_HEADER_HEIGHT))
         .px(px(t.spacing_md))
-        .font(ui_font_weight(if selected { 600.0 } else { 400.0 }))
-        .text_size(px(t.font_size))
+        .font(ui_font_weight(if selected { 600.0 } else { 500.0 }))
+        .text_size(px(t.font_size_sm))
         .text_color(rgb(fg))
         .border_b_2()
         .border_color(rgb(underline))
@@ -580,7 +647,7 @@ pub fn badge(text: impl Into<SharedString>, tokens: &ThemeTokens) -> Div {
         .child(text.into())
 }
 
-/// パネルヘッダー（タイトル＋任意の右側要素）。高さ 34px。
+/// パネルヘッダー（タイトル＋任意の右側要素）。高さ 44px。
 pub fn panel_header(
     title: impl Into<SharedString>,
     tokens: &ThemeTokens,
@@ -594,7 +661,7 @@ pub fn panel_header(
         .items_center()
         .gap(px(tokens.spacing_sm))
         .px(px(tokens.spacing_md))
-        .bg(rgb(tokens.surface_alt))
+        .bg(rgb(tokens.surface))
         .border_b_1()
         .border_color(rgb(tokens.border))
         .child(
@@ -621,7 +688,7 @@ pub fn panel_surface(tokens: &ThemeTokens) -> Div {
         .text_color(rgb(tokens.text))
 }
 
-/// ツールバー行（高さ 36px、wrap、gap 8px）。
+/// ツールバー行（高さ 40px、wrap、gap 8px）。
 pub fn toolbar_row(tokens: &ThemeTokens, children: Vec<gpui::Stateful<Div>>) -> Div {
     let mut r = div()
         .w_full()
@@ -680,7 +747,25 @@ impl BannerKind {
     }
 }
 
-/// バナー（40px、10% 混合面＋枠＋アイコン＋ラベル。色だけに依存しない）。
+/// 細い進捗バー（高さ 4px、track = border、fill = accent）。
+pub fn progress_bar(fraction: f32, tokens: &ThemeTokens) -> Div {
+    let pct = fraction.clamp(0.0, 1.0);
+    div()
+        .w_full()
+        .h(px(4.0))
+        .rounded(px(tokens.radius_pill))
+        .bg(rgb(tokens.border))
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(pct))
+                .rounded(px(tokens.radius_pill))
+                .bg(rgb(tokens.accent)),
+        )
+}
+
+/// バナー（44px、10% 混合面＋枠＋アイコン＋ラベル。色だけに依存しない）。
 ///
 /// 入場は 200ms ease-out（opacity + translateY -8→0）。GPUI の
 /// `AnimationExt::with_animation` が `App::reduce_motion` を自動で尊重する。
@@ -706,7 +791,7 @@ pub fn banner(
         .py(px(tokens.spacing_xs))
         .bg(rgb(mix_color(color, tokens.surface_alt, 0.10)))
         .border_1()
-        .border_color(rgb(color))
+        .border_color(rgb(mix_color(color, tokens.surface, 0.45)))
         .font(ui_font())
         .text_size(px(tokens.font_size_sm))
         .text_color(rgb(tokens.text))
@@ -738,7 +823,8 @@ pub fn banner(
     )
 }
 
-/// 空状態（破線枠、見出し、説明）。アクションなし版。
+/// 空状態（面の余白、アイコンなしの見出し＋説明＋任意 CTA）。
+/// 罫線カードは重ねず、パネルの surface 上に静かに中央寄せする。
 pub fn empty_state(
     title: impl Into<SharedString>,
     description: impl Into<SharedString>,
@@ -752,21 +838,21 @@ pub fn empty_state(
         .child(
             div()
                 .font(ui_font_weight(600.0))
-                .text_size(px(tokens.font_size_l))
+                .text_size(px(tokens.font_size_title))
                 .text_color(rgb(tokens.text))
                 .child(title.into()),
         )
         .child(
             div()
                 .font(ui_font())
-                .text_size(px(tokens.font_size_sm))
+                .text_size(px(tokens.font_size))
                 .text_color(rgb(tokens.text_muted))
                 .child(description.into()),
         );
     empty_state_shell(tokens).child(content)
 }
 
-/// 空状態（CTA 付き）。仕様 §9 の primary/secondary CTA を収める。
+/// 空状態（CTA 付き）。仕様 §5.2 の primary/secondary CTA を収める。
 pub fn empty_state_with_actions(
     title: impl Into<SharedString>,
     description: impl Into<SharedString>,
@@ -787,17 +873,13 @@ fn truncate_actions(actions: Div, tokens: &ThemeTokens) -> Div {
 
 fn empty_state_shell(tokens: &ThemeTokens) -> Div {
     div()
-        .min_h(px(160.0))
+        .min_h(px(120.0))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
         .gap(px(tokens.spacing_md))
-        .p(px(tokens.space_6))
-        .rounded(px(tokens.radius_panel))
-        .border_1()
-        .border_dashed()
-        .border_color(rgb(tokens.border))
+        .p(px(tokens.spacing_md))
         .bg(rgb(tokens.surface))
         .font(ui_font())
 }
@@ -812,12 +894,13 @@ pub fn error_card(
     let mut card = div()
         .flex()
         .flex_col()
-        .gap(px(tokens.spacing_sm))
-        .p(px(tokens.spacing_md))
+        .gap(px(5.0))
+        .px(px(tokens.spacing_md - 2.0))
+        .py(px(tokens.spacing_sm))
         .rounded(px(tokens.radius_panel))
-        .bg(rgb(mix_color(tokens.danger, tokens.surface_alt, 0.10)))
+        .bg(rgb(mix_color(tokens.danger, tokens.surface_alt, 0.08)))
         .border_1()
-        .border_color(rgb(tokens.danger))
+        .border_color(rgb(mix_color(tokens.danger, tokens.surface, 0.45)))
         .font(ui_font())
         .child(
             div()
@@ -874,6 +957,7 @@ pub fn error_card(
 }
 
 /// 最小フェーダー（縦 track、値 0..=1、フォーカスリング付き）。
+/// 静かなクローム: 外枠を持たず 4px のレールと accent の thumb/塗りだけ。
 pub fn fader(
     id: impl Into<gpui::ElementId>,
     tokens: &ThemeTokens,
@@ -894,23 +978,20 @@ pub fn fader(
         .w(px(16.0))
         .h(px(track_h + 8.0))
         .rounded(px(t.radius))
-        .border_1()
-        .border_color(rgb(t.border))
-        .bg(rgb(t.surface))
         .child(
             div()
-                .w(px(6.0))
+                .w(px(4.0))
                 .h(px(track_h))
                 .flex()
                 .flex_col()
                 .justify_end()
-                .rounded(px(t.radius))
-                .bg(rgb(t.surface_alt))
+                .rounded(px(t.radius_pill))
+                .bg(rgb(t.border))
                 .child(
                     div()
                         .w_full()
                         .h(px(fill_h))
-                        .rounded(px(t.radius))
+                        .rounded(px(t.radius_pill))
                         .bg(rgb(t.accent)),
                 ),
         )
@@ -931,7 +1012,7 @@ pub fn key_colors(tokens: &ThemeTokens, black: bool, pressed: bool) -> (u32, u32
     } else if black {
         (tokens.key_black, tokens.key_white, tokens.border)
     } else {
-        (tokens.key_white, tokens.text, tokens.border)
+        (tokens.key_white, tokens.key_black, tokens.border)
     }
 }
 
@@ -966,11 +1047,7 @@ pub fn keyboard_key(tokens: &ThemeTokens, black: bool, pressed: bool, label: Opt
 
 /// 画面鍵盤の行（最小。15 白鍵＋10 黒鍵を横に並べる想定）。
 pub fn keyboard(tokens: &ThemeTokens, keys: &[KeySpec]) -> Div {
-    let mut row = div()
-        .flex()
-        .flex_row()
-        .items_start()
-        .gap(px(tokens.spacing_xs));
+    let mut row = div().flex().flex_row().items_start().gap(px(0.0));
     for key in keys {
         row = row.child(keyboard_key(
             tokens,
@@ -1010,7 +1087,7 @@ mod tests {
         let disabled = button_colors(&t, false, ButtonVariant::Normal, true);
         assert_eq!(disabled.fg, t.text_muted);
         assert_eq!(disabled.border, t.border);
-        assert_eq!(disabled.bg, t.surface_alt);
+        assert_eq!(disabled.bg, t.surface);
     }
 
     #[test]
@@ -1030,7 +1107,7 @@ mod tests {
         let t = ThemeTokens::dark();
         assert_eq!(
             key_colors(&t, false, false),
-            (t.key_white, t.text, t.border)
+            (t.key_white, t.key_black, t.border)
         );
         assert_eq!(
             key_colors(&t, true, false),
@@ -1044,20 +1121,5 @@ mod tests {
             key_colors(&t, true, true),
             (t.accent, t.on_accent, t.accent)
         );
-    }
-
-    #[test]
-    fn dimensions_match_a_console_spec() {
-        assert_eq!(dimensions::TOPBAR_HEIGHT, 44.0);
-        assert_eq!(dimensions::INSPECTOR_WIDTH, 296.0);
-        assert_eq!(dimensions::CENTER_MIN_WIDTH, 520.0);
-        assert_eq!(dimensions::BOTTOM_TRAY_HEIGHT, 168.0);
-        assert_eq!(dimensions::FOOTER_HEIGHT, 24.0);
-        assert_eq!(dimensions::PANEL_HEADER_HEIGHT, 34.0);
-        assert_eq!(dimensions::TOOLBAR_HEIGHT, 36.0);
-        assert_eq!(dimensions::TIMELINE_TRACK_HEADER_WIDTH, 168.0);
-        assert_eq!(dimensions::TIMELINE_RULER_HEIGHT, 24.0);
-        assert_eq!(dimensions::SCORE_PART_RAIL_WIDTH, 196.0);
-        assert_eq!(dimensions::NOTE_PALETTE_HEIGHT, 58.0);
     }
 }

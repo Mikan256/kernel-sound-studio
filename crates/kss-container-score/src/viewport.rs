@@ -142,7 +142,7 @@ pub struct CanvasTransform {
 
 impl CanvasTransform {
     /// 領域へページ全体をフィットさせる倍率（従来描画と同一）。
-    /// 画面幅に合わせたフィット倍率（A Console Score）。
+    /// 画面幅に合わせたフィット倍率（A Quiet Console Score）。
     ///
     /// ページ高さが表示領域を超える場合は幅フィットを優先し、縦はスクロール／
     /// ページ切替で読む。ページ全体が収まる場合は従来どおり高さにも収まる。

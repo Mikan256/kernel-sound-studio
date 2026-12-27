@@ -6,18 +6,22 @@
 //! [`kss_container_api::ThemeRef`]（キー）だけを参照し、
 //! 実値はここが所有する。
 //!
-//! T29（A Console）で oxide-amber パレットへ刷新した。既存フィールド名は
-//! 互換を保ち、新トークン（accent_soft / on_accent / warn / info /
-//! series-1..6 / key-white / key-black / モーション等）を追加している。
+//! T32（Refined Console v2 / A Quiet Console）で `glacial-ink`（dark/light）と
+//! `warm-tape`（retro）へ刷新した。既存フィールド名は互換を保ち、
+//! `space_9` 等の追加トークンを定義している。
 
 use std::time::Duration;
 
 use kss_container_api::ThemeRef;
 
-/// UI 書体（同梱、OFL）。
-pub const FONT_UI: &str = "IBM Plex Sans JP";
-/// 表示・タイムコード書体（同梱、OFL）。
-pub const FONT_DISPLAY: &str = "Barlow Condensed";
+/// UI 書体（同梱、OFL）。Latin は Instrument Sans、和文は
+/// `FONT_JP`（IBM Plex Sans JP）へフォールバックする。
+pub const FONT_UI: &str = "Instrument Sans";
+/// 表示・タイムコード書体。v2 では UI と同じ Instrument Sans（500）を使う。
+/// 旧 `FONT_DISPLAY` 参照との互換用エイリアス。
+pub const FONT_DISPLAY: &str = "Instrument Sans";
+/// 和文 UI 書体（同梱、OFL）。Instrument Sans の日本語フォールバック。
+pub const FONT_JP: &str = "IBM Plex Sans JP";
 /// 数値・コード書体（同梱、OFL）。
 pub const FONT_MONO: &str = "JetBrains Mono";
 /// 和文フォールバック（ローカル導入済み想定）。
@@ -30,56 +34,84 @@ pub const FONT_FALLBACK_MONO: &str = "Noto Sans Mono CJK JP";
 /// 東京の既定サンプルレート（タイムコード表示の基準）。
 pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 
-/// A Console の主要寸法（論理 px）。
+/// A Quiet Console の主要寸法（論理 px）。
 pub mod dimensions {
-    /// トップバー高。
-    pub const TOPBAR_HEIGHT: f32 = 44.0;
-    /// インスペクタ幅。
-    pub const INSPECTOR_WIDTH: f32 = 296.0;
+    /// トップバー高（v2: 60px 統合トランスポート）。
+    pub const TOPBAR_HEIGHT: f32 = 60.0;
+    /// インスペクタ幅（288px）。
+    pub const INSPECTOR_WIDTH: f32 = 288.0;
     /// 中央領域の最小幅。
     pub const CENTER_MIN_WIDTH: f32 = 520.0;
-    /// 下部トレイ高（パネル実高は 160）。
-    pub const BOTTOM_TRAY_HEIGHT: f32 = 168.0;
-    /// フッター高。
-    pub const FOOTER_HEIGHT: f32 = 24.0;
-    /// パネル見出し高。
-    pub const PANEL_HEADER_HEIGHT: f32 = 34.0;
-    /// ツールバー高。
-    pub const TOOLBAR_HEIGHT: f32 = 36.0;
-    /// タイムライン左のトラック列幅。
-    pub const TIMELINE_TRACK_HEADER_WIDTH: f32 = 168.0;
+    /// 下部トレイ高（164px）。
+    pub const BOTTOM_TRAY_HEIGHT: f32 = 164.0;
+    /// フッター高（28px）。
+    pub const FOOTER_HEIGHT: f32 = 28.0;
+    /// パネル見出し高（44px）。
+    pub const PANEL_HEADER_HEIGHT: f32 = 44.0;
+    /// コンパクトなパネル見出し高（40px、下部トレイ / ミキサー等）。
+    pub const PANEL_HEADER_COMPACT_HEIGHT: f32 = 40.0;
+    /// ツールバー高（40px）。
+    pub const TOOLBAR_HEIGHT: f32 = 40.0;
+    /// タイムライン左のトラック列幅（172px）。C 案では 160px に圧縮する。
+    pub const TIMELINE_TRACK_HEADER_WIDTH: f32 = 172.0;
+    /// タイムライン左列のコンパクト幅（C 案 / 狭幅用）。
+    pub const TIMELINE_TRACK_HEADER_COMPACT_WIDTH: f32 = 160.0;
     /// タイムラインのルーラー高。
     pub const TIMELINE_RULER_HEIGHT: f32 = 24.0;
-    /// 通常ボタン高。
-    pub const BUTTON_HEIGHT: f32 = 30.0;
-    /// ツールバーボタン高。
-    pub const TOOLBAR_BUTTON_HEIGHT: f32 = 26.0;
-    /// 補助トグル高（M/S 等）。
+    /// 通常ボタン高（32px）。
+    pub const BUTTON_HEIGHT: f32 = 32.0;
+    /// ツールバーボタン高（28px）。
+    pub const TOOLBAR_BUTTON_HEIGHT: f32 = 28.0;
+    /// アイコンボタンの一辺（32px）。
+    pub const ICON_BUTTON_SIZE: f32 = 32.0;
+    /// 再生ボタンの直径（40px）。
+    pub const PLAY_BUTTON_HEIGHT: f32 = 40.0;
+    /// 補助トグル高（M/S 等、24px）。
     pub const TOGGLE_HEIGHT: f32 = 24.0;
-    /// フィールド高。
-    pub const FIELD_HEIGHT: f32 = 30.0;
+    /// M/S トグルの実寸（24×22）。
+    pub const MS_TOGGLE_WIDTH: f32 = 24.0;
+    /// M/S トグルの実寸（高さ 22）。
+    pub const MS_TOGGLE_HEIGHT: f32 = 22.0;
+    /// フィールド高（32px）。
+    pub const FIELD_HEIGHT: f32 = 32.0;
     /// Score パートレール幅。
     pub const SCORE_PART_RAIL_WIDTH: f32 = 196.0;
     /// Score 音符パレット高。
     pub const NOTE_PALETTE_HEIGHT: f32 = 58.0;
-    /// バナー高。
-    pub const BANNER_HEIGHT: f32 = 40.0;
+    /// バナー高（v2: 44px）。
+    pub const BANNER_HEIGHT: f32 = 44.0;
     /// 画面鍵盤の白鍵高。
     pub const KEY_WHITE_HEIGHT: f32 = 104.0;
     /// 画面鍵盤の黒鍵高。
     pub const KEY_BLACK_HEIGHT: f32 = 64.0;
+    /// フォーカスリングの太さ（accent 2px）。
+    pub const FOCUS_RING_WIDTH: f32 = 2.0;
+    /// フォーカスリングのオフセット（2px。横 fader 容器のみ 3px）。
+    pub const FOCUS_RING_OFFSET: f32 = 2.0;
+    /// 横向き fader 容器のフォーカスリングオフセット。
+    pub const FOCUS_RING_OFFSET_FADER: f32 = 3.0;
 }
 
-/// モーショントークン（§5.4）。
+/// 標高・影のトークン。影はオーバーレイだけに使い、グローは使わない。
+pub mod elevation {
+    /// オーバーレイの影の縦オフセット（8px）。
+    pub const OVERLAY_OFFSET_Y: f32 = 8.0;
+    /// オーバーレイの影のぼかし（24px）。
+    pub const OVERLAY_BLUR: f32 = 24.0;
+    /// オーバーレイの影の不透明度。
+    pub const OVERLAY_ALPHA: f32 = 0.28;
+}
+
+/// モーショントークン（Refined Console v2）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionTokens {
     /// micro 遷移（hover / press / banner退場 / theme切替）。
     pub duration_micro: Duration,
-    /// small 遷移（タブ / バナー入場）。
+    /// small 遷移（タブ / オーバーレイ / バナー入場）。
     pub duration_small: Duration,
-    /// large 遷移（パネル / ドロワー開）。
+    /// large 遷移（パネル / シート開）。
     pub duration_large: Duration,
-    /// xl 遷移（将来の大きい演出）。
+    /// xl 遷移（初回レイアウト予約）。
     pub duration_xl: Duration,
     /// ease-out `cubic-bezier(.2,.8,.2,1)`。
     pub ease_out: [f32; 4],
@@ -127,7 +159,7 @@ pub struct ThemeTokens {
     pub accent: u32,
     /// 選択区間の面（旧 selection、`--accent-soft`）。
     pub selection: u32,
-    /// 再生位置（`--playhead` = `--text`。形状で識別）。
+    /// 再生位置（`--playhead` = accent。単一信号色）。
     pub playhead: u32,
     /// 危険・エラー（`--danger`）。
     pub danger: u32,
@@ -143,181 +175,191 @@ pub struct ThemeTokens {
     pub info: u32,
     /// フォーカスリング色（`--focus` = accent）。
     pub focus: u32,
-    /// series 1..6（トラック区別用）。色だけに意味を依存しない。
+    /// series 1..6（予備。timeline / mixer / waveform では使わない）。
     pub series: [u32; 6],
     /// 画面鍵盤の白鍵。
     pub key_white: u32,
     /// 画面鍵盤の黒鍵。
     pub key_black: u32,
-    /// 余白（極小、`--sp-1`）。
+    /// 余白（極小、`--sp-1` = 4px）。
     pub spacing_xs: f32,
-    /// 余白（小、`--sp-3`）。
+    /// 余白（小、`--sp-2` = 8px）。
     pub spacing_sm: f32,
-    /// 余白（中、`--sp-4`）。
+    /// 余白（中、`--sp-3` = 12px）。
     pub spacing_md: f32,
-    /// 余白（大、`--sp-5`。旧 16 から 18 へ）。
+    /// 余白（大、`--sp-4` = 16px）。
     pub spacing_lg: f32,
-    /// 追加余白 `--sp-2`（6px）。
+    /// 追加余白 `--sp-2`（8px、`spacing_sm` の別名互換）。
     pub space_2: f32,
     /// 追加余白 `--sp-6`（24px）。
     pub space_6: f32,
-    /// 追加余白 `--sp-7`（36px）。
+    /// 追加余白 `--sp-7`（32px）。
     pub space_7: f32,
     /// 追加余白 `--sp-8`（48px）。
     pub space_8: f32,
+    /// 追加余白 `--sp-9`（64px）。
+    pub space_9: f32,
     /// 角丸（コントロール、`--radius-s` = 4px）。
     pub radius: f32,
     /// パネル・セグメント容器用角丸（`--radius-m` = 8px）。
     pub radius_panel: f32,
-    /// オーバーレイ・モーダル用角丸（`--radius-l` = 13px）。
+    /// オーバーレイ・モーダル用角丸（`--radius-l` = 14px）。
     pub radius_overlay: f32,
-    /// 本文フォントサイズ（`--fs-s` = 13px）。
+    /// 丸ボタン・メーター用角丸（`--radius-pill` = 999px）。
+    pub radius_pill: f32,
+    /// 本文フォントサイズ（`--fs-s` = 14px）。
     pub font_size: f32,
     /// 小フォントサイズ（`--fs-xs` = 11px）。
     pub font_size_sm: f32,
     /// 極小ラベルサイズ（`--fs-2xs` = 11px）。
     pub font_size_2xs: f32,
-    /// 見出しフォントサイズ（`--fs-m` = 15.5px）。
+    /// 見出しフォントサイズ（`--fs-m` = 17.5px）。
     pub font_size_title: f32,
-    /// `--fs-l`（18.5px）。
+    /// `--fs-l`（22px）。
     pub font_size_l: f32,
-    /// `--fs-xl`（22.5px）。
+    /// `--fs-xl`（27.5px）。
     pub font_size_xl: f32,
-    /// `--fs-2xl`（27px、タイムコード）。
+    /// `--fs-2xl`（34px、タイムコード）。
     pub font_size_2xl: f32,
     /// モーショントークン。
     pub motion: MotionTokens,
 }
 
 impl ThemeTokens {
-    /// ダークテーマ（既定、oxide-amber）。
+    /// ダークテーマ（既定、glacial-ink）。
     pub const fn dark() -> Self {
         Self {
-            background: 0x120f0b,
-            surface: 0x16130f,
-            surface_alt: 0x1b1813,
-            border: 0x27231e,
-            text: 0xe6e0d9,
-            text_muted: 0xa49d94,
-            accent: 0xd1a255,
-            selection: 0x2e220d,
-            playhead: 0xe6e0d9,
-            danger: 0xed8c81,
-            success: 0x7fbc8c,
-            accent_soft: 0x2e220d,
+            background: 0x0d1011,
+            surface: 0x111415,
+            surface_alt: 0x151819,
+            border: 0x1e2325,
+            text: 0xd9dfe2,
+            text_muted: 0x98a0a3,
+            accent: 0x5eb8db,
+            selection: 0x0f2731,
+            playhead: 0x5eb8db,
+            danger: 0xe88f85,
+            success: 0x84ba8f,
+            accent_soft: 0x0f2731,
             on_accent: 0x000000,
-            warn: 0xd0a261,
-            info: 0x71b4db,
-            focus: 0xd1a255,
-            series: [0xd7ac69, 0x44abc2, 0xe69aba, 0x86a866, 0x99b2f4, 0xce8767],
-            key_white: 0xe8dccb,
-            key_black: 0x1c1711,
+            warn: 0xcca369,
+            info: 0x6bbbb6,
+            focus: 0x5eb8db,
+            series: [0x72c0e0, 0xca8495, 0x95c38d, 0x8f96d2, 0xe1a67c, 0x4eadab],
+            key_white: 0xe6eaec,
+            key_black: 0x14191b,
             spacing_xs: 4.0,
             spacing_sm: 8.0,
             spacing_md: 12.0,
-            spacing_lg: 18.0,
-            space_2: 6.0,
+            spacing_lg: 16.0,
+            space_2: 8.0,
             space_6: 24.0,
-            space_7: 36.0,
+            space_7: 32.0,
             space_8: 48.0,
+            space_9: 64.0,
             radius: 4.0,
             radius_panel: 8.0,
-            radius_overlay: 13.0,
-            font_size: 13.0,
+            radius_overlay: 14.0,
+            radius_pill: 999.0,
+            font_size: 14.0,
             font_size_sm: 11.0,
             font_size_2xs: 11.0,
-            font_size_title: 15.5,
-            font_size_l: 18.5,
-            font_size_xl: 22.5,
-            font_size_2xl: 27.0,
+            font_size_title: 17.5,
+            font_size_l: 22.0,
+            font_size_xl: 27.5,
+            font_size_2xl: 34.0,
             motion: MotionTokens::DEFAULT,
         }
     }
 
-    /// ライトテーマ。
+    /// ライトテーマ（glacial-ink light）。
     pub const fn light() -> Self {
         Self {
-            background: 0xf7f3ec,
-            surface: 0xfdf9f2,
-            surface_alt: 0xfffdfa,
-            border: 0xdcd7ce,
-            text: 0x27231e,
-            text_muted: 0x6e685f,
-            accent: 0x7c5500,
-            selection: 0xf6e5cc,
-            playhead: 0x27231e,
-            danger: 0x963d36,
-            success: 0x316c40,
-            accent_soft: 0xf6e5cc,
+            background: 0xeff4f6,
+            surface: 0xf5fafd,
+            surface_alt: 0xfcfefe,
+            border: 0xd2d9db,
+            text: 0x1c2022,
+            text_muted: 0x636a6d,
+            accent: 0x036785,
+            selection: 0xd1edfa,
+            playhead: 0x036785,
+            danger: 0x91423b,
+            success: 0x376b44,
+            accent_soft: 0xd1edfa,
             on_accent: 0xffffff,
-            warn: 0x7e5406,
-            info: 0x1f6588,
-            focus: 0x7c5500,
-            series: [0x714e02, 0x04798e, 0x7e3c5a, 0x587736, 0x3e528c, 0x9a5838],
-            key_white: 0xfffaf0,
-            key_black: 0x2a2219,
+            warn: 0x7b5519,
+            info: 0x0f6c67,
+            focus: 0x036785,
+            series: [0x035e79, 0x965566, 0x376131, 0x60669f, 0x7a471e, 0x087c7a],
+            key_white: 0xfcfdfe,
+            key_black: 0x1f2426,
             spacing_xs: 4.0,
             spacing_sm: 8.0,
             spacing_md: 12.0,
-            spacing_lg: 18.0,
-            space_2: 6.0,
+            spacing_lg: 16.0,
+            space_2: 8.0,
             space_6: 24.0,
-            space_7: 36.0,
+            space_7: 32.0,
             space_8: 48.0,
+            space_9: 64.0,
             radius: 4.0,
             radius_panel: 8.0,
-            radius_overlay: 13.0,
-            font_size: 13.0,
+            radius_overlay: 14.0,
+            radius_pill: 999.0,
+            font_size: 14.0,
             font_size_sm: 11.0,
             font_size_2xs: 11.0,
-            font_size_title: 15.5,
-            font_size_l: 18.5,
-            font_size_xl: 22.5,
-            font_size_2xl: 27.0,
+            font_size_title: 17.5,
+            font_size_l: 22.0,
+            font_size_xl: 27.5,
+            font_size_2xl: 34.0,
             motion: MotionTokens::DEFAULT,
         }
     }
 
-    /// レトロテーマ（oxide-amber 系から別設計）。
+    /// レトロテーマ（warm-tape 生成のダーク）。
     pub const fn retro() -> Self {
         Self {
-            background: 0x14100a,
-            surface: 0x1c1710,
-            surface_alt: 0x241d14,
-            border: 0x4a3a22,
-            text: 0xf2ddb8,
-            text_muted: 0xbda77f,
-            accent: 0xf0b45c,
-            selection: 0x3a2a12,
-            playhead: 0xf2ddb8,
-            danger: 0xf2988b,
-            success: 0x9dc792,
-            accent_soft: 0x3a2a12,
-            on_accent: 0x1a1208,
-            warn: 0xe6c07c,
-            info: 0x8fb8cf,
-            focus: 0xf0b45c,
-            series: [0xeab765, 0x7fbfd0, 0xe2a0b8, 0xa7bd7b, 0xa9b6ec, 0xd39a7d],
-            key_white: 0xf3dfb5,
-            key_black: 0x1c160d,
+            background: 0x120f0b,
+            surface: 0x17130f,
+            surface_alt: 0x1c1714,
+            border: 0x28231e,
+            text: 0xe7e0d9,
+            text_muted: 0xa69d94,
+            accent: 0xd69e64,
+            selection: 0x302111,
+            playhead: 0xd69e64,
+            danger: 0xe88f85,
+            success: 0x84ba8f,
+            accent_soft: 0x302111,
+            on_accent: 0x000000,
+            warn: 0xcca369,
+            info: 0x78b3d6,
+            focus: 0xd69e64,
+            series: [0xdca976, 0x4cacb4, 0xdc9ec5, 0x96a362, 0x8eb7ed, 0xcd8777],
+            key_white: 0xe6dfd6,
+            key_black: 0x221a12,
             spacing_xs: 4.0,
             spacing_sm: 8.0,
             spacing_md: 12.0,
-            spacing_lg: 18.0,
-            space_2: 6.0,
+            spacing_lg: 16.0,
+            space_2: 8.0,
             space_6: 24.0,
-            space_7: 36.0,
+            space_7: 32.0,
             space_8: 48.0,
+            space_9: 64.0,
             radius: 4.0,
             radius_panel: 8.0,
-            radius_overlay: 13.0,
-            font_size: 13.0,
+            radius_overlay: 14.0,
+            radius_pill: 999.0,
+            font_size: 14.0,
             font_size_sm: 11.0,
             font_size_2xs: 11.0,
-            font_size_title: 15.5,
-            font_size_l: 18.5,
-            font_size_xl: 22.5,
-            font_size_2xl: 27.0,
+            font_size_title: 17.5,
+            font_size_l: 22.0,
+            font_size_xl: 27.5,
+            font_size_2xl: 34.0,
             motion: MotionTokens::DEFAULT,
         }
     }
@@ -337,6 +379,7 @@ impl ThemeTokens {
     }
 
     /// series 1 始まり（1..=6）を引く。範囲外は 1 にフォールバック。
+    /// v2 のクロームでは使わず、データ可視化用の予備トークン。
     pub fn series_color(&self, index: usize) -> u32 {
         let idx = index.saturating_sub(1).min(self.series.len() - 1);
         self.series[idx]
@@ -409,6 +452,8 @@ mod tests {
         let t = ThemeTokens::dark();
         assert!(t.spacing_xs < t.spacing_sm && t.spacing_sm < t.spacing_md);
         assert!(t.spacing_md < t.spacing_lg);
+        assert!(t.spacing_lg < t.space_6);
+        assert!(t.space_6 < t.space_7 && t.space_7 < t.space_8 && t.space_8 < t.space_9);
         assert!(t.radius > 0.0 && t.font_size_sm < t.font_size);
         assert!(t.font_size < t.font_size_title);
     }
@@ -416,90 +461,94 @@ mod tests {
     #[test]
     fn dark_palette_matches_spec_hex() {
         let t = ThemeTokens::dark();
-        assert_eq!(t.background, 0x120f0b);
-        assert_eq!(t.surface, 0x16130f);
-        assert_eq!(t.surface_alt, 0x1b1813);
-        assert_eq!(t.border, 0x27231e);
-        assert_eq!(t.text, 0xe6e0d9);
-        assert_eq!(t.text_muted, 0xa49d94);
-        assert_eq!(t.accent, 0xd1a255);
-        assert_eq!(t.accent_soft, 0x2e220d);
+        assert_eq!(t.background, 0x0d1011);
+        assert_eq!(t.surface, 0x111415);
+        assert_eq!(t.surface_alt, 0x151819);
+        assert_eq!(t.border, 0x1e2325);
+        assert_eq!(t.text, 0xd9dfe2);
+        assert_eq!(t.text_muted, 0x98a0a3);
+        assert_eq!(t.accent, 0x5eb8db);
+        assert_eq!(t.accent_soft, 0x0f2731);
+        assert_eq!(t.selection, 0x0f2731);
         assert_eq!(t.on_accent, 0x000000);
-        assert_eq!(t.danger, 0xed8c81);
-        assert_eq!(t.warn, 0xd0a261);
-        assert_eq!(t.success, 0x7fbc8c);
-        assert_eq!(t.info, 0x71b4db);
-        assert_eq!(t.playhead, t.text);
+        assert_eq!(t.danger, 0xe88f85);
+        assert_eq!(t.warn, 0xcca369);
+        assert_eq!(t.success, 0x84ba8f);
+        assert_eq!(t.info, 0x6bbbb6);
+        assert_eq!(t.playhead, t.accent);
         assert_eq!(t.focus, t.accent);
         assert_eq!(
             t.series,
-            [0xd7ac69, 0x44abc2, 0xe69aba, 0x86a866, 0x99b2f4, 0xce8767]
+            [0x72c0e0, 0xca8495, 0x95c38d, 0x8f96d2, 0xe1a67c, 0x4eadab]
         );
-        assert_eq!(t.key_white, 0xe8dccb);
-        assert_eq!(t.key_black, 0x1c1711);
-        assert_eq!(t.spacing_lg, 18.0);
+        assert_eq!(t.key_white, 0xe6eaec);
+        assert_eq!(t.key_black, 0x14191b);
+        assert_eq!(t.spacing_lg, 16.0);
         assert_eq!(t.radius, 4.0);
         assert_eq!(t.radius_panel, 8.0);
-        assert_eq!(t.radius_overlay, 13.0);
-        assert_eq!(t.font_size, 13.0);
+        assert_eq!(t.radius_overlay, 14.0);
+        assert_eq!(t.radius_pill, 999.0);
+        assert_eq!(t.font_size, 14.0);
         assert_eq!(t.font_size_sm, 11.0);
-        assert_eq!(t.font_size_title, 15.5);
-        assert_eq!(t.font_size_l, 18.5);
-        assert_eq!(t.font_size_xl, 22.5);
-        assert_eq!(t.font_size_2xl, 27.0);
+        assert_eq!(t.font_size_title, 17.5);
+        assert_eq!(t.font_size_l, 22.0);
+        assert_eq!(t.font_size_xl, 27.5);
+        assert_eq!(t.font_size_2xl, 34.0);
         assert_eq!(
             [t.spacing_xs, t.spacing_sm, t.spacing_md, t.spacing_lg],
-            [4.0, 8.0, 12.0, 18.0]
+            [4.0, 8.0, 12.0, 16.0]
         );
         assert_eq!(
-            [t.space_2, t.space_6, t.space_7, t.space_8],
-            [6.0, 24.0, 36.0, 48.0]
+            [t.space_2, t.space_6, t.space_7, t.space_8, t.space_9],
+            [8.0, 24.0, 32.0, 48.0, 64.0]
         );
     }
 
     #[test]
     fn light_and_retro_palette_match_spec_hex() {
         let l = ThemeTokens::light();
-        assert_eq!(l.background, 0xf7f3ec);
-        assert_eq!(l.surface, 0xfdf9f2);
-        assert_eq!(l.surface_alt, 0xfffdfa);
-        assert_eq!(l.border, 0xdcd7ce);
-        assert_eq!(l.text, 0x27231e);
-        assert_eq!(l.text_muted, 0x6e685f);
-        assert_eq!(l.accent, 0x7c5500);
-        assert_eq!(l.accent_soft, 0xf6e5cc);
+        assert_eq!(l.background, 0xeff4f6);
+        assert_eq!(l.surface, 0xf5fafd);
+        assert_eq!(l.surface_alt, 0xfcfefe);
+        assert_eq!(l.border, 0xd2d9db);
+        assert_eq!(l.text, 0x1c2022);
+        assert_eq!(l.text_muted, 0x636a6d);
+        assert_eq!(l.accent, 0x036785);
+        assert_eq!(l.accent_soft, 0xd1edfa);
+        assert_eq!(l.selection, 0xd1edfa);
         assert_eq!(l.on_accent, 0xffffff);
-        assert_eq!(l.danger, 0x963d36);
-        assert_eq!(l.warn, 0x7e5406);
-        assert_eq!(l.success, 0x316c40);
-        assert_eq!(l.info, 0x1f6588);
+        assert_eq!(l.danger, 0x91423b);
+        assert_eq!(l.warn, 0x7b5519);
+        assert_eq!(l.success, 0x376b44);
+        assert_eq!(l.info, 0x0f6c67);
         assert_eq!(
             l.series,
-            [0x714e02, 0x04798e, 0x7e3c5a, 0x587736, 0x3e528c, 0x9a5838]
+            [0x035e79, 0x965566, 0x376131, 0x60669f, 0x7a471e, 0x087c7a]
         );
-        assert_eq!(l.key_white, 0xfffaf0);
-        assert_eq!(l.key_black, 0x2a2219);
+        assert_eq!(l.key_white, 0xfcfdfe);
+        assert_eq!(l.key_black, 0x1f2426);
 
         let r = ThemeTokens::retro();
-        assert_eq!(r.background, 0x14100a);
-        assert_eq!(r.surface, 0x1c1710);
-        assert_eq!(r.surface_alt, 0x241d14);
-        assert_eq!(r.border, 0x4a3a22);
-        assert_eq!(r.text, 0xf2ddb8);
-        assert_eq!(r.text_muted, 0xbda77f);
-        assert_eq!(r.accent, 0xf0b45c);
-        assert_eq!(r.accent_soft, 0x3a2a12);
-        assert_eq!(r.on_accent, 0x1a1208);
-        assert_eq!(r.danger, 0xf2988b);
-        assert_eq!(r.warn, 0xe6c07c);
-        assert_eq!(r.success, 0x9dc792);
-        assert_eq!(r.info, 0x8fb8cf);
+        assert_eq!(r.background, 0x120f0b);
+        assert_eq!(r.surface, 0x17130f);
+        assert_eq!(r.surface_alt, 0x1c1714);
+        assert_eq!(r.border, 0x28231e);
+        assert_eq!(r.text, 0xe7e0d9);
+        assert_eq!(r.text_muted, 0xa69d94);
+        assert_eq!(r.accent, 0xd69e64);
+        assert_eq!(r.accent_soft, 0x302111);
+        assert_eq!(r.selection, 0x302111);
+        assert_eq!(r.on_accent, 0x000000);
+        assert_eq!(r.danger, 0xe88f85);
+        assert_eq!(r.warn, 0xcca369);
+        assert_eq!(r.success, 0x84ba8f);
+        assert_eq!(r.info, 0x78b3d6);
         assert_eq!(
             r.series,
-            [0xeab765, 0x7fbfd0, 0xe2a0b8, 0xa7bd7b, 0xa9b6ec, 0xd39a7d]
+            [0xdca976, 0x4cacb4, 0xdc9ec5, 0x96a362, 0x8eb7ed, 0xcd8777]
         );
-        assert_eq!(r.key_white, 0xf3dfb5);
-        assert_eq!(r.key_black, 0x1c160d);
+        assert_eq!(r.key_white, 0xe6dfd6);
+        assert_eq!(r.key_black, 0x221a12);
     }
 
     #[test]
@@ -512,15 +561,39 @@ mod tests {
         assert_eq!(m.ease_out, [0.2, 0.8, 0.2, 1.0]);
         assert_eq!(m.ease_in, [0.4, 0.0, 1.0, 1.0]);
         assert_eq!(m.ease_inout, [0.65, 0.0, 0.35, 1.0]);
-        assert_eq!(FONT_UI, "IBM Plex Sans JP");
-        assert_eq!(FONT_DISPLAY, "Barlow Condensed");
+        assert_eq!(FONT_UI, "Instrument Sans");
+        assert_eq!(FONT_DISPLAY, "Instrument Sans");
+        assert_eq!(FONT_JP, "IBM Plex Sans JP");
         assert_eq!(FONT_MONO, "JetBrains Mono");
         assert_eq!(FONT_FALLBACK_UI, "Noto Sans CJK JP");
     }
 
     #[test]
+    fn dimensions_match_quiet_console_spec() {
+        assert_eq!(dimensions::TOPBAR_HEIGHT, 60.0);
+        assert_eq!(dimensions::INSPECTOR_WIDTH, 288.0);
+        assert_eq!(dimensions::CENTER_MIN_WIDTH, 520.0);
+        assert_eq!(dimensions::BOTTOM_TRAY_HEIGHT, 164.0);
+        assert_eq!(dimensions::FOOTER_HEIGHT, 28.0);
+        assert_eq!(dimensions::PANEL_HEADER_HEIGHT, 44.0);
+        assert_eq!(dimensions::PANEL_HEADER_COMPACT_HEIGHT, 40.0);
+        assert_eq!(dimensions::TOOLBAR_HEIGHT, 40.0);
+        assert_eq!(dimensions::TIMELINE_TRACK_HEADER_WIDTH, 172.0);
+        assert_eq!(dimensions::TIMELINE_TRACK_HEADER_COMPACT_WIDTH, 160.0);
+        assert_eq!(dimensions::TIMELINE_RULER_HEIGHT, 24.0);
+        assert_eq!(dimensions::BUTTON_HEIGHT, 32.0);
+        assert_eq!(dimensions::TOOLBAR_BUTTON_HEIGHT, 28.0);
+        assert_eq!(dimensions::ICON_BUTTON_SIZE, 32.0);
+        assert_eq!(dimensions::PLAY_BUTTON_HEIGHT, 40.0);
+        assert_eq!(dimensions::BANNER_HEIGHT, 44.0);
+        assert_eq!(dimensions::FOCUS_RING_WIDTH, 2.0);
+        assert_eq!(dimensions::FOCUS_RING_OFFSET, 2.0);
+        assert_eq!(elevation::OVERLAY_OFFSET_Y, 8.0);
+        assert_eq!(elevation::OVERLAY_BLUR, 24.0);
+    }
+
+    #[test]
     fn major_pairs_meet_contrast_4_5() {
-        // §5.1 の主要ペア（実測: dark 14.59/6.90/7.94/9.01/7.64/8.35 等）。
         for (name, t) in [
             ("dark", ThemeTokens::dark()),
             ("light", ThemeTokens::light()),
@@ -549,18 +622,18 @@ mod tests {
         let l = ThemeTokens::light();
         let r = ThemeTokens::retro();
         let close = |actual: f64, expected: f64| (actual - expected).abs() < 0.15;
-        assert!(close(contrast_ratio(d.text, d.background), 14.59));
-        assert!(close(contrast_ratio(d.text_muted, d.surface), 6.90));
-        assert!(close(contrast_ratio(d.accent, d.surface), 7.94));
-        assert!(close(contrast_ratio(d.on_accent, d.accent), 9.01));
-        assert!(close(contrast_ratio(l.text, l.background), 14.11));
-        assert!(close(contrast_ratio(l.text_muted, l.surface), 5.25));
-        assert!(close(contrast_ratio(l.accent, l.surface), 6.34));
-        assert!(close(contrast_ratio(l.on_accent, l.accent), 6.65));
-        assert!(close(contrast_ratio(r.text, r.surface), 13.41));
-        assert!(close(contrast_ratio(r.text_muted, r.surface), 7.63));
-        assert!(close(contrast_ratio(r.accent, r.surface), 9.66));
-        assert!(close(contrast_ratio(r.on_accent, r.accent), 10.04));
+        assert!(close(contrast_ratio(d.text, d.background), 14.19));
+        assert!(close(contrast_ratio(d.text_muted, d.surface), 6.96));
+        assert!(close(contrast_ratio(d.accent, d.surface), 8.24));
+        assert!(close(contrast_ratio(d.on_accent, d.accent), 9.36));
+        assert!(close(contrast_ratio(l.text, l.background), 14.81));
+        assert!(close(contrast_ratio(l.text_muted, l.surface), 5.24));
+        assert!(close(contrast_ratio(l.accent, l.surface), 6.09));
+        assert!(close(contrast_ratio(l.on_accent, l.accent), 6.40));
+        assert!(close(contrast_ratio(r.text, r.background), 14.62));
+        assert!(close(contrast_ratio(r.text_muted, r.surface), 6.93));
+        assert!(close(contrast_ratio(r.accent, r.surface), 7.86));
+        assert!(close(contrast_ratio(r.on_accent, r.accent), 8.93));
     }
 
     #[test]

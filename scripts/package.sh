@@ -113,7 +113,7 @@ fi
 # --- licenses / notices ------------------------------------------------------
 cp assets/fonts/OFL.txt "$STAGE/licenses/Bravura-OFL.txt" 2>/dev/null || true
 cp assets/fonts/OFL-IBMPlex.txt "$STAGE/licenses/UI-Fonts-OFL-IBMPlex.txt" 2>/dev/null || true
-cp assets/fonts/OFL-BarlowCondensed.txt "$STAGE/licenses/UI-Fonts-OFL-BarlowCondensed.txt" 2>/dev/null || true
+cp assets/fonts/OFL-InstrumentSans.txt "$STAGE/licenses/UI-Fonts-OFL-InstrumentSans.txt" 2>/dev/null || true
 cp assets/fonts/OFL-JetBrainsMono.txt "$STAGE/licenses/UI-Fonts-OFL-JetBrainsMono.txt" 2>/dev/null || true
 cp native/clap-worker/vendor/CLAP-LICENSE.txt "$STAGE/licenses/CLAP-MIT.txt" 2>/dev/null || true
 if [ -n "${SFIZZ_LICENSE:-}" ] && [ -n "$bundled" ] && [ -f "$SFIZZ_LICENSE" ]; then

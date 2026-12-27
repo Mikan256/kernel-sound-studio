@@ -72,16 +72,17 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | 共通/Retro/鍵盤 | トップバー右端クリップなし、保存済み緑ピル、アイコントランスポート、SFZ パスバー、16 ステップパッド（番号/音名/ベロシティ/ON-OFF/選択）、ビット低減状態と操作ラベルの一致、15 白鍵＋10 黒鍵の連続形状と全白鍵ラベルを確認。 |
 | 自動検証 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、3 プロファイルのスモーク、Markdown 内部リンク検査 0 件。 |
 
-## UI デザイン刷新（A Console / T29）の確認
+## UI デザインシステム（Refined Console v2 / T32）の確認
 
 | 手順 | コマンド | 確認内容 |
 | :--- | :--- | :--- |
-| トークン/コントラスト/プリミティブ単体 | `cargo test -p kss-ui` | Dark/Light/Retro の全 hex、主要コントラスト 4.5:1 以上、ボタン状態色、寸法定数、同梱フォント/OFL/SHA-256 |
+| トークン/コントラスト/プリミティブ単体 | `cargo test -p kss-ui` | glacial-ink Dark/Light＋warm-tape Retro の全 hex、主要コントラスト 4.5:1 以上、ボタン状態色、寸法定数 60/288/164/28 等、同梱フォント/OFL/SHA-256 |
 | ワークスペース検証 | `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace` | 既存 T16〜T27 を含む全テスト・警告なし |
-| スモーク | `KSS_AUDIO_OUTPUT=null cargo run -q -p kss-app -- --smoke --profile daw|score|retro` | プロファイル初期化・既存スモーク手順・フォント登録失敗時フォールバックの非破壊 |
-| 手動 GUI（Wayland） | `cargo run -p kss-app -- --profile daw` 等 | トップバー 44px/Inspector 296px/下部 168px/フッター 24px、Dark/Light/Retro 切替、フォーカスリング、空状態/エラーカード/バナー入場、画面鍵盤 C4 押下、Score パートレール/音符パレット、Retro ステップの色・文字コントラスト |
+| スモーク | `KSS_AUDIO_OUTPUT=null cargo run -q -p kss-app -- --smoke --profile daw\|score\|retro` | プロファイル初期化・既存スモーク手順・フォント登録失敗時フォールバックの非破壊 |
+| 実アプリ GUI（niri） | `KSS_AUDIO_OUTPUT=null ./target/debug/kernel-sound-studio --profile <p> &` → `niri msg action screenshot-window` | 60px 統合トランスポートの中央寄せと 34px Instrument Sans タイムコード、DAW ツールバー単一行（`ミックスWAV書出` 非折返し）、無彩色波形＋選択 accent、288px ミキサー/リージョン、C3/C4/C5 鍵盤ラベルと C4 押下、実効 80px 鍵盤、Score パートレール/5 行ツールバー、Retro 16 ステップパッド、テーマ Dark/Light/Retro。スクリーンショットは `design/app-shots2/app-{daw,score,retro}.png`（ローカル gitignored、976×1040） |
 | スクリーンショット目視 | `scripts/screenshot-wayland.sh`（ツールがある環境） | 全プロファイルでクリップ・重なりなし（無い環境は理由付き SKIP） |
-| フォント資産 | `sha256sum assets/fonts/*.ttf assets/fonts/OFL-*.txt` | [design-system §4](design-system.md) の記録と一致 |
+| フォント資産 | `sha256sum assets/fonts/*.ttf assets/fonts/OFL-*.txt` | [design-system §2](design-system.md) の記録と一致 |
+| 残課題確認 | [design-system §7](design-system.md) | フォーカスリング外側 offset は GPUI border 代替、hover/タブ補間は即時、ローディング進捗 UI は非同期待機未接続、B/C 案は未実装 |
 
 ## 配布・回帰検証・性能ベースラインの検証確定（T27）
 

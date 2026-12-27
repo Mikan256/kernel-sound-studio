@@ -149,17 +149,17 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 
 - 本体は OSS（Apache-2.0）として公開します。`gpui = "0.3.0"` と `gpui-component = "1.1.0"` はいずれも Apache-2.0 です。GPL の Zed 本体 `ui` / `workspace` クレートは流用しません。
 - 音楽フォント Bravura は OFL（SIL Open Font License 1.1）に従って使用します。
-- UI 書体 IBM Plex Sans JP / Barlow Condensed / JetBrains Mono も SIL OFL 1.1 として同梱・登録し、ライセンス本文（`assets/fonts/OFL-*.txt`）を配布物へ含めます（[design-system](design-system.md)）。
+- UI 書体 Instrument Sans / IBM Plex Sans JP / JetBrains Mono も SIL OFL 1.1 として同梱・登録し、ライセンス本文（`assets/fonts/OFL-*.txt`）を配布物へ含めます（[design-system](design-system.md)）。
 - VST3 SDK（GPLv3 または Steinberg ライセンスのデュアル）、sfizz、CLAP、外部エングレーバ等の条件・配布形態は ADR-0006 に従い、採用／スパイク前に確認し、依存ライセンス一覧で追跡します。外部エングレーバはテスト用のみとし、製品動作には組み込みません。
 
 
-## 11. UI デザインシステム（A Console・T29）
+## 11. UI デザインシステム（Refined Console v2・T31/T32）
 
 根拠・資産記録: [デザインシステム](design-system.md)
 
-- パレットは oxide-amber（Dark / Light / Retro）。`kss-ui::ThemeTokens` が色・型・余白・角丸・寸法・モーション、`primitives` が状態付きボタン/タブ/バナー/空状態/エラーカード/fader/鍵盤を提供します。
-- 書体は IBM Plex Sans JP（UI）/ Barlow Condensed（タイムコード等の表示）/ JetBrains Mono（数値・コード）を `assets/fonts/` に同梱し、`kss_ui::register_ui_fonts` が全プロファイル起動時に GPUI へ登録します（失敗時は Noto Sans CJK JP 等へフォールバックし panic しない）。
-- シェルは既存の Center / Inspector 296px / Bottom 168px の DockArea 構成を維持し、トップバー 44px・フッター 24px、テーマ切替、タイムライン/ミキサー/画面鍵盤/Score/Retro の表示、Score Canvas のトークン追従を適用しています。
+- パレットは **glacial-ink**（Dark / Light）と **warm-tape**（Retro）。`kss-ui::ThemeTokens` が色・型・余白・角丸・寸法・モーション、`primitives` が状態付きボタン/タブ/バナー/空状態/エラーカード/progress/fader/鍵盤を提供します。単一アクセント（accent/focus/playhead）で、series 色はクロームに使いません。
+- 書体は Instrument Sans（UI・表示・タイムコード）/ IBM Plex Sans JP（和文フォールバック）/ JetBrains Mono（数値・コード）を `assets/fonts/` に同梱し、`kss_ui::register_ui_fonts` が全プロファイル起動時に GPUI へ登録します（失敗時は Noto Sans CJK JP 等へフォールバックし panic しない）。
+- シェルは既存の Center / Inspector 288px / Bottom 164px の DockArea 構成を維持し、トップバー 60px（中央トランスポート・34px Instrument Sans タイムコード）・フッター 28px、テーマ切替、無彩色タイムライン/静かなミキサー/画面鍵盤/Score/Retro、Score Canvas のトークン追従を適用しています。
 - キーバインド・マニフェスト・コマンド・プロファイル所有権・スモーク手順は不変です。`design/` のモックアップ/仕様はローカルのみ（gitignored）で、実装の正本は `docs/design-system.md` と `crates/kss-ui` です。
 - T30 視覚レビュー反映: Score は `LayoutOptions::justify_systems`（既定 false、Score 表示でのみ有効）で小節をページ幅へ水平展開し、幅フィット＋上端基準表示、Bravura は `ttf-parser` の OTF アウトラインを Canvas Path として直接描画します。DAW は GUI 起動時のみデモ音源リージョンを追加して実波形ピークを表示し、Retro は SFZ パスバー/16 ステップパッド、画面鍵盤は `layout_keyboard` による連続配置＋高コントラストラベルです。詳細と再撮影結果は [design-system §5-6](design-system.md) を参照してください。
-- 残課題: hover/press の 120ms 補間とタブ内容の 200ms 切替（GPUI 標準の即時状態切替を使用）、ローディング進捗 UI（現行アプリにスキャン UI なし）、Score 専用スクロールバー、波形キャッシュ/非同期デコード。詳細は [design-system §6](design-system.md) を参照してください。
+- 残課題: hover/press の 120ms 補間とタブ内容の 200ms 切替（GPUI 標準の即時状態切替を使用）、ローディング進捗 UI（`progress_bar` は実装済みだが非同期スキャン UI は未接続）、フォーカスリングの外側 offset（GPUI border 代替）、Score 専用スクロールバー、波形キャッシュ/非同期デコード。詳細は [design-system §7](design-system.md) を参照してください。

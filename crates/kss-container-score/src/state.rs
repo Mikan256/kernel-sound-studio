@@ -71,7 +71,7 @@ pub struct ScoreEditorState {
     import_report: Option<ImportReport>,
 }
 
-/// 表示用レイアウト設定: 各段を利用可能幅へ水平 justify する（A Console）。
+/// 表示用レイアウト設定: 各段を利用可能幅へ水平 justify する（A Quiet Console）。
 fn display_layout_options() -> LayoutOptions {
     LayoutOptions {
         justify_systems: true,

@@ -1,111 +1,229 @@
-# デザインシステム（A Console / oxide-amber）
+# デザインシステム — Refined Console v2（A Quiet Console / glacial-ink）
 
-[README](../README.md) / [アーキテクチャ](architecture.md) / [配布](distribution.md) / [手動検証チェックリスト](manual-checklist.md)
+最終更新: T32（2026-12-27）。T31 の仕様 `design/refined-spec.md` と凍結モックアップ
+`design/kss-refined-mockup.v2-approved.html` を実装のリファレンスとする。`design/` は
+ローカル・gitignored の成果物で、実装の正本は本ドキュメントと `crates/kss-ui` です。
 
-T29 で Kernel Sound Studio の UI を **A Console**（酸化アンバー系の計器パレット、IBM Plex Sans JP / Barlow Condensed / JetBrains Mono、1px ヘアライン＋フォーカスリング）へ刷新しました。既存の Center / Inspector（296px）/ Bottom（168px）の Dock 構成とマニュアル・キーバインド・プロファイル所有権は維持しています。
+## 1. コンセプト
 
-## 1. トークン（`crates/kss-ui/src/tokens.rs`）
+> 「静かなスタジオの計器：アルミと磁器の面、墨の文字、氷青のシグナル1色。数字だけが大きく、クロームは囁く。」
 
-`ThemeTokens` は既存フィールド名を保ちつつ、以下のトークンを追加しました。`ThemeRef` のキーは `dark` / `light` / `retro` のままです。
+- **Logic / Apple 的な簡潔さ:** 統合トランスポート、中央の大きなタイムコード、静かな罫線、
+  面の一段差（`bg → surface → raised`）だけで構成する。カードの多重枠・グラデーション・
+  グロー・左ボーダーカード・絵文字は使わない。
+- **単一アクセント:** `accent` は再生、選択、フォーカス、再生線の信号にだけ使う。波形・
+  トラック・ミキサーは無彩色で、選択リージョン / 選択トラックだけが accent を持つ。
+- **系列色は予備:** `ThemeTokens::series[1..6]` は生成パレットとして保持するが、
+  タイムライン・ミキサー・波形・鍵盤・Score のクロームでは使わない。トラックは番号・
+  名前・波形形状・M/S 文言で識別する。
+- **テーマ:** Dark（既定、既定のプロファイル表示） / Light / Retro（暖色ダーク）の 3 つ。
+  キー名 `retro` は互換のため維持し、中身は `warm-tape` 生成ダークへ差し替えた。
 
-### 1.1 パレット
+## 2. フォント（同梱・SIL OFL 1.1）
 
-| Token | Dark（既定） | Light | Retro |
-| :--- | :--- | :--- | :--- |
-| `--bg` / `background` | `#120f0b` | `#f7f3ec` | `#14100a` |
-| `--surface` / `surface` | `#16130f` | `#fdf9f2` | `#1c1710` |
-| `--raised` / `surface_alt` | `#1b1813` | `#fffdfa` | `#241d14` |
-| `--line` / `border` | `#27231e` | `#dcd7ce` | `#4a3a22` |
-| `--text` / `text` | `#e6e0d9` | `#27231e` | `#f2ddb8` |
-| `--muted` / `text_muted` | `#a49d94` | `#6e685f` | `#bda77f` |
-| `--accent` / `accent` | `#d1a255` | `#7c5500` | `#f0b45c` |
-| `--accent-soft` / `accent_soft`, `selection` | `#2e220d` | `#f6e5cc` | `#3a2a12` |
-| `--on-accent` / `on_accent` | `#000000` | `#ffffff` | `#1a1208` |
-| `--danger` / `danger` | `#ed8c81` | `#963d36` | `#f2988b` |
-| `--warn` / `warn` | `#d0a261` | `#7e5406` | `#e6c07c` |
-| `--ok` / `success` | `#7fbc8c` | `#316c40` | `#9dc792` |
-| `--info` / `info` | `#71b4db` | `#1f6588` | `#8fb8cf` |
-| `--focus` / `focus`（= accent） | `#d1a255` | `#7c5500` | `#f0b45c` |
-| `--playhead` / `playhead`（= text） | `#e6e0d9` | `#27231e` | `#f2ddb8` |
-| series 1–6 | `#d7ac69` `#44abc2` `#e69aba` `#86a866` `#99b2f4` `#ce8767` | `#714e02` `#04798e` `#7e3c5a` `#587736` `#3e528c` `#9a5838` | `#eab765` `#7fbfd0` `#e2a0b8` `#a7bd7b` `#a9b6ec` `#d39a7d` |
-| `--key-white` / `key_white` | `#e8dccb` | `#fffaf0` | `#f3dfb5` |
-| `--key-black` / `key_black` | `#1c1711` | `#2a2219` | `#1c160d` |
+| 役割 | ファミリ / ウェイト | ファイル | 出典 | SHA-256 |
+| --- | --- | --- | --- | --- |
+| UI・表示・タイムコード | **Instrument Sans**（可変 wdth/wght、400–600） | `assets/fonts/InstrumentSans[wdth,wght].ttf` | [google/fonts ofl/instrumentsans](https://github.com/google/fonts/tree/main/ofl/instrumentsans) | `b24f1812584816958afcf22e22d08e44318c5e51651e25d2438efdde389b33b1` |
+| 和文 UI / フォールバック | **IBM Plex Sans JP** Regular 400 | `assets/fonts/IBMPlexSansJP-Regular.ttf` | [google/fonts ofl/ibmplexsansjp](https://github.com/google/fonts/tree/main/ofl/ibmplexsansjp)（既存同梱） | `372f8bba95f386856ae435dc0e69f08db1cac29bed513d99171a0ae2d307ba2a` |
+| 和文 UI / フォールバック | **IBM Plex Sans JP** Medium 500 | `assets/fonts/IBMPlexSansJP-Medium.ttf` | 同上 | `1d09f5e25b19e54b2c55da70de58f9962512c3e07ed7c3e1c9bad77ace5c22e6` |
+| 和文 UI / フォールバック | **IBM Plex Sans JP** SemiBold 600 | `assets/fonts/IBMPlexSansJP-SemiBold.ttf` | 同上 | `5985c29d2d5d444072915cf5874dc80e0a3f5fadbf14a9e3013a03a8fe6d7ff5` |
+| データ・パス・サンプル数 | **JetBrains Mono**（可変 wght、400–600） | `assets/fonts/JetBrainsMono[wght].ttf` | [google/fonts ofl/jetbrainsmono](https://github.com/google/fonts/tree/main/ofl/jetbrainsmono)（既存同梱） | `48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda` |
 
-コントラスト比（WCAG 2.x）は `ThemeTokens` の単体テストで主要ペア（text/bg・muted/surface・accent/surface・on-accent/accent・danger/surface・ok/surface・info/surface）が全テーマ 4.5:1 以上であることと、Dark 14.59 / 6.90 / 7.94 / 9.01、Light 14.11 / 5.25 / 6.34 / 6.65、Retro 13.41 / 7.63 / 9.66 / 10.04 の実測値近似を確認しています。色だけに意味を運ばないため、トラックは番号チップ＋名称、パッドは位置＋音名＋ON/OFF 文言、エラーはアイコン＋「エラー」ラベルを併記します。
+**ライセンス本文（同梱、SHA-256）:**
 
-### 1.2 型・余白・角丸・寸法・モーション
+| ファイル | SHA-256 |
+| --- | --- |
+| `assets/fonts/OFL-IBMPlex.txt` | `7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da` |
+| `assets/fonts/OFL-InstrumentSans.txt` | `9e27a72ed30eb49a08678f6a5d6ed98ec7ba5368f541637ee0683ec9134ef966` |
+| `assets/fonts/OFL-JetBrainsMono.txt` | `b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d` |
+| `assets/fonts/OFL-FAQ.txt` | `2226f2d4aaa2fba54ebb26ff7f0256fb3d3b621e7714329a7de6f9429129a091` |
 
-- 書体定数: `FONT_UI = "IBM Plex Sans JP"`, `FONT_DISPLAY = "Barlow Condensed"`, `FONT_MONO = "JetBrains Mono"`。フォールバックは Noto Sans CJK JP / Noto Sans JP / Noto Sans Mono CJK JP / `.SystemUIFont`。
-- フォントサイズ: 11 / 11 / 13 / 15.5 / 18.5 / 22.5 / 27 px（`font_size_sm` / `font_size_2xs` / `font_size` / `font_size_title` / `font_size_l` / `font_size_xl` / `font_size_2xl`）。
-- 余白: `spacing_xs=4`, `space_2=6`, `spacing_sm=8`, `spacing_md=12`, `spacing_lg=18`, `space_6=24`, `space_7=36`, `space_8=48`。
-- 角丸: `radius=4`, `radius_panel=8`, `radius_overlay=13`。
-- 主要寸法定数（`kss_ui::dimensions`）: トップバー 44、インスペクタ 296、中央最小 520、下部トレイ 168、フッター 24、パネル見出し 34、ツールバー 36、タイムライン左列 168、ルーラー 24、通常ボタン 30、ツールバーボタン 26、トグル 24、Score パートレール 196、音符パレット 58、バナー 40、鍵盤白 104 / 黒 64。
-- モーション（`MotionTokens`）: 120 / 200 / 300 / 450 ms、ease-out `cubic-bezier(.2,.8,.2,1)`、ease-in `cubic-bezier(.4,0,1,1)`、ease-in-out `cubic-bezier(.65,0,.35,1)`。バナー入場は GPUI の `AnimationExt::with_animation` で 200ms ease-out（opacity + 上方向 8px）を実装し、`App::reduce_motion` を自動で尊重します。
+- **役割:** `kss_ui::fonts::ui_font()` は Instrument Sans、和文は `IBM Plex Sans JP` →
+  `Noto Sans CJK JP` → `Noto Sans JP` へフォールバック。`display_font()` は Instrument Sans
+  500（34px タイムコード等）。`mono_font()` は JetBrains Mono。`ui_font_weight(400/500/600)`
+  を使い、700 は使わない。
+- **登録:** `kss_ui::register_ui_fonts(cx)` が起動時に上記 5 ファイルを埋め込み登録する。
+  既登録時はキャッシュし、失敗しても panic せずフォールバックで継続する。
+- **廃止:** 旧コンデンス表示書体は v2 で製品表示から廃止（`FONT_DISPLAY` は Instrument Sans の
+  互換エイリアス）。TTF と OFL 本文は削除済み。配布物の `licenses/` は
+  `OFL-InstrumentSans.txt` をコピーする（`scripts/package.sh`）。
+- **Bravura**（Score 記譜、OFL）は従来どおり `assets/fonts/` に同梱し、Score 初期化時に登録する。
 
-## 2. プリミティブ（`crates/kss-ui/src/primitives.rs`）
+## 3. トークン（`crates/kss-ui/src/tokens.rs`）
 
-- `tool_button` / `compact_tool_button` / `primary_tool_button` / `disabled_tool_button` / `tab` / `text_label` / `badge` / `panel_header` / `panel_surface` / `separator` / `toolbar_row`。
-- `tool_button`: 既定 `raised` + `line`、hover `surface` + `muted`、押下 `accent_soft` + `accent`、selected `accent_soft` + `accent` 枠 + `accent` 文字、`primary_tool_button` は選択時 `accent` 面 + `on-accent`、disabled は破線 + `muted` + no pointer、focus-visible は 2px `accent`。
-- `banner`（danger / warn / info、10% 混合面 + 枠 + アイコン + ラベル、入場 200ms）、`empty_state` / `empty_state_with_actions`、`error_card`、`fader`、`keyboard_key` / `keyboard`、`mix_color`。
+### 3.1 カラーパレット（`glacial-ink` / `warm-tape retro`）
 
-## 3. UI 適用範囲（`crates/kss-app/src/ui.rs`、`crates/kss-container-score/src/canvas.rs`）
+生成元: `palette.py --hue 226 --mood calm --scheme mono --chroma 0.11 --name glacial-ink`、
+Retro は `palette.py --hue 66 --mood warm --scheme mono --chroma 0.10 --name warm-tape` の
+dark セット。`design/refined-palette.css` と同じ値で、コンポーネントは必ず `ThemeTokens`
+参照を使い、hex リテラルを置かない。
 
-- トップバー 44px: ブランドマーク 24×24、プロファイル segmented、再生（アクティブ時 accent 面）/停止/undo/redo、Barlow Condensed 27px タイムコード + mono サンプル数、状態バッジ、テーマ切替（dark→light→retro）、終了。gpui-component の DockArea 配色・フォントも `apply_component_theme` で同期。
-- DockArea: Inspector 296px、Bottom 168px、フッター 24px（プロジェクト名・BPM/拍子/サンプルレート・ショートカット・プロファイル）。
-- パネル見出し 34px、本文余白はトークン参照。
-- タイムライン: 左トラック列 168px（series 色チップ、選択トラックは accent-soft）、ルーラー 24px、リージョン面 + 合成波形バー + 選択 2px accent 輪郭、playhead 2px 線 + 上端マーカー。
-- ミキサー: マスターバスカードに `fader`、トラック行は選択 accent-soft + 枠、空時は `empty_state`。
-- 画面鍵盤: MIDI 48〜72（15 白鍵 + 10 黒鍵）、`key_white`/`key_black`、押下 `accent`/`on_accent`、白鍵の C3/C4/C5 ラベル（C4 は accent）。
-- プラグインラック: Daw の `last_error` を `error_card` で表示。
-- Score: 警告バナー（`banner`）、アクティブパート選択、左 196px パートレール＋上 58px 音符パレット枠。キャンバス紙面は `surface_alt`、インクは `text`、アクセント/再生カーソルは `accent`/`playhead`、テキストは `FONT_UI`。
-- Retro: ON ステップは accent 面、選択列は accent-soft、音名表示。
-- プレースホルダ: `empty_state`。
+| Token（`ThemeTokens`） | Dark（既定） | Light | Retro（warm-tape） |
+| --- | --- | --- | --- |
+| background / `--bg` | `#0d1011` | `#eff4f6` | `#120f0b` |
+| surface / `--surface` | `#111415` | `#f5fafd` | `#17130f` |
+| surface_alt / `--raised` | `#151819` | `#fcfefe` | `#1c1714` |
+| border / `--line` | `#1e2325` | `#d2d9db` | `#28231e` |
+| text / `--text` | `#d9dfe2` | `#1c2022` | `#e7e0d9` |
+| text_muted / `--muted` | `#98a0a3` | `#636a6d` | `#a69d94` |
+| accent / focus / playhead | `#5eb8db` | `#036785` | `#d69e64` |
+| accent_soft / selection | `#0f2731` | `#d1edfa` | `#302111` |
+| on_accent | `#000000` | `#ffffff` | `#000000` |
+| danger | `#e88f85` | `#91423b` | `#e88f85` |
+| warn | `#cca369` | `#7b5519` | `#cca369` |
+| success / `--ok` | `#84ba8f` | `#376b44` | `#84ba8f` |
+| info | `#6bbbb6` | `#0f6c67` | `#78b3d6` |
+| key_white / key_black | `#e6eaec` / `#14191b` | `#fcfdfe` / `#1f2426` | `#e6dfd6` / `#221a12` |
+| series-1..6（予備） | `#72c0e0` `#ca8495` `#95c38d` `#8f96d2` `#e1a67c` `#4eadab` | `#035e79` `#965566` `#376131` `#60669f` `#7a471e` `#087c7a` | `#dca976` `#4cacb4` `#dc9ec5` `#96a362` `#8eb7ed` `#cd8777` |
 
-## 4. 同梱フォント資産とライセンス
+**コントラスト実測（WCAG、単体テストで固定）:**
 
-`assets/fonts/` に SIL Open Font License 1.1 の UI 書体を同梱し、`crates/kss-ui/src/fonts.rs` が `include_bytes!` で埋め込み、起動時（全プロファイル）に `register_ui_fonts` で GPUI テキストシステムへ登録します。登録失敗時は panic せず、フォールバック書体で描画を継続します。
+| ペア | Dark | Light | Retro |
+| --- | --- | --- | --- |
+| text / bg | 14.19:1 | 14.81:1 | 14.62:1 |
+| text / surface | 13.75:1 | 15.62:1 | 14.00:1 |
+| muted / surface | 6.96:1 | 5.24:1 | 6.93:1 |
+| accent / surface | 8.24:1 | 6.09:1 | 7.86:1 |
+| on_accent / accent | 9.36:1 | 6.40:1 | 8.93:1 |
+| danger / surface | 7.67:1 | 6.56:1 | 7.65:1 |
 
-| ファイル | サイズ | SHA-256 | 出典 | ライセンス本文 |
-| :--- | ---: | :--- | :--- | :--- |
-| `IBMPlexSansJP-Regular.ttf` | 2,396,484 | `372f8bba95f386856ae435dc0e69f08db1cac29bed513d99171a0ae2d307ba2a` | google/fonts `ofl/ibmplexsansjp` | `OFL-IBMPlex.txt` |
-| `IBMPlexSansJP-Medium.ttf` | 2,389,060 | `1d09f5e25b19e54b2c55da70de58f9962512c3e07ed7c3e1c9bad77ace5c22e6` | 同上 | 同上 |
-| `IBMPlexSansJP-SemiBold.ttf` | 2,388,720 | `5985c29d2d5d444072915cf5874dc80e0a3f5fadbf14a9e3013a03a8fe6d7ff5` | 同上 | 同上 |
-| `BarlowCondensed-SemiBold.ttf` | 109,428 | `7b619d14bc2327509a9ef32b0890f709626f7ecc9ff61191c2a4314c5499d2d9` | google/fonts `ofl/barlowcondensed` | `OFL-BarlowCondensed.txt` |
-| `JetBrainsMono[wght].ttf` | 187,208 | `48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda` | google/fonts `ofl/jetbrainsmono` | `OFL-JetBrainsMono.txt` |
+すべて 4.5:1 以上（`major_pairs_meet_contrast_4_5`）。状態色は必ずアイコン＋ラベルを併記し、
+色だけで意味を伝えない。
 
-既存の音楽フォント Bravura（`Bravura.otf`, `OFL.txt`, `OFL-FAQ.txt`）は [score-subset §10](score-subset.md) の記録のまま維持しています。UI 書体の OFL 本文は配布アーカイブの `licenses/` にも同梱されます（`scripts/package.sh`）。
+### 3.2 タイポグラフィ・余白・角丸・寸法・モーション
 
-## 5. T30 視覚・実操作修正（Wayland スクリーンショットレビュー反映）
+- **Type scale（`scales.py --target app --base 14 --ratio 1.25 --density normal`）:**
+  `font_size_2xs / font_size_sm = 11`, `font_size = 14`, `font_size_title = 17.5`,
+  `font_size_l = 22`, `font_size_xl = 27.5`, `font_size_2xl = 34`。行送り 1.5 / 1.3 / 1.15、
+  大表示は letter-spacing −0.02em、数値は tabular-nums。日本語ラベルは sentence-case。
+- **Spacing:** `spacing_xs = 4`, `spacing_sm = 8`, `spacing_md = 12`, `spacing_lg = 16`,
+  `space_6 = 24`, `space_7 = 32`, `space_8 = 48`, `space_9 = 64`（`space_2` は 8 の互換別名）。
+- **Radius:** `radius = 4`（操作系・チップ・リージョン・入力）、`radius_panel = 8`
+  （パネル・セグメント容器）、`radius_overlay = 14`（オーバーレイ / シート）、
+  `radius_pill = 999`（再生丸ボタン・メーター・進捗）。
+- **Elevation:** 罫線 1px `border`。影はオーバーレイのみ
+  `elevation::OVERLAY_OFFSET_Y = 8`, `OVERLAY_BLUR = 24`, `OVERLAY_ALPHA = 0.28`
+  （`0 8px 24px rgba(0,0,0,.28)`）。グロー・多重影・グラデーションは禁止。
+- **Dimensions（`tokens::dimensions`）:** TOPBAR 60 / INSPECTOR 288 / CENTER_MIN 520 /
+  BOTTOM_TRAY 164 / FOOTER 28 / PANEL_HEADER 44 / PANEL_HEADER_COMPACT 40 / TOOLBAR 40 /
+  TIMELINE_TRACK_HEADER 172（compact 160） / TIMELINE_RULER 24 / BUTTON 32 /
+  TOOLBAR_BUTTON 28 / ICON_BUTTON 32 / PLAY_BUTTON 40 / TOGGLE 24 / MS_TOGGLE 24×22 /
+  FIELD 32 / SCORE_PART_RAIL 196 / NOTE_PALETTE 58 / BANNER 44 / KEY_WHITE 104 /
+  KEY_BLACK 64 / FOCUS_RING 2px（offset 2px、横 fader 容器のみ 3px）。
+  `KEY_WHITE_HEIGHT = 104` / `KEY_BLACK_HEIGHT = 64` は 164px トレイ＋40px 見出しの
+  仕様寸法（モックアップ基準）。実アプリでは DockArea のタブバーとステータス行が
+  同じ 164px 内に収まるため、画面鍵盤は実効高
+  `BOTTOM_TRAY_HEIGHT − PANEL_HEADER_COMPACT_HEIGHT − TOOLBAR_BUTTON_HEIGHT − 16 = 80px`
+  （最小 64px）に適応し、押下状態行とフッターのクリップを防ぐ。
+- **Icon:** 24 グリッド、表示 16 / 20 / 24px、1.5px ストローク、round cap/join、
+  `currentColor`。絵文字は使わない。
+- **Motion（`MotionTokens::DEFAULT`）:** 120ms micro / 200ms small / 300ms large / 450ms xl。
+  ease-out `cubic-bezier(.2,.8,.2,1)`、ease-in `cubic-bezier(.4,0,1,1)`、
+  ease-inout `cubic-bezier(.65,0,.35,1)`。再生位置は 50ms ポンプ（線形）、
+  `prefers-reduced-motion` では opacity のみ／即時切替。
+- **Focus:** `focus` = `accent`、2px リング。`focus_visible()` でキーボード操作時のみ表示し、
+  offset 2px トークンは予約（GPUI の border ベースリングは外側オフセットを持たないため、
+  現行描画は 2px accent 枠で代替 — 残課題参照）。
 
-T29 の実アプリ 976×1040 Wayland スクリーンショット（ローカル `design/app-shots/`、gitignored）を確認し、以下を T30 で修正しました。
+## 4. プリミティブ（`crates/kss-ui/src/primitives.rs`）
 
-- **トップバー/レスポンシブ**: アイコン化した再生/停止/Undo/Redo（Canvas 図形、絵文字なし）、緑の「保存済み」ピル、アイコンのテーマ/終了、タイムコードの行高固定。1100px 未満では初期化/資産バッジを省略し、976px でも右端クリップ・サンプル表示重なりを解消。
-- **共通フォント適用**: 全トップレベルパネルの重複見出しを除去し、各パネルルートへ `ui_font()`、数値/パスへ `mono_font()`、タイムコード/音名へ `display_font()` を徹底。
-- **右インスペクタ**: デバッグダンプを廃止し、選択リージョンのオフセット/長さ/フェード/開始位置カード＋操作ボタン＋ヒント、未選択時は `empty_state` を表示。
-- **DAW タイムライン**: 中央既定タブをタイムライン、下部既定タブを画面鍵盤へ。GUI 起動時のみ（ヘッドレス/スモークは不変）に 1 秒・48,000 samples のデモ音源リージョン「Demo Tone.wav」を追加し、WAV から実ピークを算出して波形・リージョン枠・24px ルーラー・再生線を描画。タイムラインの重複トランスポート/プロジェクトボタンとデバッグ行を整理し、コンパクトな編集ツールバー＋状態バッジへ。
-- **ビット低減**: DAW/Retro とも状態ピル（緑 ON / muted OFF）と「ビット低減をONにする/OFFにする」操作ボタンへ統一し、表示と操作の矛盾を解消。
-- **画面鍵盤**: `layout_keyboard` の座標を使い、15 白鍵＋10 黒鍵を連続配置して黒鍵を正しく重ねる。白鍵ラベルは `key_black` インクで高コントラストにし、C3〜C5 の全白鍵名を読めるようにした（押下は `accent`/`on_accent`）。
-- **Retro**: 上部に SFZ パスバー（パス/未指定・開く/解除）、16 ステップを番号/音名/ベロシティ/ON-OFF/選択枠付きのパッドへ、ツールバーをコンパクト化し、ピアノロール Canvas を領域全体へ拡大。
-- **Score**: `LayoutOptions::justify_systems`（既定 `false`、既存 golden 不変）を追加し、Score コンテナの表示設定でのみ有効化。`kss-score-layout` の新 golden `tests/fixtures/justified_layout.golden` と単体テストを追加。`CanvasTransform::fit_scale` を幅フィット優先へ変更し、縦に収まらないページは上端表示（縦スクロール/ページ切替）。空スコアでも 4 小節がページ幅に水平展開される。
-- **Bravura 実グリフ描画**: GPUI/cosmic-text が Latin `'m'` を持たない SMuFL フォントを主書体として読み込まない問題を回避するため、同梱 `Bravura.otf` のグリフアウトラインを `ttf-parser` で抽出し Canvas の `Path` として直接描画する（`crates/kss-container-score/src/canvas.rs`）。クレフ・拍子・符頭などが実グリフとして表示される。
-- **再撮影確認（2026-12-27, niri）**: `design/app-shots/app-{daw,score,retro}.png` を 976×1040 で再取得。Score は五線・ト音記号/ヘ音記号・4/4・小節線・パートレールが読め、DAW は波形リージョン・ルーラー・再生線・構造化インスペクタ・鍵盤ラベルが確認でき、Retro は SFZ バー/16 パッド/状態表示/鍵盤が確認できる。
+- **Button:** default = `surface_alt`＋`border`＋`text`。hover = `surface`＋`text_muted` 枠。
+  active / selected = `accent_soft`＋`accent` 枠＋`accent` 文字、primary は `accent` 面＋
+  `on_accent`。compact toolbar ボタンは非選択時 transparent＋muted 文字で、hover で面が出る
+  静かなクローム。disabled は破線枠＋破線背景なし＋muted 文字（opacity で薄めない）。
+- **Icon button:** 非選択は transparent＋muted、hover で `surface_alt`、selected は
+  `accent_soft` / `accent`、disabled は破線。play は 40px 丸（`radius_pill`）で、
+  再生中は `accent` 面＋`on_accent`。
+- **Tab / Panel header:** tab は 44px、11px・500、選択時 600＋下 2px `accent`。
+  パネル見出しは 44px（compact 40px）、`surface` 背景＋下 1px 罫線。
+- **Banner / Error card:** バナーは 44px・danger/surface 10% 混合面＋45% 混合枠＋
+  16px アイコン＋「エラー」ラベル（色だけに依存しない）。エラーカードは 8×10 パディング、
+  radius 8、danger 8% 混合面＋45% 混合枠。復旧アクション（別名で保存 / 再試行 / SFZを開く /
+  復旧 / 状態保存 / 閉じる）を必ず置く。
+- **Empty state:** 罫線カードを重ねず、面の中央にアイコン（呼び出し側）・17.5px 見出し・
+  14px 説明・任意 CTA を置く。破線の空枠は使わない。
+- **Progress:** `progress_bar(fraction, &tokens)` は高さ 4px、track = `border`、
+  fill = `accent`、radius pill。ローディング/スキャンの 3/5 は `aria-valuenow=3` と文言で示す。
+- **Fader / Keyboard:** fader は 4px レール＋accent の塗り、フォーカスリング 2px。
+  鍵盤は `key_white` / `key_black` のテーマ色に従い、白鍵ラベルは `key_black`（高コントラスト）、
+  押下は `accent` 面＋`on_accent`。押下 C4 はウェイト 600。
+- **コンポーネントテーマ:** `kss-app::ui::apply_component_theme` が `Theme` の
+  background / surface / border / text / muted / accent / accent_soft / focus / tab_active /
+  radius / radius_lg / font_family を `ThemeTokens` から同期する。コンポーネント内に
+  hex リテラルを置かない。
 
-## 6. 実装状況と残課題
+## 5. A Quiet Console の実装（`crates/kss-app/src/ui.rs`）
 
-実装済み:
-- §5 トークン全 hex、型/余白/角丸/寸法/モーション、コントラスト単体テスト。
-- プリミティブ刷新と追加 API、`tool_button` の状態、`banner` 入場アニメーション（reduced-motion 対応）。
-- UI 書体の同梱・登録・フォールバック・ライセンス/ハッシュ記録。
-- トップバー、Dock 寸法、タイムライン（実波形ピーク）、ミキサー（fader/empty_state）、画面鍵盤、Retro ステップ/SFZ バー、Score 水平 justify/幅フィット/Bravura アウトライン、プラグイン `error_card`、テーマ切替、キャンバスのトークン追従。
-- 既存のキーバインド・マニフェスト・プロファイル・コマンド・スモーク手順は不変。
+- **シェル:** トップバー 60px（ブランド＋プロファイル segmented、中央に undo/redo／
+  play 40px／stop／34px Instrument Sans のタイムコード＋11px samples、右に「再生中」チップ・
+  「保存済み / 未保存の変更あり」ピル・テーマ切替・終了 quiet ボタン）。フッター 28px
+  （プロジェクト名・BPM・拍子・サンプルレート／ショートカット・プロファイル）。
+  DockArea は Center / Inspector 288px / Bottom 164px を維持し、Dock / PanelSlot /
+  コマンド / ショートカット / プロジェクト形式は不変。
+- **DAW タイムライン:** 単一行の compact ツールバー（WAV追加・トラック追加/削除・
+  リージョン分割/末尾トリム/削除・←→移動・ミックスWAV書出をセパレータでグルーピング）。
+  波形は無彩色（`text_muted`）、選択リージョンのみ 2px accent 枠＋accent_soft 混合面＋
+  accent 波形＋再生線 2px accent＋上端 8px 三角。トラック列は 172px、番号チップは
+  無彩色（選択時 accent、`on_accent`）、M/S は 24×22 のトグル。重複ステータス行・
+  デフォルトのヒント文は通常時に出さない（エラー/メッセージ時のみ 1 行）。
+- **Inspector（ミキサー）:** マスターバス（22px Instruments Sans dB、16 セルメーター、
+  横 fader バー、−1/+1/0dB、再生状態テキスト）、トラック 4 行（34px、選択は accent_soft、
+  番号チップは選択時 accent、gain/pan、M/S フラグ）、トラック追加/削除/ミュート/ソロ、
+  音量/パン 5 ボタン、名前入力＋名前適用、ミックスWAV書出を独立右寄せ行に配置。
+  4 行以上/長い名前でも折返しを起こさない。
+- **Inspector（リージョン）:** 選択リージョンのファイル名・オフセット・長さ・フェード・
+  開始位置を 21px 行で整理。トリム/フェードは compact quiet ボタン。空状態は説明のみ。
+  エラーは 44px バナー＋エラーカードで表示。
+- **画面鍵盤:** 15 白＋10 黒の連続配置（`layout_keyboard`）、ラベルは C3 / C4 / C5 のみ、
+  押下 C4 は accent、MIDI 48–72。実効キー高は 80px（上記寸法式）に適応し、見出し/
+  ステータス行を 28px コンパクトボタン＋py 2px で整列してクリップを防ぐ。
+- **Retro:** SFZ バー（36px、ラベルは muted「SFZ 音源」）、compact ツールバー、
+  ビット低減状態行、16 ステップパッド＋状態行を `surface` セクションにまとめ、
+  パッドのマイクロテキストは opacity を使わず fg を明示（低コントラスト改善）、
+  パターン/ピアノロールはテーマトークンに追従、デフォルトのヒント文を削除。
+- **Score:** ツールバーを 5 バンドに圧縮（compact quiet ボタン、音符パレット 58px 固定）、
+  パート名・略称・歌詞入力と適用は左 196px パートレールへ移動。キャンバス/紙面/選択/
+  再生カーソルは `ThemeTokens` 追従（`kss-container-score/src/canvas.rs`）、MusicXML 警告は
+  バナー表示。既存の音符入力・パート編集・歌詞 IME・Undo は不変。
+- **音声編集 / PluginRack:** パネル面を `surface` に統一し、ツールバーボタンを compact quiet
+  へ統一。PluginRack のデバッグ行は mono 11 muted に整理し、空のデフォルトヒントを非表示。
+- **テーマ切替:** トップバーの月アイコンで dark → light → retro を循環。既存の
+  `ThemeRef` キー・プロファイル遅延初期化・起動テーマ適用を維持。
 
-残課題（意図的に未実装／今後の拡張）:
-- ボタン hover/press とテーマ切替の 120ms 補間は、GPUI の `hover`/`active` スタイルが即時適用のため未実装（トークン値は定義済み）。タブ内容の 200ms 切替も DockArea 標準の挙動に委ねています。ドロワー/コマンドパレット等の 300ms/450ms は A Console に存在しないため将来用トークンのみ。
-- B 案（常設バス/コマンドパレット）・C 案（インライン展開/テープデッキ）は T29 のスコープ外。
-- ローディング進捗バー（プラグイン/SFZ スキャン）は現行アプリに非同期スキャン UI が無いため専用プリミティブ未実装。無効ボタン（`disabled_tool_button`）と `empty_state` / `error_card` は API として提供済み。
-- Score のツールバーは多数の既存ボタンを維持するため複数行のままです（音符パレットは 58px の最小高でまとめ、パートレールは 196px）。縦スクロールは既存ホイール/ページ切替に委ね、専用スクロールバーは未実装です。
-- 波形はデモ音源（GUI 起動時のみ追加）と実 WAV ピークを描画しますが、波形キャッシュ/非同期デコードは未実装（描画時にデコード）。MIDI リージョンは等間隔ブロック表示です。
+## 6. 検証とスクリーンショット
 
-## 7. `design/` ディレクトリについて
+- 必須検証（T32）: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`, 3 プロファイルの `--smoke`（指定の環境変数）、Markdown 内部リンク、
+  `sha256sum` 照合。結果は最終報告／T33 で確認する。
+- スクリーンショット: 旧 `design/app-shots/` は v1 の記録。v2 の実アプリ撮影は
+  `design/app-shots2/app-{daw,score,retro}.png` に保存済み（niri で T32 最新ビルドを撮影、2026-12-27、976×1040）。
+  DAW ツールバーはラベル短縮（`トラック+` / `トラック−` / `分割` / `削除`）とコンパクト余白で
+  全ボタンが 1 行に収まり、`ミックスWAV書出` の折返しを解消した。トップバーは左グループ・
+  中央 transport・右グループの 3 分割で、左右を等しい `flex_1`、中央を `flex_none` にして
+  中央 transport グループを確実に中央寄せしている（左グループは 1120px 未満で wordmark を省略）。
+  視覚レビューは T33。
+- モックアップ（ローカル）: `design/kss-refined-mockup.v2-approved.html`,
+  `design/refined-spec.md`, `design/refined-palette.css`, `design/refined-scales.css`,
+  `design/refined-shots/`。
 
-T28 のモックアップ・仕様（`design/spec.md`, `design/kss-design-mockup.html`, `design/palette.css`, `design/scales.css`, `design/shots/`）はローカル参照資料であり、`.gitignore` の `/design/` でリポジトリのコミット対象外です。実装の正本は本ドキュメントと `crates/kss-ui/src/tokens.rs` / `primitives.rs` です。
+## 7. 残課題（既知の未実装・制約）
+
+- **フォーカスリングの外側 offset:** GPUI の border ベース `focus_visible` で 2px accent を
+  描画している。CSS モックアップの `outline-offset: 2px` は GPUI で直接表現できないため、
+  トークン（`FOCUS_RING_OFFSET`）だけ予約し、実描画は枠と同色で代替。将来 GPUI の
+  outline/shadow 対応時に実装する。
+- **アニメーション:** hover/press は即時（GPUI 標準）。120ms/200ms 補間・バナー入場・
+  オーバーレイの 200ms ease-out はモックアップ/トークン値であり、実アプリの補間適用は
+  将来課題（`MotionTokens` は定義済み）。
+- **ローディング進捗ウイジェット:** `progress_bar` プリミティブと 3/5 文言は用意したが、
+  現行プラグインホストには非同期スキャン UI がないため、実アプリの PluginRack へ
+  ローディング行は未接続。エラーカード・無効ボタン・エラーバナーは実装済み。
+- **B / C 案:** B Focus Stage（左レール＋フローティング・トランスポート＋オーバーレイ）と
+  C Split Mix（常設ミキサー）は比較用の別案。T32 では推奨 A Quiet Console のみ実装した。
+  Score / Retro の専用モックアップボードは無く、実装は既存レイアウト＋新トークンで適用。
+- **実アプリの視覚確認:** 3 プロファイルの smoke と niri スクリーンショットで確認し、
+  詳細なピクセル比較・狭幅 960×600・実機 IME / 物理 MIDI は T33 / 手動チェックリストへ残す。
+- **系列色:** データ可視化用に予備トークンを保持しているが、クロームへの利用は禁止のまま。
+  将来の解析グラフ等で `contrast.py --palette` による再監査が必要。
+- **デザインモックアップの整合:** 凍結コピーは `design/kss-refined-mockup.v2-approved.html`。
+  モックアップの B/C ボードやモーションの完全再現は実装対象外（承認済み仕様の参照資料）。

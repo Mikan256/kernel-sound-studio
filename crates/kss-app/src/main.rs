@@ -890,7 +890,7 @@ fn main() {
 
     app.run(move |cx| {
         gpui_component::init(cx);
-        // UI 書体（OFL: IBM Plex Sans JP / Barlow Condensed / JetBrains Mono）を
+        // UI 書体（OFL: Instrument Sans / IBM Plex Sans JP / JetBrains Mono）を
         // 全プロファイルで登録する。失敗しても起動は続行し、primitives 側の
         // フォールバック（Noto Sans CJK JP 等）で描画する（panic しない）。
         match kss_ui::register_ui_fonts(cx) {

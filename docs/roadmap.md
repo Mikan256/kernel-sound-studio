@@ -22,6 +22,8 @@
 | T21 | 譜面入力・パート編集UX | — | done |
 | T22 | 配布・回帰検証・性能ベースライン | T21 | done |
 | T29 | UI デザイン刷新（A Console / oxide-amber） | — | done |
+| T31 | Refined Console v2 モックアップ＋仕様（design/ ローカル） | T29 | done |
+| T32 | Refined Console v2（A Quiet Console / glacial-ink＋warm-tape）実装・検証 | T31 | done |
 
 ## 各タスクの要点
 
@@ -86,6 +88,12 @@
 ### T29 UI デザイン刷新（A Console / oxide-amber）（実装済み）
 
 - `kss-ui` のトークン/プリミティブ/UI 書体同梱と起動時登録、`kss-app` の主要クローム/パネル/鍵盤/ミキサー/Score/Retro、Score Canvas のトークン追従を実装しました（詳細・残課題は [design-system](design-system.md)）。キーバインド・マニフェスト・スモーク手順は不変です。
+
+### T32 Refined Console v2（A Quiet Console / glacial-ink＋warm-tape）（実装済み）
+
+- Instrument Sans（OFL 1.1）を追加し IBM Plex Sans JP を和文フォールバック、JetBrains Mono を数値用に維持。旧表示書体は製品から廃止し、配布ライセンスを `OFL-InstrumentSans.txt` に更新しました。フォント・OFL の SHA-256 は [design-system](design-system.md) に記録します。
+- `ThemeTokens` を glacial-ink Dark/Light＋warm-tape Retro へ更新し、角丸 4/8/14、寸法 60/288/164/28/44/40/172/24/32/28/44/104/64、focus/motion トークンを追加しました。DAW は無彩色波形＋選択 accent・静かなミキサー、画面鍵盤は C3/C4/C5 ラベルのみ、Score/Retro はコンパクト化とコントラスト改善を行いました。
+- Dock/PanelSlot/コマンド/ショートカット/プロジェクト形式/オーディオ処理は不変です。残課題は [design-system §7](design-system.md) を参照してください。
 
 ### T22 配布・回帰検証・性能ベースライン（実装済み）
 

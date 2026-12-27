@@ -283,7 +283,7 @@ pub fn paint_score_canvas(
     let page_x = transform.origin_x as f32;
     let page_y = transform.origin_y as f32;
 
-    // A Console: 譜面ページはテーマの `--raised` 面、罫線・本文はトークンに従う。
+    // A Quiet Console: 譜面ページはテーマの `--raised` 面、罫線・本文はトークンに従う。
     let paper = tokens.surface_alt;
     let ink = tokens.text;
     let ledger_ink = tokens.text_muted;
