@@ -44,8 +44,49 @@ fetch_sdk() {
 
 fetch_sdk
 
+# X11 headers/libraries (for IPlugView editor embedding). Package: libx11-dev.
+X11_INC="${KSS_X11_INCLUDE_DIR:-}"
+if [ -z "$X11_INC" ]; then
+    for d in /usr/include /usr/local/include; do
+        if [ -f "$d/X11/Xlib.h" ]; then X11_INC="$d"; break; fi
+    done
+fi
+if [ -z "$X11_INC" ] || [ ! -f "$X11_INC/X11/Xlib.h" ]; then
+    echo "X11 headers not found (X11/Xlib.h). Install libx11-dev (and x11proto-dev)" >&2
+    echo "or set KSS_X11_INCLUDE_DIR=/path/to/include." >&2
+    exit 1
+fi
+X11_LIB="${KSS_X11_LIB_DIR:-}"
+probe="$(g++ -print-file-name=libX11.so 2>/dev/null || true)"
+probe6="$(g++ -print-file-name=libX11.so.6 2>/dev/null || true)"
+X11_LINK=""
+if [ -n "$X11_LIB" ]; then
+    if [ -e "$X11_LIB/libX11.so" ]; then
+        X11_LINK="-L$X11_LIB -lX11"
+    elif [ -e "$X11_LIB/libX11.so.6" ]; then
+        X11_LINK="$X11_LIB/libX11.so.6"
+    elif [ -n "$probe6" ] && [ -f "$probe6" ]; then
+        # Dev package may contain a dangling .so symlink while the runtime
+        # libX11.so.6 is installed system-wide; link the runtime directly.
+        X11_LINK="$probe6"
+    else
+        echo "libX11 not found in KSS_X11_LIB_DIR=$X11_LIB (and no system libX11.so.6)" >&2
+        exit 1
+    fi
+else
+    if [ -n "$probe" ] && [ -f "$probe" ]; then
+        X11_LINK="-lX11"
+    elif [ -n "$probe6" ] && [ -f "$probe6" ]; then
+        X11_LINK="$probe6"
+    else
+        echo "libX11 not found. Install libx11-dev or set KSS_X11_LIB_DIR=/path/to/libdir." >&2
+        exit 1
+    fi
+fi
+
 "$CXX" -std=c++17 -O2 -Wall -Wextra \
   -I"$SDK_DIR" -I"$SDK_DIR/base" -I"$SDK_DIR/public.sdk" -I"$SDK_DIR/pluginterfaces" \
+  -I"$X11_INC" \
   -DSMTG_OS_LINUX=1 -DRELEASE=1 -DNDEBUG \
   "$ROOT/src/kss_vst3_worker.cpp" \
   "$SDK_DIR/base/source/fobject.cpp" \
@@ -72,6 +113,6 @@ fetch_sdk
   "$SDK_DIR/public.sdk/source/vst/utility/stringconvert.cpp" \
   "$SDK_DIR/public.sdk/source/vst/vstinitiids.cpp" \
   "$SDK_DIR/public.sdk/source/common/commoniids.cpp" \
-  -o "$OUT" -ldl -lpthread -lm
+  -o "$OUT" $X11_LINK -ldl -lpthread -lm
 
 echo "built: $OUT"

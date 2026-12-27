@@ -1,8 +1,11 @@
 /target
-# native CLAP worker build artifact (rebuild via native/clap-worker/build.sh)
+# native CLAP worker build artifacts (rebuild via native/clap-worker/build.sh or build-windows.ps1)
 /native/clap-worker/kss-clap-worker
-# native VST3 worker build artifact and fetched SDK cache (rebuild via native/vst3-worker/build.sh)
+/native/clap-worker/kss-clap-worker.exe
+/native/clap-worker/.sdk/
+# native VST3 worker build artifacts and fetched SDK cache (build.sh / build-windows.ps1)
 /native/vst3-worker/kss-vst3-worker
+/native/vst3-worker/kss-vst3-worker.exe
 /native/vst3-worker/.sdk/
 # T22 distribution outputs (scripts/package.sh, fetch-sfizz.sh, perf/screenshot)
 /dist/

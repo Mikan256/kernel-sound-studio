@@ -93,7 +93,7 @@ Steinberg proprietary license is no longer available」と明記されていま�
     商標利用ガイドライン）は未確定であり、配布前の確認が必要。
   - ビルド初回に git/ネットワークが必要（オフライン環境では
     `KSS_VST3_SDK_DIR` で SDK を事前配置する必要がある）。
-  - Windows/macOS 用ワーカーのビルド・配布は未整備（Linux x86-64 のみ検証）。
+  - Windows 用ワーカーは T43 でビルドスクリプト/CI を整備（CI 検証前提、ローカル未実行）。Linux x86-64 のみローカル検証済み。macOS は対象外。
   - VST3 の GUI エディタ（`IPlugView`）、パラメータ列挙 UI、プリセット／
     バイパス、複数出力バス（`sfizz-multi` 等）や全クラス選択は未対応。
   - 検証は `sfizz.vst3` のみ。他社 VST3 プラグインでのバス／スピーカー／
@@ -123,7 +123,7 @@ Steinberg proprietary license is no longer available」と明記されていま�
   （Conductor／ユーザー確認事項）。
 - 固定する VST3 SDK のバージョン更新方針と、CI でオフライン時にどう SDK を
   キャッシュ／配布するか。
-- Windows/macOS ワーカーのビルド・配布手順と、他社 VST3 プラグインでの
+- Windows ワーカーの CI 検証と、他社 VST3 プラグインでの
   互換検証。
 - アプリ統合（T37/T38）での VST3 ディスクリプタ生成・プロジェクト保存・
   `crates/kss-app/src/project.rs` の VST3 ブロック解除・エラー表示。
@@ -134,4 +134,36 @@ Steinberg proprietary license is no longer available」と明記されていま�
 - アプリ UI 統合を完了しました。DAW Inspector のプラグインラックから VST3 バンドル/`.so` パスを読み込み、`PluginDescriptor::vst3_bundle` → `PluginHost` の VST3 ワーカー経路へ接続します。プラグインカード、パラメータ適用（`set_parameter`、例: `"0"`）、状態保存/復旧/最後を削除、参照 CLAP 挿入、SFZ 操作を提供します。
 - `project.rs` の v2 永続化は VST3 レコード（`format: "vst3"`、パス ID、latency、状態 Base64）を保存・復元し、破損/パス不在/worker 不在は編集を保持したまま明示エラーにします。実 `sfizz.vst3` の往復・状態復元・非無音（DAW スモーク: live peak 0.0314 / restored peak 0.3289）を確認済みです。
 - `scripts/package.sh` は存在すれば `kss-vst3-worker` と MIT ライセンス写し（`licenses/VST3-SDK-MIT.txt`）を同梱します。SDK 本体・プラグイン本体は同梱しません。
-- 残課題: `IPlugView` GUI エディタ、パラメータ列挙/プリセット管理 UI、OS ファイル選択ダイアログ、Windows/macOS ワーカー、他社 VST3 バス/スピーカー構成、製品全体の配布ライセンス整合（Open Questions のまま）。
+- 残課題: `IPlugView` GUI エディタ、パラメータ列挙/プリセット管理 UI、OS ファイル選択ダイアログ、Windows ワーカー（macOS は対象外）、他社 VST3 バス/スピーカー構成、製品全体の配布ライセンス整合（Open Questions のまま）。
+
+## T39 追記（2026-12-27）: パラメータ/プログラム列挙・選択・バイパス・複数バス・他社検証
+
+- **プロトコル拡張:** `kss-vst3-worker` に `LIST_PARAMS (8)`（id/title/short_title/units/step_count/default_normalized/current_normalized/flags）、`GET_PARAM_STRING (9)`（`getParamStringByValue`）、`LIST_PROGRAMS (10)`（`IUnitInfo` の units / program lists / program names、未対応は空）、`SELECT_PROGRAM (11)`（program change パラメータ経由、未対応・範囲外は明示エラー）、`SET_BYPASS (12)`（`kIsBypass` パラメータ、未対応は明示エラー）、`LIST_BUSES (13)`（入出力バス・チャンネル数・bus type・flags・speaker arrangement）を追加しました。`IUnitHandler` / `IUnitHandler2` もホスト側で実装し、パラメータキーは id と UTF-8 タイトル/短縮名（大小文字無視）へ対応しました。既存コマンド（LOAD/PROCESS/SAVE_STATE/LOAD_STATE/SET_PARAM/SIMULATE_CRASH/SHUTDOWN）は不変です。
+- **Rust API:** `PluginHost` へ `list_parameters` / `parameter_string` / `list_programs` / `select_program` / `set_bypass` / `list_buses` を追加し、`PluginParameterInfo`（flags 定数と `is_bypass` / `is_program_change` / `can_automate` 等）、`PluginProgramsInfo` / `PluginUnitInfo` / `PluginProgramList` / `PluginProgram`、`PluginBusInfo` / `PluginBusLayout`（`is_multi_output` 等）を追加・re-export しました。参照モック等では `InvalidInput` で明示エラーになります。T40（`IPlugView`）・T41（OSダイアログ、パラメータ/プリセット UI）が利用できる API です。
+- **複数出力バスの扱い:** プロトコル出力はモノ/ステレオの単一インターリーブのため、**全出力バスを処理して合算**します。ステレオは各バス ch0→L / ch1→R（モノバスは複製）、モノは各バスのチャンネル平均を加算します。3ch 以上は無視し、入力はバス0のみ使用、Note は出力バス0へ送ります。`LIST_BUSES` で全構成を報告します。複数出力バスを実際に持つプラグインでの合算は未実測です。
+- **実測（sfizz.vst3）:** latency=0、peak=0.271813 / rms=0.164552（NoteOn 非無音）、state 109 bytes（保存→復元・決定性・クラッシュ回復）。params=2625（id0=`Volume`、display `"0.0 dB"`、bypass id=1000、program change params=16）、programs: units=18 / lists=16（各128、先頭 `Program Changes` / `Program 1`）、buses: inputs=0 / outputs=1（`Output`, 2ch, stereo arrangement `0x3`, multi=false）。program 選択・bypass ON/OFF の normalized 即時反映を確認しました。
+- **実測（他社: sforzando）:** 環境変数指定時のみ実行する追加検証で、bwrap により `/opt/Plogue/Aria` 依存を解決してロードしました。params=2593（bypass id=9000/`Bypass`、param0=`MACRO_000`）、programs: units=0 / lists=0（`select_program` は明示エラー）、buses: inputs=0 / outputs=1（`Stereo Output`, 2ch, stereo `0x3`）、デフォルトは SFZ 未ロードで無音（peak=0.0）。state 281 bytes の保存→復元、および set_parameter/bypass による保存状態変化を確認しました（sforzando の clap-wrapper は `getParamNormalized` を即時更新しないため、設定確認は状態差分で行い、この差異は制約として記録）。
+- **残課題:** T40 `IPlugView` GUI エディタ、T41 OS ファイル選択ダイアログ／パラメータ・プリセット管理 UI、Windows 向けワーカー（macOS は対象外）、複数出力バス実機プラグインでの合算検証、program list data 経由の選択（現状 program change パラメータ経由）、プリセットファイル直接入出力、sforzando の getParamNormalized 非即時挙動の扱い。製品全体の配布ライセンス整合は Open Questions のままです。
+
+## T40 追記（2026-12-27）: VST3 IPlugView GUI エディタのホスト対応
+
+- **決定:** `kss-vst3-worker` に `CMD_OPEN_EDITOR (14)` / `CMD_CLOSE_EDITOR (15)` を追加し、`IEditController::createView(kEditor)` → `IPlugView::setFrame(IPlugFrame*)` → `attached(X11EmbedWindowID)` を X11 トップレベルウィンドウ＋子 XEmbed 親ウィンドウ上で実装しました。OPEN は `u64 x11_window_id` を返し、タイトルは `<プラグイン名> - KSS VST3 Editor`。CLOSE は `setFrame(nullptr)`／`removed()`／`release()` 後に X11 ウィンドウを破棄し、プラグイン本体と音声処理は生存させます。`SHUTDOWN`／終了時も確実に閉じます。
+- **フックと非同期性:** `IPlugFrame::resizeView`、Linux `IRunLoop`（FD ハンドラ／タイマ）を実装し、X11 イベントループと合わせて**別スレッド**で処理します。メインの stdio プロトコルループはブロックされないため、エディタ表示中も PROCESS / SET_PARAM / LIST_PARAMS / CLOSE / SHUTDOWN が動作します。stdout はプロトコル専用、ログは stderr のみ。VST3 には `openWindow` フックが無いため、X11 `CreateNotify` 捕捉・子ウィンドウ map・`XEMBED_EMBEDDED_NOTIFY` で代替します。
+- **Rust API／エラー:** `PluginHost::open_editor(&mut self, id) -> Result<u64>`、`close_editor(&mut self, id) -> Result<()>` を追加し、失敗は `PluginError::EditorUnavailable` としました。参照モック等の非 VST3 ワーカーも同エラーで明示的に失敗します。`DISPLAY` 未設定・接続不可、二重オープン、未オープンクローズ、X11 非対応プラグイン、`createView` null は明確なエラーです。
+- **ビルド／CI:** ワーカーは `-lX11` をリンクし、`build.sh` がシステムの X11 ヘッダ/ライブラリを自動検出（または `KSS_X11_INCLUDE_DIR` / `KSS_X11_LIB_DIR` で上書き）します。CI の apt 手順に `libx11-dev` を追記しました。X11 ライブラリはシステム依存として動的リンクし、VST3 SDK と同様にリポジトリへバイナリ同梱しません。
+- **実測（sfizz.vst3, X11/XWayland）:** `DISPLAY=:0` で open_editor 成功、window `0x800001`、タイトル `sfizz - KSS VST3 Editor`、`xwininfo -root -tree` で存在確認、`xwininfo -tree` で子ウィンドウ `0xc00039 "sfizz"` 936x975 を確認しました。表示中の PROCESS は peak=0.271813 / rms=0.164552、params=2625、SET_PARAM 成功（param0 表示 `-7.2 dB`）。表示中に `simulate_crash` するとウィンドウが消滅し、ホストは復旧（recovered=true, recovery_count=1, peak=0.271813 / rms=0.164552）。復旧後に再オープンし、close_editor でウィンドウ消滅・root tree から除去・プラグイン生存（peak=0.271813）を確認しました。統合テストは `DISPLAY` なし／`KSS_VST3_EDITOR=skip`／`xwininfo` 不在／到達不能時に理由付きスキップします。
+- **制約・残課題:** 対応プラットフォームは `X11EmbedWindowID` のみで、Wayland 環境では **XWayland 経由**で動作します。**ネイティブ Wayland 埋め込みは未対応**、オフスクリーン描画・画像取得も未対応です。T40 はワーカー／ホスト境界の API までで、T41 のアプリ UI 統合（ウィンドウ ID の受け渡し・配置・OS ダイアログ・パラメータ/プリセット管理）、他社プラグイン（sforzando 等）のエディタ検証、Windows ワーカー（macOS は対象外）、スクリーンショット取得は残課題です。
+
+
+## T41 追記（2026-12-27）
+
+- UI 仕上げ: プラグインラックへ OS パス選択（`cx.prompt_for_paths`、`.so`→`.vst3` バンドル正規化）、検索付きパラメータ一覧（遅延表示/最大 48 件/内部スクロール、−/＋/数値適用、PGM/BYP/LIST/RO/AUTO フラグ）、プログラムリスト選択＋番号読込、ユーザープリセット（`KSS_PRESET_DIR`／XDG data の `presets.json`、Base64 状態、破損非上書き）、X11/XWayland のエディタ開閉（window id 表示、`DISPLAY` 必須、プロファイル切替/削除/終了で自動クローズ）を追加しました。
+- テスト: `crates/kss-app/tests/vst3_ui.rs`（実 sfizz.vst3 で params 2625・programs 16/2048・preset 往復・editor 実 X11 開閉・v2 往復）、`preset.rs` 単体テスト、DAW スモークの vst3 拡張を追加。Wayland ネイティブ VST3 GUI と GPUI 埋め込みは未対応（X11/XWayland 固定）で、Windows ワーカー・他社 VST3 検証は継続課題です（macOS は対象外）。
+
+## T43 追記（2026-12-27）: 配布・クロスプラットフォーム検証（VST3 worker同梱／Windowsビルド／AppImage）
+
+- **Linux配布物:** `scripts/package.sh linux --appimage` で `dist/kernel-sound-studio-0.1.0-linux-x86_64.tar.gz` と `.AppImage` を実生成しました。tar.gz には `kss-vst3-worker`、`kss-clap-worker`、`bin/sfizz_render`、`plugins/sfizz.clap`、`licenses/VST3-SDK-MIT.txt`、`licenses/CLAP-MIT.txt`、`licenses/sfizz-BSD-2-Clause.txt`、`licenses/Bravura-OFL.txt`、UI フォント OFL 3 本（IBMPlex / InstrumentSans / JetBrainsMono）が含まれます。全バイナリの `ldd` に `not found` なし、抽出版 `--version`／スモーク成功、抽出版 `kss-vst3-worker` 単体で実 `sfizz.vst3` の非無音 PROCESS（peak=0.271813 / rms=0.164552）を確認しました。既存の手順・詳細は [docs/distribution.md](../../docs/distribution.md) を参照。
+- **AppImage:** `appimagetool`（GitHub AppImage continuous release の x86_64 AppImage）を取得して `APPIMAGETOOL` に指定し、`APPIMAGE_EXTRACT_AND_RUN=1` 対応も追加して実生成しました。`--version` と外部パス環境変数なしのスモーク（同梱の `sfizz_render`/`sfizz.clap` を使用、VST3 は未指定でスキップ）が成功。AppStream メタデータ・実アイコン整備は未実施（1x1 プレースホルダー、`appstreamcli` 警告あり）。
+- **Windows向け整備:** `native/vst3-worker/build-windows.ps1`（MSVC、固定 commit の VST3 SDK を `module_win32.cpp`/`threadchecker_win32.cpp` でビルド、X11不要、**音声ワーカー専用**で `OPEN_EDITOR` は明示エラー）と `native/clap-worker/build-windows.ps1`（`LoadLibraryA`/`GetProcAddress`）を追加。`ci.yml` の `windows-latest` に MSVC セットアップ＋両ワーカーのビルド／存在確認／`--help` ステップ、`release.yml` の Linux/Windows ジョブにワーカービルド／AppImage best-effort を追加しました。**ローカル環境（Linux）では Windows ビルドは未実行**で、push 後の GitHub Actions `windows-latest` ログで検証する前提です。Windows エディタ（Win32 メッセージループ）は未実装、Windows 実機での GUI/音声/VST3 動作は手動チェックリストに残します。
+- **macOS:** プロジェクト対象外（Linux/Windows のみ）とし、T40/T43 の残課題から外しました。
+- **制約・残課題:** GitHub Actions の T43 変更後の実実行結果は push 後に確認が必要。AppImage の AppStream/アイコン/デスクトップ統合、Windows の VST3 エディタ・実機検証、Windows CI での初回 SDK 取得時間と失敗時ログ確認、`sfizz.vst3` 等プラグイン本体は非同梱（ユーザー指定）のまま。VST3 SDK の MIT ライセンス方針自体は変わらず、プロジェクト全体の配布ライセンス整合は Open Questions のままです。

@@ -36,7 +36,8 @@ pub use mock::{
 };
 pub use pdc::{DelayLine, PdcCompensator, total_latency_samples};
 pub use types::{
-    HostConfig, LatencyReport, PluginDescriptor, PluginEvent, PluginEventKind, PluginFormat,
-    PluginId, Vst3Policy,
+    HostConfig, LatencyReport, PluginBusInfo, PluginBusLayout, PluginDescriptor, PluginEvent,
+    PluginEventKind, PluginFormat, PluginId, PluginParameterInfo, PluginProgram, PluginProgramList,
+    PluginProgramsInfo, PluginUnitInfo, Vst3Policy,
 };
 pub use worker::{WorkerMode, run_worker_stdio};

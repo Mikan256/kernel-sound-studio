@@ -57,3 +57,7 @@ Accepted
 ## T38 追記（2026-12-27）
 
 - VST3 アプリ UI 統合（T38）に伴い、Linux 配布アーカイブでは存在すれば自前ビルドの `kss-vst3-worker` と VST3 SDK MIT ライセンス写し（`licenses/VST3-SDK-MIT.txt`）を同梱します（`scripts/package.sh`）。SDK ソース本体・VST3 プラグイン本体（`sfizz.vst3` 等）はリポジトリにもアーカイブにも同梱しません。VST3 SDK の MIT ライセンス確認は ADR-0011 を参照。製品全体の配布ライセンスとの最終整合は引き続きオープンクエスチョンです。
+
+## T43 追記（2026-12-27）
+
+- Linux 配布物（tar.gz / AppImage）では `kss-vst3-worker`・`kss-clap-worker`・同梱した場合の sfizz（BSD-2-Clause）・フォント OFL 各ライセンス写し（VST3 SDK MIT、CLAP MIT、sfizz BSD-2-Clause、Bravura/UI フォント OFL 3 本）を `licenses/` に含めることを実生成物で確認しました。Windows ZIP でも事前ビルドした `kss-clap-worker.exe` / `kss-vst3-worker.exe` が存在すれば MIT ライセンス写しとともに同梱するよう `scripts/package.sh` を更新しました（CI 検証前提、ローカル Windows 未実行）。対象プラットフォームは Linux / Windows で macOS は対象外、VST3 プラグイン本体（`sfizz.vst3` 等）は引き続き非同梱です。実生成・確認の詳細は [docs/distribution.md](../../docs/distribution.md) を参照。

@@ -14,11 +14,29 @@
 //   5 SET_PARAM:      str key, f64 value -> empty
 //   6 SIMULATE_CRASH: abort() (intentional; parent observes EOF)
 //   7 SHUTDOWN:       empty
+//   8 LIST_PARAMS:    empty -> params[]
+//   9 GET_PARAM_STRING: u32 param_id -> str
+//  10 LIST_PROGRAMS:  empty -> units[], program lists[]
+//  11 SELECT_PROGRAM: u32 list_id, i32 program_index -> empty
+//  12 SET_BYPASS:     u8 bypass -> empty
+//  13 LIST_BUSES:     empty -> inputs[], outputs[]
+//  14 OPEN_EDITOR:    empty -> u64 x11_window_id
+//  15 CLOSE_EDITOR:   empty -> empty
+//
+// OPEN_EDITOR creates an X11 top-level window (title "<plugin> - KSS VST3
+// Editor") and a child XEmbed parent, calls IEditController::createView(kEditor),
+// IPlugView::setFrame(IPlugFrame*) and attached(X11EmbedWindowID). The X11 event
+// loop runs on a separate thread so the stdio protocol loop stays responsive.
+// Requires DISPLAY and X11; errors are returned as explicit error responses.
 //
 // State blob written by SAVE_STATE:
 //   "KSSVST3\0" u32 version(=1), u32 comp_len comp, u32 ctrl_len ctrl
 // LOAD/LOAD_STATE also accepts a raw VST3 component state (e.g. a .vststate
 // file or the sfizz v6 session state) for interoperability.
+//
+// Multiple output buses: all output buses are processed and summed down into
+// the host's mono/stereo protocol output (stereo: bus ch0->L, ch1->R, mono bus
+// duplicated; mono: average of each bus's channels; channels >2 ignored).
 //
 // Env KSS_VST3_WORKER_CRASH=1 makes the worker abort at startup (test only).
 #include <algorithm>
@@ -30,18 +48,30 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <poll.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/Xatom.h>
+#endif
 
 #include "pluginterfaces/base/funknownimpl.h"
 #include "pluginterfaces/base/ibstream.h"
+#include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/vst/ivstunits.h"
 #include "pluginterfaces/vst/vstspeaker.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/module.h"
@@ -49,6 +79,7 @@
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include "public.sdk/source/vst/hosting/plugprovider.h"
 #include "public.sdk/source/vst/utility/memoryibstream.h"
+#include "public.sdk/source/vst/utility/stringconvert.h"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -62,6 +93,14 @@ constexpr uint32_t CMD_LOAD_STATE = 4;
 constexpr uint32_t CMD_SET_PARAM = 5;
 constexpr uint32_t CMD_SIMULATE_CRASH = 6;
 constexpr uint32_t CMD_SHUTDOWN = 7;
+constexpr uint32_t CMD_LIST_PARAMS = 8;
+constexpr uint32_t CMD_GET_PARAM_STRING = 9;
+constexpr uint32_t CMD_LIST_PROGRAMS = 10;
+constexpr uint32_t CMD_SELECT_PROGRAM = 11;
+constexpr uint32_t CMD_SET_BYPASS = 12;
+constexpr uint32_t CMD_LIST_BUSES = 13;
+constexpr uint32_t CMD_OPEN_EDITOR = 14;
+constexpr uint32_t CMD_CLOSE_EDITOR = 15;
 
 constexpr uint32_t kFormatVst3 = 2;
 constexpr int32 kMaxBlock = 4096;
@@ -96,6 +135,19 @@ struct ReadCursor {
             ((uint32_t)p[3] << 24);
         return true;
     }
+    bool i32(int32_t& v) {
+        uint32_t raw = 0;
+        if (!u32(raw)) return false;
+        v = (int32_t)raw;
+        return true;
+    }
+    bool u64(uint64_t& v) {
+        const uint8_t* p;
+        if (!take(8, p)) return false;
+        v = 0;
+        for (int i = 0; i < 8; i++) v |= (uint64_t)p[i] << (8 * i);
+        return true;
+    }
     bool f64(double& v) {
         const uint8_t* p;
         if (!take(8, p)) return false;
@@ -126,8 +178,42 @@ struct ReadCursor {
     }
 };
 
+void put_u16(std::vector<uint8_t>& b, uint16_t v) {
+    for (int i = 0; i < 2; i++) b.push_back((uint8_t)(v >> (8 * i)));
+}
+
 void put_u32(std::vector<uint8_t>& b, uint32_t v) {
     for (int i = 0; i < 4; i++) b.push_back((uint8_t)(v >> (8 * i)));
+}
+
+void put_u64(std::vector<uint8_t>& b, uint64_t v) {
+    for (int i = 0; i < 8; i++) b.push_back((uint8_t)(v >> (8 * i)));
+}
+
+void put_f64(std::vector<uint8_t>& b, double v) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &v, 8);
+    put_u64(b, bits);
+}
+
+void put_str(std::vector<uint8_t>& b, const std::string& s) {
+    size_t n = std::min<size_t>(s.size(), 65535u);
+    put_u16(b, (uint16_t)n);
+    b.insert(b.end(), s.begin(), s.begin() + (std::ptrdiff_t)n);
+}
+
+void put_i32(std::vector<uint8_t>& b, int32_t v) {
+    put_u32(b, (uint32_t)v);
+}
+
+std::string utf16_to_utf8(const String128 s) {
+    return Steinberg::Vst::StringConvert::convert(static_cast<const TChar*>(s));
+}
+
+std::string to_lower_ascii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    return s;
 }
 
 bool read_request(std::istream& in, uint32_t& kind, std::vector<uint8_t>& payload) {
@@ -158,8 +244,9 @@ void fail(std::ostream& out, const std::string& msg) {
     write_response(out, 1, msg.data(), msg.size());
 }
 
-// Minimal IComponentHandler + IComponentHandler2 implementation.
-struct ComponentHandler : U::Implements<U::Directly<IComponentHandler, IComponentHandler2>> {
+// Minimal IComponentHandler/IComponentHandler2/IUnitHandler/IUnitHandler2 implementation.
+struct ComponentHandler
+    : U::Implements<U::Directly<IComponentHandler, IComponentHandler2, IUnitHandler, IUnitHandler2>> {
     std::atomic<int32_t> restart_flags{0};
     tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
     tresult PLUGIN_API performEdit(ParamID, ParamValue) override { return kResultOk; }
@@ -172,7 +259,435 @@ struct ComponentHandler : U::Implements<U::Directly<IComponentHandler, IComponen
     tresult PLUGIN_API requestOpenEditor(FIDString) override { return kResultOk; }
     tresult PLUGIN_API startGroupEdit() override { return kResultOk; }
     tresult PLUGIN_API finishGroupEdit() override { return kResultOk; }
+    tresult PLUGIN_API notifyUnitSelection(UnitID) override { return kResultOk; }
+    tresult PLUGIN_API notifyProgramListChange(ProgramListID, int32) override { return kResultOk; }
+    tresult PLUGIN_API notifyUnitByBusChange() override { return kResultOk; }
 };
+
+#if !defined(_WIN32)
+
+struct Editor;
+
+// Minimal Linux IRunLoop backed by the editor event thread.
+struct EditorRunLoop : U::ImplementsNonDestroyable<U::Directly<Linux::IRunLoop>> {
+    struct TimerEntry {
+        Linux::ITimerHandler* handler = nullptr;
+        Linux::TimerInterval interval_ms = 16;
+        uint64_t next_ms = 0;
+    };
+    std::mutex mutex;
+    std::map<Linux::FileDescriptor, Linux::IEventHandler*> handlers;
+    std::map<uint64_t, TimerEntry> timers;
+    uint64_t next_timer_id = 1;
+
+    static uint64_t now_ms() {
+        using namespace std::chrono;
+        return (uint64_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
+            .count();
+    }
+
+    tresult PLUGIN_API registerEventHandler(Linux::IEventHandler* handler,
+                                            Linux::FileDescriptor fd) override {
+        if (!handler || fd < 0) return kInvalidArgument;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (handlers.find(fd) != handlers.end()) return kInvalidArgument;
+        handler->addRef();
+        handlers[fd] = handler;
+        return kResultOk;
+    }
+
+    tresult PLUGIN_API unregisterEventHandler(Linux::IEventHandler* handler) override {
+        if (!handler) return kInvalidArgument;
+        Linux::IEventHandler* removed = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto it = handlers.begin(); it != handlers.end(); ++it) {
+                if (it->second == handler) {
+                    removed = it->second;
+                    handlers.erase(it);
+                    break;
+                }
+            }
+        }
+        if (!removed) return kResultFalse;
+        removed->release();
+        return kResultOk;
+    }
+
+    tresult PLUGIN_API registerTimer(Linux::ITimerHandler* handler,
+                                     Linux::TimerInterval milliseconds) override {
+        if (!handler || milliseconds == 0) return kInvalidArgument;
+        std::lock_guard<std::mutex> lock(mutex);
+        handler->addRef();
+        TimerEntry entry;
+        entry.handler = handler;
+        entry.interval_ms = milliseconds;
+        entry.next_ms = now_ms() + milliseconds;
+        timers[next_timer_id++] = entry;
+        return kResultOk;
+    }
+
+    tresult PLUGIN_API unregisterTimer(Linux::ITimerHandler* handler) override {
+        if (!handler) return kInvalidArgument;
+        Linux::ITimerHandler* removed = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto it = timers.begin(); it != timers.end(); ++it) {
+                if (it->second.handler == handler) {
+                    removed = it->second.handler;
+                    timers.erase(it);
+                    break;
+                }
+            }
+        }
+        if (!removed) return kResultFalse;
+        removed->release();
+        return kResultOk;
+    }
+
+    void collect_fds(std::vector<std::pair<int, Linux::IEventHandler*>>& out) {
+        std::lock_guard<std::mutex> lock(mutex);
+        out.clear();
+        for (auto& kv : handlers) {
+            kv.second->addRef();
+            out.emplace_back(kv.first, kv.second);
+        }
+    }
+
+    void collect_due_timers(uint64_t now, std::vector<Linux::ITimerHandler*>& out) {
+        std::lock_guard<std::mutex> lock(mutex);
+        out.clear();
+        for (auto& kv : timers) {
+            if (kv.second.next_ms <= now) {
+                kv.second.next_ms = now + kv.second.interval_ms;
+                kv.second.handler->addRef();
+                out.push_back(kv.second.handler);
+            }
+        }
+    }
+};
+
+struct EditorFrame : U::ImplementsNonDestroyable<U::Directly<IPlugFrame>> {
+    Editor* editor = nullptr;
+    tresult PLUGIN_API resizeView(IPlugView* view, ViewRect* newSize) override;
+    tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
+};
+
+struct Editor {
+    Display* display = nullptr;
+    Window window = 0;
+    Window embed_parent = 0;
+    Window plug_window = 0;
+    IPlugView* view = nullptr;
+    EditorFrame frame;
+    EditorRunLoop runloop;
+    std::thread thread;
+    std::atomic<bool> running{false};
+    std::atomic<bool> in_resize{false};
+    std::mutex mutex;
+    int width = 0;
+    int height = 0;
+    Atom xembed_atom = None;
+    std::string title;
+
+    Editor() { frame.editor = this; }
+    ~Editor() { close(); }
+
+    bool is_open() const { return display != nullptr || view != nullptr; }
+
+    void release_view_and_windows() {
+        if (view) {
+            view->setFrame(nullptr);
+            view->removed();
+            view->release();
+            view = nullptr;
+        }
+        if (display) {
+            if (embed_parent) {
+                XDestroyWindow(display, embed_parent);
+                embed_parent = 0;
+            }
+            if (window) {
+                XDestroyWindow(display, window);
+                window = 0;
+            }
+            XSync(display, False);
+            XCloseDisplay(display);
+            display = nullptr;
+        }
+        plug_window = 0;
+        xembed_atom = None;
+    }
+
+    void send_xembed(Window target, long message, long detail, long data1, long data2) {
+        if (!display || !target || xembed_atom == None) return;
+        XEvent ev{};
+        ev.xclient.type = ClientMessage;
+        ev.xclient.window = target;
+        ev.xclient.message_type = xembed_atom;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = CurrentTime;
+        ev.xclient.data.l[1] = message;
+        ev.xclient.data.l[2] = detail;
+        ev.xclient.data.l[3] = data1;
+        ev.xclient.data.l[4] = data2;
+        XSendEvent(display, target, False, NoEventMask, &ev);
+        XFlush(display);
+    }
+
+    void handle_x_event(const XEvent& ev) {
+        switch (ev.type) {
+            case CreateNotify:
+                if (ev.xcreatewindow.parent == embed_parent) {
+                    plug_window = ev.xcreatewindow.window;
+                    XResizeWindow(display, plug_window, (unsigned)width, (unsigned)height);
+                    XMapWindow(display, plug_window);
+                    // XEMBED_EMBEDDED_NOTIFY (0), version 0
+                    send_xembed(plug_window, 0, 0, (long)embed_parent, 0);
+                    XFlush(display);
+                }
+                break;
+            case ConfigureNotify:
+                if (ev.xconfigure.window == window) {
+                    int w = ev.xconfigure.width;
+                    int h = ev.xconfigure.height;
+                    if (w > 0 && h > 0 && (w != width || h != height)) {
+                        width = w;
+                        height = h;
+                        if (embed_parent)
+                            XResizeWindow(display, embed_parent, (unsigned)w, (unsigned)h);
+                        if (plug_window)
+                            XResizeWindow(display, plug_window, (unsigned)w, (unsigned)h);
+                        XFlush(display);
+                    }
+                }
+                break;
+            case Expose:
+                if (ev.xexpose.window == window && ev.xexpose.count == 0) {
+                    XClearWindow(display, window);
+                    XFlush(display);
+                }
+                break;
+            case DestroyNotify:
+                if (ev.xdestroywindow.window == plug_window) plug_window = 0;
+                break;
+            default:
+                break;
+        }
+    }
+
+    void event_loop() {
+        while (running.load()) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (display) {
+                    while (XPending(display) > 0) {
+                        XEvent ev;
+                        XNextEvent(display, &ev);
+                        handle_x_event(ev);
+                    }
+                }
+            }
+            std::vector<std::pair<int, Linux::IEventHandler*>> handles;
+            runloop.collect_fds(handles);
+            std::vector<struct pollfd> pfds;
+            pfds.reserve(handles.size());
+            for (auto& h : handles) {
+                struct pollfd pfd{};
+                pfd.fd = h.first;
+                pfd.events = POLLIN;
+                pfds.push_back(pfd);
+            }
+            int ready = poll(pfds.empty() ? nullptr : pfds.data(), pfds.size(), 10);
+            if (ready > 0) {
+                for (size_t i = 0; i < pfds.size(); i++) {
+                    if (pfds[i].revents & (POLLIN | POLLERR | POLLHUP))
+                        handles[i].second->onFDIsSet(handles[i].first);
+                }
+            }
+            for (auto& h : handles) h.second->release();
+            std::vector<Linux::ITimerHandler*> due;
+            runloop.collect_due_timers(EditorRunLoop::now_ms(), due);
+            for (auto* t : due) {
+                t->onTimer();
+                t->release();
+            }
+            if (ready < 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    bool open(IEditController* controller, const std::string& plugin_name, uint64_t& window_id,
+              std::string& error) {
+        if (is_open()) {
+            error = "editor is already open";
+            return false;
+        }
+        const char* display_env = std::getenv("DISPLAY");
+        if (!display_env || !*display_env) {
+            error = "cannot open editor: DISPLAY is not set (X11 display is required)";
+            return false;
+        }
+        static std::once_flag x11_init_once;
+        std::call_once(x11_init_once, []() { XInitThreads(); });
+        display = XOpenDisplay(nullptr);
+        if (!display) {
+            error = std::string("cannot open editor: XOpenDisplay failed (DISPLAY=") +
+                    display_env + ")";
+            return false;
+        }
+        if (!controller) {
+            error = "cannot open editor: plugin has no IEditController";
+            release_view_and_windows();
+            return false;
+        }
+        view = controller->createView(ViewType::kEditor);
+        if (!view) {
+            error = "plugin does not provide an editor view (createView(kEditor) returned null)";
+            release_view_and_windows();
+            return false;
+        }
+        if (view->isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) != kResultTrue) {
+            error = "plugin editor does not support X11EmbedWindowID";
+            release_view_and_windows();
+            return false;
+        }
+        ViewRect rect{};
+        if (view->getSize(&rect) != kResultTrue) {
+            error = "plugin editor did not report a view size";
+            release_view_and_windows();
+            return false;
+        }
+        width = rect.right - rect.left;
+        height = rect.bottom - rect.top;
+        if (width <= 0) width = 480;
+        if (height <= 0) height = 320;
+        if (width < 80) width = 80;
+        if (height < 60) height = 60;
+
+        int screen = DefaultScreen(display);
+        Window root = RootWindow(display, screen);
+        window = XCreateSimpleWindow(display, root, 60, 60, (unsigned)width,
+                                     (unsigned)height, 1, BlackPixel(display, screen),
+                                     WhitePixel(display, screen));
+        if (!window) {
+            error = "cannot open editor: XCreateSimpleWindow failed";
+            release_view_and_windows();
+            return false;
+        }
+        title = (plugin_name.empty() ? std::string("VST3 Plugin") : plugin_name) +
+                " - KSS VST3 Editor";
+        XStoreName(display, window, title.c_str());
+        Atom wm_delete = XInternAtom(display, "WM_DELETE_WINDOW", False);
+        XSetWMProtocols(display, window, &wm_delete, 1);
+        XSelectInput(display, window, ExposureMask | StructureNotifyMask | FocusChangeMask);
+        XMapWindow(display, window);
+
+        XSetWindowAttributes attrs{};
+        attrs.override_redirect = True;
+        attrs.background_pixel = WhitePixel(display, screen);
+        unsigned long mask = CWOverrideRedirect | CWBackPixel;
+        embed_parent = XCreateWindow(display, window, 0, 0, (unsigned)width,
+                                     (unsigned)height, 0, CopyFromParent, InputOutput,
+                                     CopyFromParent, mask, &attrs);
+        if (!embed_parent) {
+            error = "cannot open editor: failed to create X11 embed parent window";
+            release_view_and_windows();
+            return false;
+        }
+        XSelectInput(display, embed_parent,
+                     SubstructureNotifyMask | PropertyChangeMask | ExposureMask |
+                         StructureNotifyMask);
+        xembed_atom = XInternAtom(display, "_XEMBED", True);
+        XMapWindow(display, embed_parent);
+        XFlush(display);
+
+        view->setFrame(&frame);
+        tresult attached = view->attached(reinterpret_cast<void*>((uintptr_t)embed_parent),
+                                          kPlatformTypeX11EmbedWindowID);
+        if (attached != kResultTrue) {
+            error = "plugin editor failed to attach (IPlugView::attached X11EmbedWindowID)";
+            release_view_and_windows();
+            return false;
+        }
+        XFlush(display);
+        running.store(true);
+        thread = std::thread([this]() { event_loop(); });
+        window_id = (uint64_t)window;
+        return true;
+    }
+
+    bool close() {
+        bool was_open = is_open();
+        if (thread.joinable()) {
+            running.store(false);
+            thread.join();
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        if (view || display) {
+            release_view_and_windows();
+        }
+        return was_open;
+    }
+
+    tresult resize_view(IPlugView* v, ViewRect* newSize) {
+        if (!newSize) return kInvalidArgument;
+        if (in_resize.exchange(true)) return kResultOk;
+        int w = std::max(1, newSize->right - newSize->left);
+        int h = std::max(1, newSize->bottom - newSize->top);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            width = w;
+            height = h;
+            if (display && window) {
+                XResizeWindow(display, window, (unsigned)w, (unsigned)h);
+                if (embed_parent)
+                    XResizeWindow(display, embed_parent, (unsigned)w, (unsigned)h);
+                if (plug_window)
+                    XResizeWindow(display, plug_window, (unsigned)w, (unsigned)h);
+                XFlush(display);
+            }
+        }
+        tresult res = kResultOk;
+        if (v) res = v->onSize(newSize);
+        in_resize.store(false);
+        return res;
+    }
+};
+
+tresult PLUGIN_API EditorFrame::resizeView(IPlugView* view, ViewRect* newSize) {
+    if (!editor) return kInvalidArgument;
+    return editor->resize_view(view, newSize);
+}
+
+tresult PLUGIN_API EditorFrame::queryInterface(const TUID iid, void** obj) {
+    if (!obj) return kInvalidArgument;
+    if (FUnknownPrivate::iidEqual(iid, IPlugFrame::iid) ||
+        FUnknownPrivate::iidEqual(iid, FUnknown::iid)) {
+        *obj = static_cast<IPlugFrame*>(this);
+        return kResultOk;
+    }
+    if (editor && FUnknownPrivate::iidEqual(iid, Linux::IRunLoop::iid)) {
+        *obj = static_cast<Linux::IRunLoop*>(&editor->runloop);
+        return kResultOk;
+    }
+    *obj = nullptr;
+    return kNoInterface;
+}
+
+#else // _WIN32
+
+// Windows audio-only build: IPlugView X11 embedding is not implemented yet.
+// OPEN_EDITOR returns an explicit error and the audio worker functions
+// normally without X11 headers or libraries.
+struct Editor {
+    bool open(IEditController*, const std::string&, uint64_t&, std::string& error) {
+        error = "GUI editor (IPlugView X11 embedding) is not supported on Windows in this build";
+        return false;
+    }
+    bool close() { return false; }
+};
+
+#endif // !_WIN32
 
 struct NoteEvent {
     uint32_t frame;
@@ -198,6 +713,7 @@ struct Plugin {
     bool controller_is_component = false;
     Vst::HostApplication host_app;
     ComponentHandler handler;
+    Editor editor;
     std::string path;
     std::string class_name;
 
@@ -213,6 +729,7 @@ struct Plugin {
     ~Plugin() { shutdown(); }
 
     void shutdown() {
+        editor.close();
         if (processor && processing) {
             processor->setProcessing(false);
             processing = false;
@@ -488,11 +1005,6 @@ struct Plugin {
         }
         if (!configure(sr, channels, error)) return false;
         const int32 ch = channels;
-        const int32 out0_ch = output_buses[0].channels;
-        static const int32 kNumOut = 1; // protocol is mono/stereo
-        (void)kNumOut;
-
-        int32 in_param_idx = 0;
         ParameterChanges input_params((int32)pending_params.size());
         for (auto& kv : pending_params) {
             int32 idx = 0;
@@ -598,24 +1110,347 @@ struct Plugin {
                 error = "IAudioProcessor::process failed";
                 return false;
             }
-            // Copy output bus 0 interleaved into requested channels.
+            // Sum all output buses down into the requested mono/stereo channels.
             for (uint32_t f = 0; f < chunk; f++) {
                 size_t base = (frame_pos + f) * ch;
-                if (ch == 2 && out0_ch >= 2) {
-                    samples[base] = output_buses[0].channel_data[0][f];
-                    samples[base + 1] = output_buses[0].channel_data[1][f];
-                } else if (ch == 1 && out0_ch >= 2) {
-                    samples[base] = 0.5f * (output_buses[0].channel_data[0][f] +
-                                            output_buses[0].channel_data[1][f]);
-                } else {
-                    for (int32 c = 0; c < ch; c++) {
-                        int32 sc = std::min<int32>(c, out0_ch - 1);
-                        samples[base + c] = output_buses[0].channel_data[sc][f];
+                float left = 0.0f;
+                float right = 0.0f;
+                float mono = 0.0f;
+                for (const auto& bus : output_buses) {
+                    const int32 nb = bus.channels;
+                    if (nb <= 0) continue;
+                    if (ch == 2) {
+                        left += bus.channel_data[0][f];
+                        if (nb >= 2)
+                            right += bus.channel_data[1][f];
+                        else
+                            right += bus.channel_data[0][f];
+                    } else {
+                        float sum = 0.0f;
+                        for (int32 c = 0; c < nb; c++) sum += bus.channel_data[c][f];
+                        mono += sum / (float)nb;
                     }
+                }
+                if (ch == 2) {
+                    samples[base] = left;
+                    samples[base + 1] = right;
+                } else {
+                    samples[base] = mono;
                 }
             }
             frame_pos += chunk;
             project_time_samples += chunk;
+        }
+        return true;
+    }
+
+    bool resolve_param_key(const std::string& key, ParamID& matched, std::string& error) {
+        if (!controller) {
+            error = "plugin has no IEditController";
+            return false;
+        }
+        std::string digits = key;
+        if (digits.rfind("param:", 0) == 0) digits = digits.substr(6);
+        else if (digits.rfind("id:", 0) == 0) digits = digits.substr(3);
+        else if (digits.rfind("param.", 0) == 0) digits = digits.substr(6);
+        bool numeric = !digits.empty() &&
+                       std::all_of(digits.begin(), digits.end(),
+                                   [](unsigned char c) { return std::isdigit(c); });
+        int32 n = controller->getParameterCount();
+        if (numeric) {
+            ParamID candidate = (ParamID)std::strtoul(digits.c_str(), nullptr, 10);
+            for (int32 i = 0; i < n; i++) {
+                ParameterInfo info{};
+                if (controller->getParameterInfo(i, info) == kResultTrue && info.id == candidate) {
+                    matched = candidate;
+                    return true;
+                }
+            }
+            error = "VST3 parameter id not found: " + key;
+            return false;
+        }
+        const std::string wanted = to_lower_ascii(key);
+        for (int32 i = 0; i < n; i++) {
+            ParameterInfo info{};
+            if (controller->getParameterInfo(i, info) != kResultTrue) continue;
+            std::string title = to_lower_ascii(utf16_to_utf8(info.title));
+            std::string short_title = to_lower_ascii(utf16_to_utf8(info.shortTitle));
+            if (title == wanted || (!short_title.empty() && short_title == wanted)) {
+                matched = info.id;
+                return true;
+            }
+        }
+        error = "unknown VST3 parameter key: " + key;
+        return false;
+    }
+
+    bool get_param_info_by_id(ParamID id, ParameterInfo& out) {
+        if (!controller) return false;
+        int32 n = controller->getParameterCount();
+        for (int32 i = 0; i < n; i++) {
+            ParameterInfo info{};
+            if (controller->getParameterInfo(i, info) == kResultTrue && info.id == id) {
+                out = info;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool list_parameters(std::vector<uint8_t>& body, std::string& error) {
+        if (!controller) {
+            error = "plugin has no IEditController";
+            return false;
+        }
+        int32 count = controller->getParameterCount();
+        if (count < 0) {
+            error = "getParameterCount returned a negative value";
+            return false;
+        }
+        put_u32(body, (uint32_t)count);
+        for (int32 i = 0; i < count; i++) {
+            ParameterInfo info{};
+            if (controller->getParameterInfo(i, info) != kResultOk) {
+                error = "getParameterInfo failed at index " + std::to_string(i);
+                return false;
+            }
+            put_u32(body, (uint32_t)info.id);
+            put_str(body, utf16_to_utf8(info.title));
+            put_str(body, utf16_to_utf8(info.shortTitle));
+            put_str(body, utf16_to_utf8(info.units));
+            put_i32(body, info.stepCount);
+            put_f64(body, info.defaultNormalizedValue);
+            put_f64(body, controller->getParamNormalized(info.id));
+            put_u32(body, (uint32_t)info.flags);
+        }
+        return true;
+    }
+
+    bool get_param_string(uint32_t param_id, std::string& out, std::string& error) {
+        if (!controller) {
+            error = "plugin has no IEditController";
+            return false;
+        }
+        ParameterInfo info{};
+        if (!get_param_info_by_id((ParamID)param_id, info)) {
+            error = "VST3 parameter id not found: " + std::to_string(param_id);
+            return false;
+        }
+        String128 text{};
+        ParamValue value = controller->getParamNormalized(info.id);
+        tresult res = controller->getParamStringByValue(info.id, value, text);
+        if (res != kResultOk) {
+            error = "getParamStringByValue failed for parameter " + std::to_string(param_id);
+            return false;
+        }
+        out = utf16_to_utf8(text);
+        return true;
+    }
+
+    bool list_programs(std::vector<uint8_t>& body, std::string& error) {
+        if (!controller) {
+            error = "plugin has no IEditController";
+            return false;
+        }
+        IPtr<IUnitInfo> unit_info = U::cast<IUnitInfo>(controller);
+        if (!unit_info) {
+            put_u32(body, 0);
+            put_u32(body, 0);
+            return true;
+        }
+        int32 unit_count = unit_info->getUnitCount();
+        if (unit_count < 0) {
+            error = "getUnitCount returned a negative value";
+            return false;
+        }
+        put_u32(body, (uint32_t)unit_count);
+        for (int32 i = 0; i < unit_count; i++) {
+            UnitInfo unit{};
+            if (unit_info->getUnitInfo(i, unit) != kResultOk) {
+                error = "getUnitInfo failed at index " + std::to_string(i);
+                return false;
+            }
+            put_i32(body, (int32_t)unit.id);
+            put_i32(body, (int32_t)unit.parentUnitId);
+            put_str(body, utf16_to_utf8(unit.name));
+            put_i32(body, (int32_t)unit.programListId);
+        }
+        int32 list_count = unit_info->getProgramListCount();
+        if (list_count < 0) {
+            error = "getProgramListCount returned a negative value";
+            return false;
+        }
+        put_u32(body, (uint32_t)list_count);
+        for (int32 i = 0; i < list_count; i++) {
+            ProgramListInfo list{};
+            if (unit_info->getProgramListInfo(i, list) != kResultOk) {
+                error = "getProgramListInfo failed at index " + std::to_string(i);
+                return false;
+            }
+            put_i32(body, (int32_t)list.id);
+            put_str(body, utf16_to_utf8(list.name));
+            int32 program_count = list.programCount > 0 ? list.programCount : 0;
+            put_u32(body, (uint32_t)program_count);
+            for (int32 j = 0; j < program_count; j++) {
+                String128 name{};
+                if (unit_info->getProgramName(list.id, j, name) != kResultOk)
+                    name[0] = 0;
+                put_i32(body, j);
+                put_str(body, utf16_to_utf8(name));
+            }
+        }
+        return true;
+    }
+
+    bool select_program(int32_t list_id, int32_t program_index, std::string& error) {
+        if (!controller) {
+            error = "plugin has no IEditController";
+            return false;
+        }
+        IPtr<IUnitInfo> unit_info = U::cast<IUnitInfo>(controller);
+        if (!unit_info) {
+            error = "plugin does not expose IUnitInfo program support";
+            return false;
+        }
+        int32 list_count = unit_info->getProgramListCount();
+        if (list_count <= 0) {
+            error = "plugin exposes no program list";
+            return false;
+        }
+        ProgramListInfo target{};
+        bool found_list = false;
+        for (int32 i = 0; i < list_count; i++) {
+            ProgramListInfo list{};
+            if (unit_info->getProgramListInfo(i, list) != kResultOk) continue;
+            if (list.id == list_id) {
+                target = list;
+                found_list = true;
+                break;
+            }
+        }
+        if (!found_list) {
+            error = "program list id not found: " + std::to_string(list_id);
+            return false;
+        }
+        if (program_index < 0 || program_index >= target.programCount) {
+            error = "program index out of range: " + std::to_string(program_index) +
+                    " (count=" + std::to_string(target.programCount) + ")";
+            return false;
+        }
+        // Find the unit using this list (if any), then its program change parameter.
+        UnitID target_unit = kRootUnitId;
+        int32 unit_count = unit_info->getUnitCount();
+        for (int32 i = 0; i < unit_count; i++) {
+            UnitInfo unit{};
+            if (unit_info->getUnitInfo(i, unit) == kResultOk && unit.programListId == list_id) {
+                target_unit = unit.id;
+                break;
+            }
+        }
+        ParamID program_param = kNoParamId;
+        int32 n = controller->getParameterCount();
+        for (int pass = 0; pass < 2 && program_param == kNoParamId; pass++) {
+            for (int32 i = 0; i < n; i++) {
+                ParameterInfo info{};
+                if (controller->getParameterInfo(i, info) != kResultOk) continue;
+                if ((info.flags & ParameterInfo::kIsProgramChange) == 0) continue;
+                if (pass == 0 && info.unitId != target_unit) continue;
+                program_param = info.id;
+                break;
+            }
+        }
+        if (program_param == kNoParamId) {
+            error = "plugin exposes program list but no program change parameter";
+            return false;
+        }
+        double normalized =
+            target.programCount <= 1 ? 0.0 : (double)program_index / (double)(target.programCount - 1);
+        if (normalized < 0.0) normalized = 0.0;
+        if (normalized > 1.0) normalized = 1.0;
+        controller->setParamNormalized(program_param, normalized);
+        pending_params[program_param] = normalized;
+        return true;
+    }
+
+    bool set_bypass(bool bypass, std::string& error) {
+        if (!controller) {
+            error = "plugin has no IEditController";
+            return false;
+        }
+        ParamID bypass_param = kNoParamId;
+        int32 n = controller->getParameterCount();
+        for (int32 i = 0; i < n; i++) {
+            ParameterInfo info{};
+            if (controller->getParameterInfo(i, info) != kResultOk) continue;
+            if ((info.flags & ParameterInfo::kIsBypass) != 0) {
+                bypass_param = info.id;
+                break;
+            }
+        }
+        if (bypass_param == kNoParamId) {
+            error = "plugin does not expose a VST3 bypass parameter";
+            return false;
+        }
+        double normalized = bypass ? 1.0 : 0.0;
+        controller->setParamNormalized(bypass_param, normalized);
+        pending_params[bypass_param] = normalized;
+        return true;
+    }
+
+    bool list_buses(std::vector<uint8_t>& body, std::string& error) {
+        if (!component) {
+            error = "no plugin loaded";
+            return false;
+        }
+        auto write_dir = [&](BusDirection dir) -> bool {
+            int32 count = component->getBusCount(MediaTypes::kAudio, dir);
+            if (count < 0) {
+                error = "getBusCount returned a negative value";
+                return false;
+            }
+            put_u32(body, (uint32_t)count);
+            for (int32 i = 0; i < count; i++) {
+                BusInfo info{};
+                if (component->getBusInfo(MediaTypes::kAudio, dir, i, info) != kResultOk) {
+                    error = "getBusInfo failed at index " + std::to_string(i);
+                    return false;
+                }
+                put_u32(body, (uint32_t)i);
+                put_str(body, utf16_to_utf8(info.name));
+                put_u32(body, (uint32_t)(info.channelCount > 0 ? info.channelCount : 0));
+                put_u32(body, (uint32_t)info.busType);
+                put_u32(body, (uint32_t)info.flags);
+                SpeakerArrangement arrangement = 0;
+                if (processor &&
+                    processor->getBusArrangement(dir, i, arrangement) != kResultOk) {
+                    if (info.channelCount == 1)
+                        arrangement = SpeakerArr::kMono;
+                    else if (info.channelCount == 2)
+                        arrangement = SpeakerArr::kStereo;
+                    else
+                        arrangement = 0;
+                }
+                put_u64(body, (uint64_t)arrangement);
+            }
+            return true;
+        };
+        if (!write_dir(BusDirections::kInput)) return false;
+        if (!write_dir(BusDirections::kOutput)) return false;
+        return true;
+    }
+
+    bool open_editor(uint64_t& window_id, std::string& error) {
+        if (!component || !controller) {
+            error = "cannot open editor: plugin has no IEditController";
+            return false;
+        }
+        return editor.open(controller, class_name, window_id, error);
+    }
+
+    bool close_editor(std::string& error) {
+        if (!editor.close()) {
+            error = "editor is not open";
+            return false;
         }
         return true;
     }
@@ -668,51 +1503,8 @@ struct Plugin {
             error = "parameter value must be a finite normalized value in 0..=1";
             return false;
         }
-        std::string digits = key;
-        if (digits.rfind("param:", 0) == 0) digits = digits.substr(6);
-        else if (digits.rfind("id:", 0) == 0) digits = digits.substr(3);
-        else if (digits.rfind("param.", 0) == 0) digits = digits.substr(6);
-        // Also allow matching a parameter's title (e.g. "Volume") case-insensitively.
-        ParamID matched = (ParamID)-1;
-        bool numeric = !digits.empty() &&
-                       std::all_of(digits.begin(), digits.end(),
-                                   [](unsigned char c) { return std::isdigit(c); });
-        if (numeric) {
-            matched = (ParamID)std::strtoul(digits.c_str(), nullptr, 10);
-        } else {
-            int32 n = controller->getParameterCount();
-            for (int32 i = 0; i < n; i++) {
-                ParameterInfo info{};
-                if (controller->getParameterInfo(i, info) != kResultTrue) continue;
-                // ParameterInfo::title is UTF-16 (String128).
-                std::string title;
-                for (int j = 0; j < 127 && info.title[j]; j++)
-                    title.push_back((char)(info.title[j] & 0x7f));
-                if (title == key) {
-                    matched = info.id;
-                    break;
-                }
-            }
-        }
-        if (matched == (ParamID)-1) {
-            error = "unknown VST3 parameter key: " + key;
-            return false;
-        }
-        // Check id exists in parameter info.
-        bool exists = false;
-        int32 n = controller->getParameterCount();
-        for (int32 i = 0; i < n; i++) {
-            ParameterInfo info{};
-            if (controller->getParameterInfo(i, info) != kResultTrue) continue;
-            if (info.id == matched) {
-                exists = true;
-                break;
-            }
-        }
-        if (!exists) {
-            error = "VST3 parameter id not found: " + key;
-            return false;
-        }
+        ParamID matched = kNoParamId;
+        if (!resolve_param_key(key, matched, error)) return false;
         controller->setParamNormalized(matched, value);
         pending_params[matched] = value;
         return true;
@@ -721,7 +1513,16 @@ struct Plugin {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0)) {
+        std::printf(
+            "kss-vst3-worker: KSS VST3 hosting worker (framed binary protocol on stdio)\n"
+            "Commands: LOAD/PROCESS/SAVE_STATE/LOAD_STATE/SET_PARAM/SET_BYPASS/\n"
+            "  LIST_PARAMS/GET_PARAM_STRING/LIST_PROGRAMS/SELECT_PROGRAM/LIST_BUSES/\n"
+            "  OPEN_EDITOR/CLOSE_EDITOR/SIMULATE_CRASH/SHUTDOWN\n"
+            "Editor requires X11 (DISPLAY) and X11EmbedWindowID on Linux/XWayland.\n");
+        return 0;
+    }
     if (const char* crash_env = std::getenv("KSS_VST3_WORKER_CRASH");
         crash_env && std::strcmp(crash_env, "1") == 0) {
         std::fprintf(stderr, "kss-vst3-worker: forced crash via KSS_VST3_WORKER_CRASH\n");
@@ -876,6 +1677,129 @@ int main() {
                 }
                 if (!plugin->set_parameter(key, value, error)) {
                     fail(std::cout, error.empty() ? "VST3 set_parameter failed" : error);
+                    break;
+                }
+                write_response(std::cout, 0, nullptr, 0);
+                break;
+            }
+            case CMD_LIST_PARAMS: {
+                if (!plugin) {
+                    fail(std::cout, "plugin is not loaded");
+                    break;
+                }
+                std::vector<uint8_t> body;
+                if (!plugin->list_parameters(body, error)) {
+                    fail(std::cout, error.empty() ? "VST3 list_parameters failed" : error);
+                    break;
+                }
+                write_response(std::cout, 0, body.data(), body.size());
+                break;
+            }
+            case CMD_GET_PARAM_STRING: {
+                if (!plugin) {
+                    fail(std::cout, "plugin is not loaded");
+                    break;
+                }
+                ReadCursor c{payload.data(), payload.size()};
+                uint32_t param_id = 0;
+                if (!c.u32(param_id)) {
+                    fail(std::cout, "malformed GET_PARAM_STRING payload");
+                    break;
+                }
+                std::string text;
+                if (!plugin->get_param_string(param_id, text, error)) {
+                    fail(std::cout, error.empty() ? "VST3 get_param_string failed" : error);
+                    break;
+                }
+                std::vector<uint8_t> body;
+                put_str(body, text);
+                write_response(std::cout, 0, body.data(), body.size());
+                break;
+            }
+            case CMD_LIST_PROGRAMS: {
+                if (!plugin) {
+                    fail(std::cout, "plugin is not loaded");
+                    break;
+                }
+                std::vector<uint8_t> body;
+                if (!plugin->list_programs(body, error)) {
+                    fail(std::cout, error.empty() ? "VST3 list_programs failed" : error);
+                    break;
+                }
+                write_response(std::cout, 0, body.data(), body.size());
+                break;
+            }
+            case CMD_SELECT_PROGRAM: {
+                if (!plugin) {
+                    fail(std::cout, "plugin is not loaded");
+                    break;
+                }
+                ReadCursor c{payload.data(), payload.size()};
+                int32_t list_id = 0, program_index = 0;
+                if (!c.i32(list_id) || !c.i32(program_index)) {
+                    fail(std::cout, "malformed SELECT_PROGRAM payload");
+                    break;
+                }
+                if (!plugin->select_program(list_id, program_index, error)) {
+                    fail(std::cout, error.empty() ? "VST3 select_program failed" : error);
+                    break;
+                }
+                write_response(std::cout, 0, nullptr, 0);
+                break;
+            }
+            case CMD_SET_BYPASS: {
+                if (!plugin) {
+                    fail(std::cout, "plugin is not loaded");
+                    break;
+                }
+                ReadCursor c{payload.data(), payload.size()};
+                uint8_t bypass = 0;
+                if (!c.u8(bypass)) {
+                    fail(std::cout, "malformed SET_BYPASS payload");
+                    break;
+                }
+                if (!plugin->set_bypass(bypass != 0, error)) {
+                    fail(std::cout, error.empty() ? "VST3 set_bypass failed" : error);
+                    break;
+                }
+                write_response(std::cout, 0, nullptr, 0);
+                break;
+            }
+            case CMD_LIST_BUSES: {
+                if (!plugin) {
+                    fail(std::cout, "plugin is not loaded");
+                    break;
+                }
+                std::vector<uint8_t> body;
+                if (!plugin->list_buses(body, error)) {
+                    fail(std::cout, error.empty() ? "VST3 list_buses failed" : error);
+                    break;
+                }
+                write_response(std::cout, 0, body.data(), body.size());
+                break;
+            }
+            case CMD_OPEN_EDITOR: {
+                if (!plugin) {
+                    fail(std::cout, "plugin is not loaded");
+                    break;
+                }
+                uint64_t window_id = 0;
+                if (!plugin->open_editor(window_id, error)) {
+                    fail(std::cout, error.empty() ? "VST3 open_editor failed" : error);
+                    break;
+                }
+                std::vector<uint8_t> body;
+                put_u64(body, window_id);
+                write_response(std::cout, 0, body.data(), body.size());
+                break;
+            }
+            case CMD_CLOSE_EDITOR: {
+                if (!plugin) {
+                    fail(std::cout, "plugin is not loaded");
+                    break;
+                }
+                if (!plugin->close_editor(error)) {
+                    fail(std::cout, error.empty() ? "VST3 close_editor failed" : error);
                     break;
                 }
                 write_response(std::cout, 0, nullptr, 0);

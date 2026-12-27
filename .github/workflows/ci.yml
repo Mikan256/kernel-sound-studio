@@ -31,7 +31,8 @@ jobs:
             libxkbcommon-dev \
             libegl1-mesa-dev \
             libvulkan-dev \
-            libasound2-dev
+            libasound2-dev \
+            libx11-dev
 
       - name: Install Rust (1.101.0)
         uses: dtolnay/rust-toolchain@stable
@@ -67,6 +68,31 @@ jobs:
       - name: cargo build
         run: cargo build --workspace
 
+      # T43: Windows native worker builds (MSVC; VST3 worker is audio-only,
+      # X11 editor unavailable on Windows). SDK is fetched at a pinned commit;
+      # these steps are validated on GitHub Actions windows-latest.
+      - name: Setup MSVC dev environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build native workers (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pwsh -File native/clap-worker/build-windows.ps1
+          pwsh -File native/vst3-worker/build-windows.ps1
+          if (-not (Test-Path native/clap-worker/kss-clap-worker.exe)) {
+            throw "missing native/clap-worker/kss-clap-worker.exe"
+          }
+          if (-not (Test-Path native/vst3-worker/kss-vst3-worker.exe)) {
+            throw "missing native/vst3-worker/kss-vst3-worker.exe"
+          }
+          & native/clap-worker/kss-clap-worker.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "kss-clap-worker --help failed ($LASTEXITCODE)" }
+          & native/vst3-worker/kss-vst3-worker.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "kss-vst3-worker --help failed ($LASTEXITCODE)" }
+
   # Windows ビルドは上の check ジョブ（windows-latest）でも確認する。
   # ここでは Linux/Wayland 側の追加確認として、wayland feature が有効な
   # 依存グラフになっていることを検証する。
@@ -85,7 +111,8 @@ jobs:
             libxkbcommon-dev \
             libegl1-mesa-dev \
             libvulkan-dev \
-            libasound2-dev
+            libasound2-dev \
+            libx11-dev
 
       - name: Install Rust (1.101.0)
         uses: dtolnay/rust-toolchain@stable
@@ -133,6 +160,7 @@ jobs:
             libegl1-mesa-dev \
             libvulkan-dev \
             libasound2-dev \
+            libx11-dev \
             weston \
             xvfb \
             imagemagick \
@@ -174,7 +202,8 @@ jobs:
             libxkbcommon-dev \
             libegl1-mesa-dev \
             libvulkan-dev \
-            libasound2-dev
+            libasound2-dev \
+            libx11-dev
       - name: Install Rust (1.101.0)
         uses: dtolnay/rust-toolchain@stable
         with:

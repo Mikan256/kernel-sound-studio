@@ -133,6 +133,44 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
 - 検証確定（T24）: cpal 実機テスト（再生位置進行・再生中シーク／ループ／音源差し替えの各フェード経路・MIDI バイト列→ライブ試聴・停止位置固定・`has_error` 無し）、画面鍵盤→実機 cpal の結合テスト、および `KSS_AUDIO_OUTPUT=cpal` 明示時のスモーク全プロファイル（Null フォールバック時は失敗、`has_error` 時も失敗）で確定します。自動確認はコールバック消費とエラー無しまでであり、聴感（音が聞こえること・クリック音の有無）と物理 MIDI キーボードでの発音は [手動検証チェックリスト](manual-checklist.md) の手動項目として残ります。
 - 残課題: SFZ の完全リアルタイム化（長寿命 CLAP ワーカー。通常のノード再生/パターン試聴は CLAP 優先オフライン描画で到達）、コンピュータキーボードからの演奏（現状は画面鍵盤と外部 MIDI のみ）、画面鍵盤のオクターブ移動（現状 MIDI 48〜72 固定）、物理 MIDI デバイスでの接続・発音・聴感確認、ループフェード適用範囲がブロック境界を跨ぐ場合に境界を含むブロック内だけへ適用される点、内側エンジン（`MidiSynth`）のノートオフにリリースランプが無い点（試聴シンセ側には有り）等。
 
+### 8.4 VST3 UI 仕上げ（T41）
+
+- **OS ファイル選択:** プラグインラックのパス欄横に `参照...`（`daw-pick-vst3`）。既存 `cx.prompt_for_paths` を
+  `files: true, directories: true` で呼び、選択結果を `normalize_vst3_selection` で正規化します
+  （内部 `.so`/`.dll` は祖先の `.vst3` バンドルディレクトリへ。バンドル/ディレクトリはそのまま）。
+  非同期結果を `ShellState::vst3_plugin_path` と入力欄へ反映し、そのまま `daw.insert_vst3_plugin` を
+  実行します。キャンセルは状態を変更せずメッセージ、失敗は error_card です。
+- **パラメータ UI:** 末尾プラグインを対象に `PluginHost::list_parameters` / `parameter_string` を
+  遅延キャッシュ（対象変更・値変更で再読込）。Inspector 幅 288px 向けに、検索フィルタ＋最大 48 件表示＋
+  208px の内部スクロールで 2625 件（sfizz.vst3 実測）でも軽量に保ちます。行はタイトル/ID/現在値/
+  表示文字列/フラグ（PGM/BYP/LIST/RO/AUTO）を表示し、選択行で −/＋（連続値 0.02 または
+  `1/step_count`）・数値入力（0.0〜1.0）・適用を提供。program change/bypass は「特殊」ボタンへ
+  分離（主一覧から除外）。既存の手動 key/value フォールバック（`daw-apply-param`）も保持します。
+- **プログラム/ユニット:** `list_programs` を対象プラグインごとにキャッシュし、リスト前/次選択・
+  総リスト/総プログラム数・現在リスト名・プログラム番号入力＋読込を提供。program list data を
+  返さないプラグイン（例: sforzando）はその旨を明示します。読込は `select_program(id, list_id, index)`。
+  sfizz.vst3 実測は 16 lists / 2048 programs。
+- **ユーザープリセット:** `crates/kss-app/src/preset.rs` が `KSS_PRESET_DIR` → `$XDG_DATA_HOME/kernel-sound-studio/presets`
+  → `$HOME/.local/share/kernel-sound-studio/presets` → 一時ディレクトリの順で保存先を解決し、
+  `presets.json`（plugin_id / plugin_name / format / state_base64 / created_at UTC）を読み書きします。
+  保存は現在状態（`save_plugin_state`）の Base64、読込は `load_plugin_state`、削除は同一 plugin_id+name を
+  対象にします。破損 JSON・破損 Base64・対象外プラグインは既存編集を保持して明示エラー。書き込みは
+  一時ファイル＋rename で、破損ファイルは上書きしません。
+- **エディタ開閉:** プラグインカードに `エディタを開く/閉じる`（`daw-editor-toggle`）。`open_editor(id)` の
+  X11 ウィンドウ ID を `ShellState::open_editors` に保持し、カードに `window 0x...` を表示します。
+  `$DISPLAY` 未設定は error_card（Wayland ネイティブは非対応、X11/XWayland 固定）。プロファイル切替
+  （`activate_profile`）・プラグイン削除（`remove_last_plugin`）・ウィンドウ終了
+  （`on_window_should_close` 許可時）・`Drop for ShellState` で `close_all_editors()` を呼びます。
+- **ShellState API:** `plugin_parameter_list` / `plugin_parameter_string` / `set_plugin_parameter_by_id` /
+  `set_last_plugin_bypass` / `plugin_program_list` / `select_plugin_program` / `set_last_plugin_parameter` /
+  `save_current_preset(_in)` / `load_plugin_preset(_in)` / `delete_plugin_preset(_in)` /
+  `open_plugin_editor(_with_display)` / `close_plugin_editor` / `editor_window` / `close_all_editors`。
+- **テスト:** `crates/kss-app/tests/vst3_ui.rs` が実 sfizz.vst3 で パラメータ列挙・設定、プログラム選択、
+  プリセット保存/読込/削除/破損、エディタ開閉（DISPLAY=:0 は実 X11 ウィンドウ、DISPLAY 未設定は
+  エラー）、project v2 往復、`.so` 正規化を検証（env/worker 不在は理由付きスキップ）。`preset.rs` の
+  単体テストがディレクトリ解決・往復・更新・削除・破損非上書きを検証します。DAW スモークにも
+  実 VST3 の params/programs/preset/editor 確認を追加しています。
+
 ### 8.3 DAW＋Retro 統合（T37）
 
 - **単一状態/コンテナ:** `kss-container-daw::DawState` がタイムライン・ミキサー・MIDI ノート・
@@ -162,6 +200,56 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
   スモークログは `profile=<effective> requested=<要求名> effective=<正規プロファイル>` を出力し、
   `--profile retro` では `requested=retro effective=daw` になります（要求名は互換入力、
   effective が実際に初期化されたワークスペース）。
+
+### 8.4 VST3ワーカー拡張（T39）
+
+- **プロトコル追加:** `kss-vst3-worker` に `LIST_PARAMS` (8: id/title/short_title/units/step_count/default_normalized/current_normalized/flags)、`GET_PARAM_STRING` (9: `getParamStringByValue`)、`LIST_PROGRAMS` (10: `IUnitInfo` の unit / program list / program name、未対応は空)、`SELECT_PROGRAM` (11: program change パラメータ経由、範囲外・未対応は明示エラー)、`SET_BYPASS` (12: `kIsBypass` パラメータ、未対応は明示エラー)、`LIST_BUSES` (13: 入力/出力バス、チャンネル数、bus type、flags、speaker arrangement) を追加しました。既存の LOAD/PROCESS/SAVE_STATE/LOAD_STATE/SET_PARAM/SIMULATE_CRASH/SHUTDOWN は不変で、メインの framed protocol と型は `crates/kss-plugin-host` で整合させています。`IComponentHandler`／`IComponentHandler2` に加え `IUnitHandler`／`IUnitHandler2` を実装し、パラメータ名解決は UTF-8 のタイトル/短縮名（大小文字無視）と id 指定に対応しました。
+- **Rust API:** `PluginHost` に `list_parameters` / `parameter_string` / `list_programs` / `select_program` / `set_bypass` / `list_buses` を追加し、`PluginParameterInfo`（`is_bypass` / `is_program_change` / `can_automate` 等の flags ヘルパ）、`PluginProgramsInfo`（units / lists / programs）、`PluginBusLayout`（inputs / outputs、`is_multi_output` / `total_output_channels`）等を re-export しました。参照モック等の未対応ワーカーでは明示エラー（`InvalidInput`）になります。T40（`IPlugView`）と T41（OSダイアログ・パラメータ/プリセット管理 UI）はこの API を利用できます。
+- **複数出力バス方針:** `CMD_PROCESS` の出力はモノ/ステレオの単一インターリーブのため、ワーカーは**全ての出力バスを処理した上で合算**します。ステレオ要求では各バスを ch0→L / ch1→R（モノバスは両方へ複製）として加算し、モノ要求では各バスの全チャンネル平均を加算します。3ch 以上のチャンネルは現状無視（サラウンド個別ルーティングは未対応）。入力バスはバス0のみホスト音声を受け取り、他入力バスは無音、Noteイベントは出力バス0へ送ります。`LIST_BUSES` で全バスを報告します。
+- **実測（sfizz.vst3）:** latency=0、NoteOn 非無音 peak=0.271813 / rms=0.164552、state 109 bytes（保存→復元・決定性・クラッシュ隔離→自動復旧を確認）、params=2625（id0=Volume、display `"0.0 dB"`、bypass id=1000、program change params=16）、programs: units=18 / lists=16（各128プログラム、先頭 `Program Changes` / `Program 1`）、buses: inputs=0 / outputs=1（`Output`, 2ch, stereo arrangement `0x3`, multi=false）。program 選択と bypass ON/OFF の normalized 変化も確認しました。
+- **実測（他社VST3: sforzando）:** 追加検証は環境変数指定時のみ実行し、bwrap で `/opt/Plogue/Aria` 依存を解決してロードしました。params=2593（bypass id=9000 / `Bypass`、param0=`MACRO_000`）、programs: units=0 / lists=0（`select_program` は明示エラー）、buses: inputs=0 / outputs=1（`Stereo Output`, 2ch, stereo `0x3`）、デフォルトは SFZ 未ロードのため無音（peak=0.0）。state 281 bytes の保存→復元と、set_parameter/bypass による保存状態変化を確認しました（sforzando の clap-wrapper は `getParamNormalized` を即時更新しないため、設定確認は状態差分で実施）。
+- **制約・残課題:** 実プラグイン検証は sfizz.vst3 と sforzando のみ。複数出力バスを実際に持つプラグインでの合算動作は未実測（本検証の2プラグインは1出力バスのみ）。`IPlugView` GUI（T40）、OSダイアログ・パラメータ/プリセット管理 UI（T41）、Windows 向けワーカー（T43 で CI 検証前提のビルド整備、macOS は対象外）、プリセットファイルの直接入出力、program list data 経由の選択（現状 program change パラメータ経由）は残課題です。
+
+### 8.5 VST3エディタ（T40 / IPlugView X11埋め込み）
+
+- **ホスト構成:** `kss-vst3-worker` の `CMD_OPEN_EDITOR (14)` が
+  `IEditController::createView(kEditor)` で `IPlugView` を取得し、X11 トップレベル
+  ウィンドウ（タイトル `<プラグイン名> - KSS VST3 Editor`）内に XEmbed 用の子親
+  ウィンドウを作成して `IPlugView::setFrame(IPlugFrame*)` →
+  `attached(X11EmbedWindowID)` を行う。戻り値はトップレベル X11 ウィンドウ ID
+  （`u64`）。`CMD_CLOSE_EDITOR (15)` は `setFrame(nullptr)` / `removed()` /
+  `release()` 後に X11 ウィンドウを破棄し、プラグイン本体・音声処理は生存させる。
+  `SHUTDOWN`／プロセス終了でも確実に閉じる。
+- **フックとスレッドモデル:** `IPlugFrame::resizeView` を実装し、`queryInterface` で
+  `IPlugFrame` と Linux `IRunLoop`（FD ハンドラ／タイマ）を返す。X11 イベントループと
+  `IRunLoop` は**別スレッド**で処理し、メインの stdio プロトコルループは
+  ブロックしない。そのためエディタ表示中も `PROCESS` / `SET_PARAM` /
+  `LIST_PARAMS` / `CLOSE_EDITOR` 等が処理可能。stdout はプロトコル専用でログは stderr のみ。
+  VST3 API に `openWindow` フックは無いため、X11 の `CreateNotify` 捕捉＋子ウィンドウの
+  map＋`XEMBED_EMBEDDED_NOTIFY` で代替する。
+- **クラッシュ時の挙動:** ワーカーが abort すると X 接続が切れ、X サーバがエディタ
+  ウィンドウを破棄する。`PluginHost` は既存のクラッシュ検出・状態復旧経路で
+  復旧し、復旧後にエディタを再オープンできる（ウィンドウ消滅と復旧回数をテストで確認）。
+- **Rust API / エラー:** `PluginHost::open_editor(&mut self, id) -> Result<u64>` と
+  `close_editor(&mut self, id) -> Result<()>` を追加。失敗は
+  `PluginError::EditorUnavailable`。参照モック／非 VST3 ワーカーは明示エラー。
+- **要件・制約:** `DISPLAY` が必要で、対応プラットフォームは `X11EmbedWindowID` のみ。
+  Wayland 環境では **XWayland 経由**で動作するが、**ネイティブ Wayland 埋め込みは
+  未対応**。オフスクリーン描画・画像取得は未対応。二重オープン、未オープン
+  クローズ、X11 非対応プラグイン、`DISPLAY` 未設定は明確なエラーになる。
+  X11 ヘッダ／ライブラリは `libx11-dev`（CI の apt 手順に追記）または
+  `KSS_X11_INCLUDE_DIR` / `KSS_X11_LIB_DIR` で指定し、`build.sh` が `-lX11` でリンクする。
+- **テスト:** 統合テストは `DISPLAY` 未設定、`KSS_VST3_EDITOR=skip`、`xwininfo`
+  不在／到達不能、環境変数未設定で理由付きスキップ。実 `sfizz.vst3` + `DISPLAY=:0`
+  で open_editor → `xwininfo -root -tree` / `-id` によりウィンドウ存在・タイトル・
+  子ウィンドウ（`sfizz` 936x975）を確認。表示中の PROCESS 非無音・SET_PARAM・
+  LIST_PARAMS、表示中クラッシュ隔離→ウィンドウ消滅→自動復旧、close_editor 後の
+  ウィンドウ消滅・プラグイン生存を検証。実測: window `0x800001`（`sfizz - KSS VST3
+  Editor`）、表示中 peak=0.271813 / rms=0.164552、params=2625、SET_PARAM 後表示
+  `-7.2 dB`、クラッシュ復旧 recovery_count=1 / peak=0.271813、close 後 plugin_alive=true。
+- **残課題:** T41 のアプリ側エディタ埋め込み UI（X11 Window ID の受け渡し・配置・
+  OS ダイアログ）、sforzando 等他社プラグインのエディタ検証、ネイティブ Wayland
+  埋め込み、オフスクリーン／スクリーンショット取得、Windows ワーカー（macOS は対象外）。T43 で Linux 配布物の VST3 worker 同梱・AppImage・Windows 向けビルドスクリプト/CI を追加。
 
 ## 9. 配布・回帰検証・性能ベースライン（T22）
 

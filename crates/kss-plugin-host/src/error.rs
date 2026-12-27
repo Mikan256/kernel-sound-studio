@@ -44,6 +44,8 @@ pub enum PluginError {
     WorkerProtocol(String),
     /// プラグイン状態の保存／復元に失敗した。
     State(String),
+    /// プラグインエディタ（IPlugView / X11 埋め込み）を開閉できない。
+    EditorUnavailable(String),
 }
 
 impl fmt::Display for PluginError {
@@ -69,6 +71,7 @@ impl fmt::Display for PluginError {
             }
             PluginError::WorkerProtocol(m) => write!(f, "plugin worker protocol error: {m}"),
             PluginError::State(m) => write!(f, "plugin state error: {m}"),
+            PluginError::EditorUnavailable(m) => write!(f, "plugin editor error: {m}"),
         }
     }
 }

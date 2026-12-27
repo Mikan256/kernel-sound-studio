@@ -26,9 +26,10 @@ use kss_engine::{AudioBuffer, Engine, Playback, render_sfz_offline_ex, validate_
 
 pub use bitcrusher::{BitReducer, BitReductionParams, apply_bit_reduction, quantize_sample};
 pub use kss_plugin_host::{
-    HostConfig, LatencyReport, MockPlugin, PdcCompensator, PluginDescriptor, PluginEvent,
-    PluginEventKind, PluginFormat, PluginHost, PluginId, Vst3Policy, WorkerMode,
-    builtin_descriptor, builtin_descriptors, select_preferred_plugin, total_latency_samples,
+    HostConfig, LatencyReport, MockPlugin, PdcCompensator, PluginBusLayout, PluginDescriptor,
+    PluginEvent, PluginEventKind, PluginFormat, PluginHost, PluginId, PluginParameterInfo,
+    PluginProgram, PluginProgramsInfo, Vst3Policy, WorkerMode, builtin_descriptor,
+    builtin_descriptors, select_preferred_plugin, total_latency_samples,
 };
 pub use pattern::{PATTERN_STEPS, PatternLiveEvent, PatternStep, StepPattern};
 pub use piano_roll::{NoteRect, PianoRollNote, PianoRollViewport, layout_notes};

@@ -15,6 +15,14 @@ pub(crate) const CMD_LOAD_STATE: u32 = 4;
 pub(crate) const CMD_SET_PARAM: u32 = 5;
 pub(crate) const CMD_SIMULATE_CRASH: u32 = 6;
 pub(crate) const CMD_SHUTDOWN: u32 = 7;
+pub(crate) const CMD_LIST_PARAMS: u32 = 8;
+pub(crate) const CMD_GET_PARAM_STRING: u32 = 9;
+pub(crate) const CMD_LIST_PROGRAMS: u32 = 10;
+pub(crate) const CMD_SELECT_PROGRAM: u32 = 11;
+pub(crate) const CMD_SET_BYPASS: u32 = 12;
+pub(crate) const CMD_LIST_BUSES: u32 = 13;
+pub(crate) const CMD_OPEN_EDITOR: u32 = 14;
+pub(crate) const CMD_CLOSE_EDITOR: u32 = 15;
 
 pub(crate) const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
 
@@ -123,6 +131,15 @@ impl<'a> Cursor<'a> {
     pub(crate) fn u32(&mut self) -> io::Result<u32> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    pub(crate) fn i32(&mut self) -> io::Result<i32> {
+        Ok(self.u32()? as i32)
+    }
+    pub(crate) fn u64(&mut self) -> io::Result<u64> {
+        let b = self.take(8)?;
+        Ok(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
     }
     pub(crate) fn f64(&mut self) -> io::Result<f64> {
         let b = self.take(8)?;

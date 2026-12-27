@@ -5,14 +5,15 @@
 //! 不要なコンテナのパネルは作られない。
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Render,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, canvas, div, fill, point,
-    prelude::FluentBuilder as _, px, relative, rgb, size,
+    Animation, AnimationExt, App, AppContext as _, Bounds, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder,
+    Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, canvas,
+    div, fill, point, prelude::FluentBuilder as _, px, relative, rgb, size,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::dock::{
@@ -20,7 +21,10 @@ use gpui_component::dock::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use kss_container_api::{PanelSlot, ProfileId, ThemeRef};
-use kss_container_daw::{PianoRollViewport, layout_notes, layout_timeline};
+use kss_container_daw::{
+    PianoRollViewport, PluginId, PluginParameterInfo, PluginProgramsInfo, layout_notes,
+    layout_timeline,
+};
 use kss_container_score::{
     KeyModifiers, ScoreCanvasData, lyric_input_value, new_lyric_input, paint_score_canvas,
 };
@@ -28,8 +32,9 @@ use kss_score_model::{Accidental, NoteType, Step};
 use kss_ui::{
     BannerKind, DEFAULT_SAMPLE_RATE, FONT_MONO, FONT_UI, IconKind, TextKind, ThemeTokens, badge,
     banner, compact_icon_tool_button, compact_tool_button, compact_tool_button_disabled,
-    dimensions, display_font, empty_state, error_card, icon_tool_button, key_colors, mix_color,
-    mono_font, primary_icon_tool_button, text_label, tool_button, ui_font, ui_font_weight,
+    compact_tool_button_dyn, dimensions, display_font, empty_state, error_card, icon_tool_button,
+    key_colors, mix_color, mono_font, primary_icon_tool_button, progress_bar, text_label,
+    tool_button, ui_font, ui_font_weight,
 };
 
 use crate::ShellState;
@@ -308,6 +313,55 @@ macro_rules! open_file_click {
                     Err(_) => "ファイルダイアログが閉じられました".into(),
                 };
                 *message.borrow_mut() = msg;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+    }};
+}
+
+/// OS 選択ダイアログで VST3 バンドル/内部 .so を選び、正規化してパス欄へ反映＋ロードする。
+macro_rules! open_vst3_click {
+    ($state:expr, $weak:expr, $message:expr, $sync:expr, $busy:expr, $prompt:expr) => {{
+        let state = $state.clone();
+        let weak = $weak.clone();
+        let message = $message.clone();
+        let sync = $sync.clone();
+        let busy = $busy.clone();
+        move |_event: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+            busy.set(true);
+            let _ = weak.update(cx, |_, cx| cx.notify());
+            let busy_spawn = busy.clone();
+            let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: true,
+                multiple: false,
+                prompt: Some($prompt.into()),
+            });
+            let state = state.clone();
+            let message = message.clone();
+            let weak = weak.clone();
+            let sync = sync.clone();
+            cx.spawn(async move |cx| {
+                let msg = match rx.await {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                        let selected = crate::normalize_vst3_selection(&paths[0]);
+                        let mut guard = state.borrow_mut();
+                        guard.set_vst3_plugin_path(selected.to_string_lossy().into_owned());
+                        sync.set(true);
+                        match guard.execute_command("daw.insert_vst3_plugin") {
+                            Ok(s) => s,
+                            Err(e) => format!("エラー: {e}"),
+                        }
+                    }
+                    Ok(Ok(_)) => "VST3 選択をキャンセルしました".into(),
+                    Ok(Err(e)) => {
+                        format!("エラー: VST3 選択ダイアログを開けませんでした: {e}")
+                    }
+                    Err(_) => "エラー: VST3 選択ダイアログが閉じられました".into(),
+                };
+                *message.borrow_mut() = msg;
+                busy_spawn.set(false);
                 let _ = weak.update(cx, |_, cx| cx.notify());
             })
             .detach();
@@ -897,6 +951,8 @@ pub struct ScoreViewPanel {
     mode: Rc<Cell<ScoreUiMode>>,
     /// ファイルメニュー（MusicXML / プロジェクト）の開閉状態。
     file_menu_open: Rc<Cell<bool>>,
+    /// パート一覧のスクロール位置（キーボード選択の追従用）。
+    part_scroll: ScrollHandle,
 }
 
 impl ScoreViewPanel {
@@ -956,6 +1012,7 @@ impl ScoreViewPanel {
             rect_drag: Rc::new(RefCell::new(None)),
             mode: Rc::new(Cell::new(ScoreUiMode::Input)),
             file_menu_open: Rc::new(Cell::new(false)),
+            part_scroll: ScrollHandle::new(),
         }
     }
 }
@@ -1201,7 +1258,7 @@ impl Render for ScoreViewPanel {
                 let cell = file_cell.clone();
                 let weak_file = weak.clone();
                 move |_ev, _window, cx| {
-                    cell.set(!cell.get());
+                    cell.set(!file_menu_open);
                     let _ = weak_file.update(cx, |_, cx| cx.notify());
                 }
             },
@@ -1297,6 +1354,7 @@ impl Render for ScoreViewPanel {
 
         // ファイルポップオーバー（ファイルボタンで開閉。既存 ID を維持）。
         let file_strip = div()
+            .id("score-file-strip")
             .w_full()
             .flex_none()
             .flex()
@@ -1309,6 +1367,16 @@ impl Render for ScoreViewPanel {
             .bg(rgb(tokens.surface_alt))
             .border_b_1()
             .border_color(rgb(tokens.border))
+            .on_mouse_down_out({
+                let cell = file_cell.clone();
+                let weak_outside = weak.clone();
+                move |_ev, _window, cx| {
+                    if score_menu_should_close(cell.get(), None, true) {
+                        cell.set(false);
+                        let _ = weak_outside.update(cx, |_, cx| cx.notify());
+                    }
+                }
+            })
             .child(text_label("ファイル", &tokens, TextKind::Muted))
             .child(compact_tool_button(
                 "xml-import",
@@ -1504,56 +1572,56 @@ impl Render for ScoreViewPanel {
             .items_center()
             .gap(px(tokens.spacing_xs))
             .child(text_label("音名", &tokens, TextKind::Muted))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "pitch-c4",
                 "C",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::C, 4, None)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "pitch-d4",
                 "D",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::D, 4, None)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "pitch-e4",
                 "E",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::E, 4, None)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "pitch-f4",
                 "F",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::F, 4, None)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "pitch-g4",
                 "G",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::G, 4, None)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "pitch-a4",
                 "A",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::A, 4, None)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "pitch-b4",
                 "B",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.insert_pitch(Step::B, 4, None)),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "pitch-fs4",
                 "F♯",
                 &tokens,
@@ -1565,21 +1633,21 @@ impl Render for ScoreViewPanel {
                 )),
             ))
             .child(sep())
-            .child(compact_tool_button(
+            .child(tool_button(
                 "score-toggle-tie",
                 "タイ",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.toggle_tie_selected()),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "score-toggle-slur",
                 "スラー",
                 &tokens,
                 false,
                 score_click!(state, weak, |score| score.toggle_slur_selected()),
             ))
-            .child(compact_tool_button(
+            .child(tool_button(
                 "lyric-begin",
                 "歌詞入力",
                 &tokens,
@@ -2074,6 +2142,8 @@ impl Render for ScoreViewPanel {
                     .id("score-part-list")
                     .w_full()
                     .max_h(px(156.0))
+                    .scrollbar_width(px(8.0))
+                    .track_scroll(&self.part_scroll)
                     .overflow_y_scroll()
                     .child(part_rows),
             )
@@ -2267,12 +2337,81 @@ impl Render for ScoreViewPanel {
                 let state = state.clone();
                 let weak = weak.clone();
                 let message = self.message.clone();
+                let file_cell = self.file_menu_open.clone();
+                let mode_cell = self.mode.clone();
+                let part_scroll = self.part_scroll.clone();
+                let part_name_input = self.part_name_input.clone();
+                let part_abbr_input = self.part_abbr_input.clone();
                 move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
+                    let ks = &event.keystroke;
+                    // Score ファイルメニューは Esc で閉じる。
+                    if score_menu_should_close(file_cell.get(), Some(ks.key.as_str()), false) {
+                        file_cell.set(false);
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                        return;
+                    }
                     // テキスト入力（歌詞 IME・パート名欄等）にフォーカス中はキーボード音符入力をしない。
                     if window.has_focused_input(cx) {
                         return;
                     }
-                    let ks = &event.keystroke;
+                    // パートモードの ↑/↓ はパート一覧選択＋スクロール追従。
+                    if mode_cell.get() == ScoreUiMode::Part
+                        && matches!(ks.key.as_str(), "up" | "down")
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && !ks.modifiers.shift
+                    {
+                        let delta = if ks.key == "up" { -1 } else { 1 };
+                        let outcome: Result<Option<(usize, String, String)>, String> = {
+                            let mut guard = state.borrow_mut();
+                            let res = if let Some(score) = guard.score_state_mut() {
+                                match score.select_adjacent_part(delta) {
+                                    Ok(Some(idx)) => {
+                                        let (name, abbr) = score
+                                            .score()
+                                            .parts()
+                                            .nth(idx)
+                                            .map(|p| {
+                                                (
+                                                    p.name().to_string(),
+                                                    p.abbreviation().unwrap_or("").to_string(),
+                                                )
+                                            })
+                                            .unwrap_or_default();
+                                        Ok(Some((idx, name, abbr)))
+                                    }
+                                    Ok(None) => Ok(None),
+                                    Err(e) => Err(e),
+                                }
+                            } else {
+                                Ok(None)
+                            };
+                            if res.as_ref().is_ok_and(|v| v.is_some()) {
+                                guard.note_edit(Instant::now());
+                            }
+                            res
+                        };
+                        match outcome {
+                            Ok(Some((idx, name, abbr))) => {
+                                part_scroll.scroll_to_item(idx);
+                                part_name_input.update(cx, |input, cx| {
+                                    input.set_value(name.clone(), window, cx);
+                                });
+                                part_abbr_input.update(cx, |input, cx| {
+                                    input.set_value(abbr.clone(), window, cx);
+                                });
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                                return;
+                            }
+                            Err(e) => {
+                                *message.borrow_mut() = format!("操作できませんでした: {e}");
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                                return;
+                            }
+                            Ok(None) => return,
+                        }
+                    }
                     let mods = KeyModifiers {
                         shift: ks.modifiers.shift,
                         alt: ks.modifiers.alt,
@@ -2320,7 +2459,16 @@ impl Render for ScoreViewPanel {
                 )
             })
             .child(command_bar)
-            .when(file_menu_open, |this| this.child(file_strip))
+            .when(file_menu_open, |this| {
+                this.child(
+                    file_strip.with_animation(
+                        ("score-file-strip-anim", file_menu_open as usize),
+                        Animation::new(tokens.motion.duration_micro)
+                            .with_easing(|t| 1.0 - (1.0 - t).powi(2)),
+                        |el, t| el.opacity(t).mt(px(-4.0 * (1.0 - t))),
+                    ),
+                )
+            })
             .child(status_strip)
             .child(
                 div()
@@ -2478,8 +2626,26 @@ impl Render for ScoreViewPanel {
                                     })
                                     .child(score_canvas.size_full()),
                             )
-                            .when(mode == ScoreUiMode::Input, |this| this.child(input_dock))
-                            .when(mode == ScoreUiMode::Edit, |this| this.child(edit_dock)),
+                            .when(mode == ScoreUiMode::Input, |this| {
+                                this.child(
+                                    input_dock.with_animation(
+                                        ("score-dock-anim", 0usize),
+                                        Animation::new(tokens.motion.duration_small)
+                                            .with_easing(|t| 1.0 - (1.0 - t).powi(2)),
+                                        |el, t| el.opacity(t).mt(px(-4.0 * (1.0 - t))),
+                                    ),
+                                )
+                            })
+                            .when(mode == ScoreUiMode::Edit, |this| {
+                                this.child(
+                                    edit_dock.with_animation(
+                                        ("score-dock-anim", 1usize),
+                                        Animation::new(tokens.motion.duration_small)
+                                            .with_easing(|t| 1.0 - (1.0 - t).powi(2)),
+                                        |el, t| el.opacity(t).mt(px(-4.0 * (1.0 - t))),
+                                    ),
+                                )
+                            }),
                     ),
             )
     }
@@ -2826,17 +2992,18 @@ impl Render for DawTimelinePanel {
                             .map(|(mn, mx)| mn.abs().max(mx.abs()))
                             .fold(0.0_f32, f32::max)
                             .max(1e-4);
-                        let half = h * 0.44;
+                        // 縦中央を軸にした対称振幅（DC オフセットや上寄りを避ける）。
+                        let center_y = y + h * 0.5;
+                        let half = (h * 0.5 - px(2.0)).max(px(2.0));
                         let col_w = (w / peaks.len() as f32).max(px(1.0));
                         let bar_w = (col_w * 0.68).max(px(1.0));
                         for (i, (mn, mx)) in peaks.iter().enumerate() {
                             let cx = x + col_w * (i as f32 + 0.5);
-                            let top = y + h * 0.5 - (*mx / max_abs) * half;
-                            let bottom = y + h * 0.5 - (*mn / max_abs) * half;
-                            let bh = (bottom - top).abs().max(px(1.2));
+                            let amp = (mn.abs().max(mx.abs()) / max_abs).clamp(0.0, 1.0);
+                            let bh = (amp * half * 2.0).max(px(1.2));
                             window.paint_quad(fill(
                                 Bounds {
-                                    origin: point(cx - bar_w * 0.5, top.min(bottom)),
+                                    origin: point(cx - bar_w * 0.5, center_y - bh * 0.5),
                                     size: size(bar_w, bh),
                                 },
                                 rgb(wave_color),
@@ -4037,15 +4204,17 @@ impl Panel for DawPianoRollPanel {
 
 impl Render for DawPianoRollPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tokens, lines, rects, selected_note, max_tick) = {
+        let (tokens, lines, rects, selected_note, max_tick, notes_empty) = {
             let guard = self.state.borrow();
             let tokens = ThemeTokens::for_theme(guard.theme());
             let mut lines = Vec::new();
             let mut rects = Vec::new();
             let mut selected_note = None;
             let mut max_tick = 1_920_i64;
+            let mut notes_empty = true;
             if let Some(daw) = guard.daw_state() {
                 let notes = daw.notes();
+                notes_empty = notes.is_empty();
                 selected_note = daw.selected_note();
                 let max_end = notes.iter().map(|n| n.end_tick().get()).max().unwrap_or(0);
                 max_tick = ((max_end + 480).max(1_920) + 479) / 480 * 480;
@@ -4077,7 +4246,7 @@ impl Render for DawPianoRollPanel {
             } else {
                 lines.push("DAW コンテナ未初期化".into());
             }
-            (tokens, lines, rects, selected_note, max_tick)
+            (tokens, lines, rects, selected_note, max_tick, notes_empty)
         };
         let weak = cx.weak_entity();
         let state = self.state.clone();
@@ -4206,12 +4375,15 @@ impl Render for DawPianoRollPanel {
             .text_color(rgb(tokens.text))
             .child(div().px(px(tokens.spacing_md)).pt_2().child(buttons))
             .child(body)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(300.0))
-                    .child(piano_canvas.size_full()),
-            )
+            .child(div().flex_1().min_h(px(180.0)).child(if notes_empty {
+                empty_state(
+                    "ピアノロールにノートがありません",
+                    "「ノート追加」または MIDI インポートから開始します。",
+                    &tokens,
+                )
+            } else {
+                div().size_full().child(piano_canvas)
+            }))
             .child(div().px(px(tokens.spacing_md)).pb_2().child(text_label(
                 "ノートは DAW コマンド経由で編集され、Undo/Redo できます。",
                 &tokens,
@@ -4220,13 +4392,60 @@ impl Render for DawPianoRollPanel {
     }
 }
 
-/// プラグインラックパネル（Inspector）。VST3 パスの読み込み・パラメータ・状態管理。
+type ParamsCache = Rc<RefCell<(Option<PluginId>, Vec<PluginParameterInfo>, Option<String>)>>;
+type ProgramsCache = Rc<RefCell<(Option<PluginId>, Option<PluginProgramsInfo>, Option<String>)>>;
+type PresetsCache = Rc<RefCell<(bool, Result<Vec<crate::preset::PluginPreset>, String>)>>;
+type PluginCardRow = (PluginId, String, String, String, String, usize, Option<u64>);
+type ProgramsSnapshot = Option<(
+    usize,
+    usize,
+    i32,
+    String,
+    Vec<kss_container_daw::PluginProgram>,
+    Option<String>,
+)>;
+
+/// Score ファイルメニューを閉じるべきか（Esc もしくはメニュー外クリック）。
+fn score_menu_should_close(open: bool, key: Option<&str>, outside_click: bool) -> bool {
+    open && (key == Some("escape") || outside_click)
+}
+
+/// ビジー状態で progress_bar に渡す進捗値（未ビジーは None）。
+fn busy_progress_fraction(busy: bool) -> Option<f32> {
+    busy.then_some(0.45)
+}
+
+/// VST3 Inspector の主要セクション順（パラメータ一覧より前にプログラム/プリセット）。
+#[cfg(test)]
+pub(crate) const PLUGIN_SECTION_ORDER: [&str; 5] =
+    ["load", "chain", "program", "preset", "parameter"];
+
+/// パラメータ名はハード切り詰めせず、表示側の truncate/ellipsis に委ねる。
+fn parameter_title_for_display(title: &str) -> &str {
+    title
+}
+
+/// プラグインラックパネル（Inspector）。VST3 読込・パラメータ・プログラム・プリセット・エディタ。
 pub struct DawPluginRackPanel {
     state: SharedState,
     message: Rc<RefCell<String>>,
+    busy: Rc<Cell<bool>>,
     vst3_path_input: Entity<InputState>,
+    vst3_path_sync: Rc<Cell<bool>>,
     param_key_input: Entity<InputState>,
     param_value_input: Entity<InputState>,
+    param_filter_input: Entity<InputState>,
+    param_norm_input: Entity<InputState>,
+    preset_name_input: Entity<InputState>,
+    program_index_input: Entity<InputState>,
+    selected_param: Rc<Cell<Option<u32>>>,
+    selected_list_index: Rc<Cell<usize>>,
+    params_cache: ParamsCache,
+    param_strings: Rc<RefCell<HashMap<u32, String>>>,
+    reload_params: Rc<Cell<bool>>,
+    programs_cache: ProgramsCache,
+    presets_cache: PresetsCache,
+    presets_dirty: Rc<Cell<bool>>,
     focus_handle: FocusHandle,
 }
 
@@ -4238,15 +4457,37 @@ impl DawPluginRackPanel {
         vst3_path_input.update(cx, |input, cx| {
             input.set_value(initial_path, window, cx);
         });
-        let param_key_input = cx.new(|cx| InputState::new(window, cx).placeholder("キー (例: 0)"));
-        let param_value_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("値 (例: 0.5)"));
+        let param_key_input = cx.new(|cx| InputState::new(window, cx).placeholder("キー"));
+        let param_value_input = cx.new(|cx| InputState::new(window, cx).placeholder("値"));
+        let param_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("検索 (名前 / ID)"));
+        let param_norm_input = cx.new(|cx| InputState::new(window, cx).placeholder("0.0–1.0"));
+        let preset_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("プリセット名"));
+        let program_index_input = cx.new(|cx| InputState::new(window, cx).placeholder("番号"));
+        program_index_input.update(cx, |input, cx| {
+            input.set_value("0", window, cx);
+        });
         Self {
             state,
             message: Rc::new(RefCell::new(String::new())),
+            busy: Rc::new(Cell::new(false)),
             vst3_path_input,
+            vst3_path_sync: Rc::new(Cell::new(false)),
             param_key_input,
             param_value_input,
+            param_filter_input,
+            param_norm_input,
+            preset_name_input,
+            program_index_input,
+            selected_param: Rc::new(Cell::new(None)),
+            selected_list_index: Rc::new(Cell::new(0)),
+            params_cache: Rc::new(RefCell::new((None, Vec::new(), None))),
+            param_strings: Rc::new(RefCell::new(HashMap::new())),
+            reload_params: Rc::new(Cell::new(true)),
+            programs_cache: Rc::new(RefCell::new((None, None, None))),
+            presets_cache: Rc::new(RefCell::new((false, Ok(Vec::new())))),
+            presets_dirty: Rc::new(Cell::new(true)),
             focus_handle: cx.focus_handle(),
         }
     }
@@ -4276,11 +4517,242 @@ impl Panel for DawPluginRackPanel {
 }
 
 impl Render for DawPluginRackPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // OS 選択ダイアログ→非同期で更新されたパスを入力欄へ反映する。
+        if self.vst3_path_sync.get() {
+            let current = self.state.borrow().vst3_plugin_path().to_string();
+            self.vst3_path_input.update(cx, |input, cx| {
+                input.set_value(current, window, cx);
+            });
+            self.vst3_path_sync.set(false);
+        }
+
+        // 対象はチェーン末尾のプラグイン（既存の操作対象と一貫）。
+        let target = {
+            let guard = self.state.borrow();
+            guard.daw_state().and_then(|d| {
+                d.plugin_chain().last().copied().map(|id| {
+                    let desc = d.plugin_host().descriptor(id).cloned();
+                    (id, desc)
+                })
+            })
+        };
+        let target_id = target.as_ref().map(|(id, _)| *id);
+        let target_desc_id = target
+            .as_ref()
+            .and_then(|(_, d)| d.as_ref())
+            .map(|d| d.id.clone());
+
+        // パラメータ / プログラムのキャッシュを対象変更・再読込フラグで更新する。
+        let prev_target = self.params_cache.borrow().0;
+        let prev_program_target = self.programs_cache.borrow().0;
+        let reload = self.reload_params.replace(false);
+        let target_changed = target_id != prev_target || target_id != prev_program_target;
+        if target_changed || reload {
+            if target_changed {
+                self.selected_param.set(None);
+                self.selected_list_index.set(0);
+                self.param_strings.borrow_mut().clear();
+                self.param_filter_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.program_index_input
+                    .update(cx, |input, cx| input.set_value("0", window, cx));
+            } else {
+                self.param_strings.borrow_mut().clear();
+            }
+            if let Some(id) = target_id {
+                let params_res = self.state.borrow_mut().plugin_parameter_list(id);
+                let programs_res = self.state.borrow_mut().plugin_program_list(id);
+                let (params_vec, params_err) = match params_res {
+                    Ok(v) => (v, None),
+                    Err(e) => (Vec::new(), Some(e)),
+                };
+                *self.params_cache.borrow_mut() = (Some(id), params_vec, params_err);
+                let (programs_opt, programs_err) = match programs_res {
+                    Ok(v) => (Some(v), None),
+                    Err(e) => (None, Some(e)),
+                };
+                *self.programs_cache.borrow_mut() = (Some(id), programs_opt, programs_err);
+            } else {
+                *self.params_cache.borrow_mut() = (None, Vec::new(), None);
+                *self.programs_cache.borrow_mut() = (None, None, None);
+            }
+        }
+
+        // ユーザープリセット一覧（破損はエラー表示して既存状態を保持）。
+        if self.presets_dirty.get() || !self.presets_cache.borrow().0 {
+            let loaded = crate::preset::list_presets();
+            *self.presets_cache.borrow_mut() = (true, loaded);
+            self.presets_dirty.set(false);
+        }
+
+        let filter = self
+            .param_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let selected_param_id = self.selected_param.get();
+        let mut params_error: Option<String> = None;
+        let mut params_total = 0usize;
+        let mut params_filtered = 0usize;
+        let mut visible_params: Vec<PluginParameterInfo> = Vec::new();
+        let mut special_params: Vec<(u32, String, f64)> = Vec::new();
+        let mut selected_snapshot: Option<(u32, String, String, f64, f64, bool)> = None;
+        let mut all_for_selected: Option<PluginParameterInfo> = None;
+        {
+            let cache = self.params_cache.borrow();
+            if cache.0 == target_id {
+                params_error = cache.2.clone();
+                let all = &cache.1;
+                params_total = all.len();
+                for p in all {
+                    if p.is_program_change() || p.is_bypass() {
+                        if special_params.len() < 8 {
+                            let short: String =
+                                format!("{}…", p.title.chars().take(13).collect::<String>());
+                            special_params.push((p.id, short, p.current_normalized));
+                        }
+                        continue;
+                    }
+                    if p.is_hidden() {
+                        continue;
+                    }
+                    let matches = filter.is_empty()
+                        || p.title.to_lowercase().contains(&filter)
+                        || p.short_title.to_lowercase().contains(&filter)
+                        || p.id.to_string().contains(&filter);
+                    if matches {
+                        params_filtered += 1;
+                        if visible_params.len() < 48 {
+                            visible_params.push(p.clone());
+                        }
+                    }
+                }
+                if let Some(pid) = selected_param_id
+                    && let Some(p) = all.iter().find(|p| p.id == pid)
+                {
+                    all_for_selected = Some(p.clone());
+                }
+            }
+        }
+        // 表示中の最大 48 件だけ parameter_string を遅延取得（2625 件でも重くしない）。
+        let missing_strings: Vec<u32> = {
+            let known = self.param_strings.borrow();
+            visible_params
+                .iter()
+                .filter(|p| !known.contains_key(&p.id))
+                .map(|p| p.id)
+                .collect()
+        };
+        if !missing_strings.is_empty()
+            && let Some(id) = target_id
+        {
+            let mut strings = self.param_strings.borrow_mut();
+            let mut st = self.state.borrow_mut();
+            for pid in missing_strings {
+                if let Ok(s) = st.plugin_parameter_string(id, pid) {
+                    strings.insert(pid, s);
+                }
+            }
+        }
+        if let Some(p) = &all_for_selected {
+            let display = self
+                .param_strings
+                .borrow()
+                .get(&p.id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let mut display = String::new();
+                    let mut st = self.state.borrow_mut();
+                    if let Some(id) = target_id
+                        && let Ok(s) = st.plugin_parameter_string(id, p.id)
+                    {
+                        self.param_strings.borrow_mut().insert(p.id, s.clone());
+                        display = s;
+                    }
+                    display
+                });
+            selected_snapshot = Some((
+                p.id,
+                p.title.clone(),
+                display,
+                p.current_normalized,
+                if p.step_count > 0 {
+                    1.0 / p.step_count as f64
+                } else {
+                    0.02
+                },
+                p.is_read_only(),
+            ));
+        }
+
+        // プログラム一覧の現在リストをスナップショット（全件表示はしない）。
+        let programs_snapshot: ProgramsSnapshot = {
+            let cache = self.programs_cache.borrow();
+            if cache.0 == target_id {
+                if let Some(err) = &cache.2 {
+                    let mut v = Vec::new();
+                    v.push((0, 0, -1, String::new(), Vec::new(), Some(err.clone())));
+                    if let Some((a, b, c, d, e, f)) = v.pop() {
+                        Some((a, b, c, d, e, f))
+                    } else {
+                        None
+                    }
+                } else if let Some(info) = &cache.1 {
+                    let lists = &info.lists;
+                    if lists.is_empty() {
+                        Some((0, 0, -1, String::new(), Vec::new(), None))
+                    } else {
+                        let idx = self.selected_list_index.get().min(lists.len() - 1);
+                        self.selected_list_index.set(idx);
+                        let list = &lists[idx];
+                        let total_programs: usize = lists.iter().map(|l| l.programs.len()).sum();
+                        Some((
+                            lists.len(),
+                            total_programs,
+                            list.id,
+                            list.name.clone(),
+                            list.programs.clone(),
+                            None,
+                        ))
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        // プリセット一覧（対象プラグインのものだけ表示）。
+        let (presets_snapshot, presets_error) = {
+            let cache = self.presets_cache.borrow();
+            match &cache.1 {
+                Ok(list) => {
+                    let filtered: Vec<crate::preset::PluginPreset> = list
+                        .iter()
+                        .filter(|p| {
+                            target_desc_id
+                                .as_deref()
+                                .map(|id| p.plugin_id == id)
+                                .unwrap_or(false)
+                        })
+                        .cloned()
+                        .collect();
+                    (filtered, None)
+                }
+                Err(e) => (Vec::new(), Some(e.clone())),
+            }
+        };
+        let presets_filtered_count = presets_snapshot.len();
+        let shown_presets: Vec<crate::preset::PluginPreset> =
+            presets_snapshot.into_iter().take(20).collect();
+
         let (tokens, plugins, sfz_display, saved_plugins, latency_summary, error) = {
             let guard = self.state.borrow();
             let tokens = ThemeTokens::for_theme(guard.theme());
-            let mut plugins: Vec<(String, String, String, String, usize)> = Vec::new();
+            let mut plugins: Vec<PluginCardRow> = Vec::new();
             let mut sfz_display = "未指定（ノート再生には .sfz の設定が必要です）".to_string();
             let mut latency_summary = String::new();
             let mut error: Option<String> = None;
@@ -4289,7 +4761,6 @@ impl Render for DawPluginRackPanel {
                     let (name, format, path_note) = match daw.plugin_host().descriptor(id) {
                         Some(d) => {
                             let fmt = format!("{}", d.format).to_uppercase();
-                            // VST3 は descriptor.id に canonical なバンドル/モジュールパスを持つ。
                             let path_note = if fmt.eq_ignore_ascii_case("VST3") {
                                 d.id.clone()
                             } else {
@@ -4309,17 +4780,25 @@ impl Render for DawPluginRackPanel {
                         .last_saved_state(id)
                         .map(|s| s.len())
                         .unwrap_or(0);
-                    let label = if path_note.is_empty() {
+                    let id_label = if path_note.is_empty() {
                         format!("{id}")
                     } else {
                         format!("{id} · {path_note}")
                     };
-                    plugins.push((label, name, format, latency, saved_bytes));
+                    plugins.push((
+                        id,
+                        id_label,
+                        name,
+                        format,
+                        latency,
+                        saved_bytes,
+                        guard.editor_window(id),
+                    ));
                 }
                 match daw.latency_summary() {
                     Ok(summary) => {
                         latency_summary = format!(
-                            "合計レイテンシ {} samples（PDC {} 件）",
+                            "レイテンシ合計 {} samples / PDC {}",
                             summary.total_latency_samples,
                             summary.plugins.len()
                         );
@@ -4354,14 +4833,20 @@ impl Render for DawPluginRackPanel {
                 let st = state.clone();
                 let wk = weak.clone();
                 let msg = message_rc.clone();
-                compact_tool_button(id, label, &tokens, active, move |_ev, _window, cx| {
-                    let result = st.borrow_mut().execute_command(command);
-                    *msg.borrow_mut() = match result {
-                        Ok(s) => s,
-                        Err(e) => format!("エラー: {e}"),
-                    };
-                    let _ = wk.update(cx, |_, cx| cx.notify());
-                })
+                compact_tool_button(
+                    id,
+                    label,
+                    &tokens,
+                    active,
+                    move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        let result = st.borrow_mut().execute_command(command);
+                        *msg.borrow_mut() = match result {
+                            Ok(s) => s,
+                            Err(e) => format!("エラー: {e}"),
+                        };
+                        let _ = wk.update(cx, |_, cx| cx.notify());
+                    },
+                )
             };
 
         let vst3_load_button = {
@@ -4374,7 +4859,7 @@ impl Render for DawPluginRackPanel {
                 "VST3を読込",
                 &tokens,
                 false,
-                move |_ev, _window, cx| {
+                move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
                     let path = input.read(cx).value().trim().to_string();
                     let result = {
                         let mut guard = st.borrow_mut();
@@ -4390,19 +4875,39 @@ impl Render for DawPluginRackPanel {
             )
         };
 
-        let apply_param_button = {
+        let pick_vst3_button = {
+            let st = state.clone();
+            let wk = weak.clone();
+            let msg = message_rc.clone();
+            let sync = self.vst3_path_sync.clone();
+            compact_tool_button(
+                "daw-pick-vst3",
+                "参照...",
+                &tokens,
+                false,
+                open_vst3_click!(
+                    st,
+                    wk,
+                    msg,
+                    sync,
+                    self.busy.clone(),
+                    "VST3 プラグインを選択"
+                ),
+            )
+        };
+
+        let apply_fallback_button = {
             let key_input = self.param_key_input.clone();
             let value_input = self.param_value_input.clone();
             let st = state.clone();
             let wk = weak.clone();
             let msg = message_rc.clone();
-            let has_plugin = !plugins.is_empty();
-            compact_tool_button_disabled(
+            compact_tool_button(
                 "daw-apply-param",
                 "適用",
                 &tokens,
-                !has_plugin,
-                move |_ev, _window, cx| {
+                false,
+                move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
                     let key = key_input.read(cx).value().trim().to_string();
                     let raw_value = value_input.read(cx).value().trim().to_string();
                     let result = match raw_value.parse::<f64>() {
@@ -4420,6 +4925,34 @@ impl Render for DawPluginRackPanel {
             )
         };
 
+        let preset_save_button = {
+            let name_input = self.preset_name_input.clone();
+            let st = state.clone();
+            let wk = weak.clone();
+            let msg = message_rc.clone();
+            let dirty = self.presets_dirty.clone();
+            compact_tool_button(
+                "daw-preset-save",
+                "保存",
+                &tokens,
+                false,
+                move |_ev: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    let name = name_input.read(cx).value().trim().to_string();
+                    let result = st.borrow_mut().save_current_preset(&name);
+                    *msg.borrow_mut() = match result {
+                        Ok(s) => s,
+                        Err(e) => format!("エラー: {e}"),
+                    };
+                    if !name.is_empty() {
+                        name_input.update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    dirty.set(true);
+                    let _ = wk.update(cx, |_, cx| cx.notify());
+                },
+            )
+        };
+
+        // プラグインカード（VST3 エディタ開閉ボタンを含む）。
         let mut plugin_cards = div().w_full().flex().flex_col().gap(px(tokens.spacing_xs));
         if plugins.is_empty() {
             plugin_cards = plugin_cards.child(
@@ -4430,17 +4963,68 @@ impl Render for DawPluginRackPanel {
                     .child("まだプラグインはありません。VST3 を読み込むか、参照 CLAP を挿入してください。"),
             );
         }
-        for (id_label, name, format, latency, saved_bytes) in &plugins {
+        for (idx, (host_id, id_label, name, format, latency, saved_bytes, editor_window)) in
+            plugins.iter().enumerate()
+        {
             let is_vst3 = format.eq_ignore_ascii_case("VST3");
+            let editor_label = if editor_window.is_some() {
+                "エディタを閉じる"
+            } else {
+                "エディタを開く"
+            };
+            let editor_button = if is_vst3 {
+                let st = state.clone();
+                let wk = weak.clone();
+                let msg = message_rc.clone();
+                let host_id = *host_id;
+                let open_now = editor_window.is_some();
+                compact_tool_button_dyn(
+                    ("daw-editor-toggle", idx),
+                    editor_label,
+                    &tokens,
+                    open_now,
+                    move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        let result = {
+                            let mut guard = st.borrow_mut();
+                            if open_now {
+                                guard
+                                    .close_plugin_editor(host_id)
+                                    .map(|()| "エディタを閉じました".to_string())
+                            } else {
+                                guard.open_plugin_editor(host_id).map(|window| {
+                                    format!("エディタを開きました: window=0x{window:x}")
+                                })
+                            }
+                        };
+                        *msg.borrow_mut() = match result {
+                            Ok(s) => s,
+                            Err(e) => format!("エラー: {e}"),
+                        };
+                        let _ = wk.update(cx, |_, cx| cx.notify());
+                    },
+                )
+                .into_any_element()
+            } else {
+                div()
+                    .font(ui_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("参照 CLAP")
+                    .into_any_element()
+            };
+            let editor_status = match editor_window {
+                Some(window_id) => format!("エディタ: 表示中 (window 0x{window_id:x})"),
+                None => "エディタ: 閉".to_string(),
+            };
             plugin_cards = plugin_cards.child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(3.0))
-                    .px(px(tokens.spacing_sm))
-                    .py(px(tokens.spacing_xs))
-                    .rounded(px(tokens.radius))
+                    .gap(px(5.0))
+                    .px(px(10.0))
+                    .py(px(tokens.spacing_sm))
+                    .rounded(px(tokens.radius_panel))
                     .bg(rgb(tokens.surface_alt))
                     .border_1()
                     .border_color(rgb(if is_vst3 {
@@ -4487,7 +5071,7 @@ impl Render for DawPluginRackPanel {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .overflow_hidden()
+                                    .truncate()
                                     .font(ui_font_weight(600.0))
                                     .text_size(px(tokens.font_size_sm))
                                     .text_color(rgb(tokens.text))
@@ -4506,12 +5090,36 @@ impl Render for DawPluginRackPanel {
                     .child(
                         div()
                             .w_full()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(tokens.spacing_sm))
                             .font(mono_font())
                             .text_size(px(tokens.font_size_sm))
                             .text_color(rgb(tokens.text_muted))
-                            .child(format!(
-                                "レイテンシ {latency} · 保存状態 {saved_bytes} bytes"
-                            )),
+                            .child(format!("レイテンシ {latency}"))
+                            .child(format!("保存状態 {saved_bytes} bytes")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .font(ui_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(if editor_window.is_some() {
+                                tokens.accent
+                            } else {
+                                tokens.text_muted
+                            }))
+                            .child(editor_status),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_xs))
+                            .child(editor_button),
                     ),
             );
         }
@@ -4520,8 +5128,8 @@ impl Render for DawPluginRackPanel {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(tokens.spacing_xs))
-            .p(px(tokens.spacing_sm))
+            .gap(px(tokens.spacing_sm))
+            .p(px(10.0))
             .rounded(px(tokens.radius_panel))
             .bg(rgb(tokens.surface_alt))
             .border_1()
@@ -4533,7 +5141,10 @@ impl Render for DawPluginRackPanel {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(text_label("VST3 プラグイン", &tokens, TextKind::Body).into_any_element())
+                    .pr(px(tokens.spacing_xs))
+                    .child(
+                        text_label("VST3 プラグイン", &tokens, TextKind::Body).into_any_element(),
+                    )
                     .child(
                         div()
                             .font(ui_font())
@@ -4545,7 +5156,12 @@ impl Render for DawPluginRackPanel {
             .child(
                 div()
                     .w_full()
-                    .child(Input::new(&self.vst3_path_input).w(px(232.0))),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(Input::new(&self.vst3_path_input).w(px(176.0)))
+                    .child(pick_vst3_button),
             )
             .child(
                 div()
@@ -4557,7 +5173,7 @@ impl Render for DawPluginRackPanel {
                     .child(vst3_load_button)
                     .child(command_button(
                         "daw-insert-plugin",
-                        "参照CLAP挿入",
+                        "CLAP挿入",
                         "daw.insert_plugin",
                         false,
                     )),
@@ -4567,9 +5183,677 @@ impl Render for DawPluginRackPanel {
                     .font(ui_font())
                     .text_size(px(tokens.font_size_sm))
                     .text_color(rgb(tokens.text_muted))
-                    .child("パス例: /path/to/plugin.vst3（ディレクトリ）または .so。KSS_VST3_WORKER を使用します。"),
+                    .child("パス例: /path/to/plugin.vst3 または内部 .so（自動で .vst3 バンドルへ正規化）。KSS_VST3_WORKER を使用します。"),
             );
 
+        // パラメータセクション（フィルタ＋遅延表示＋選択編集＋特殊パラメータ）。
+        let mut param_rows = div()
+            .id("daw-param-list-scroll")
+            .w_full()
+            .max_h(px(208.0))
+            .scrollbar_width(px(8.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+        for p in &visible_params {
+            let selected = selected_param_id == Some(p.id);
+            let mut flags = Vec::new();
+            if p.is_program_change() {
+                flags.push("PGM");
+            }
+            if p.is_bypass() {
+                flags.push("BYP");
+            }
+            if p.is_list() {
+                flags.push("LIST");
+            }
+            if p.is_read_only() {
+                flags.push("RO");
+            }
+            if p.can_automate() {
+                flags.push("AUTO");
+            }
+            let flags_text = flags.join("/");
+            let display = self
+                .param_strings
+                .borrow()
+                .get(&p.id)
+                .cloned()
+                .unwrap_or_default();
+            let title_short: String = parameter_title_for_display(&p.title).to_string();
+            let param_cell = self.selected_param.clone();
+            let norm_input = self.param_norm_input.clone();
+            let wk = weak.clone();
+            let pid = p.id;
+            let current = p.current_normalized;
+            param_rows = param_rows.child(
+                div()
+                    .id(("daw-param-row", p.id as usize))
+                    .cursor_pointer()
+                    .focusable()
+                    .w_full()
+                    .flex_none()
+                    .min_h(px(42.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .px(px(tokens.spacing_sm))
+                    .py(px(4.0))
+                    .rounded(px(tokens.radius))
+                    .bg(rgb(if selected {
+                        tokens.accent_soft
+                    } else {
+                        tokens.surface
+                    }))
+                    .border_1()
+                    .border_color(rgb(if selected {
+                        tokens.accent
+                    } else {
+                        tokens.border
+                    }))
+                    .on_click(
+                        move |_ev: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                            param_cell.set(Some(pid));
+                            let value_text = format!("{current:.3}");
+                            norm_input.update(cx, |input, cx| {
+                                input.set_value(value_text.clone(), window, cx);
+                            });
+                            let _ = wk.update(cx, |_, cx| cx.notify());
+                        },
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_xs))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .font(ui_font_weight(if selected { 600.0 } else { 500.0 }))
+                                    .text_size(px(tokens.font_size_sm))
+                                    .text_color(rgb(tokens.text))
+                                    .truncate()
+                                    .child(format!("{} · {}", p.id, title_short)),
+                            )
+                            .when(!flags_text.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .flex_none()
+                                        .font(mono_font())
+                                        .text_size(px(tokens.font_size_sm))
+                                        .text_color(rgb(tokens.text_muted))
+                                        .child(flags_text),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_sm))
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(format!("{:.3}", p.current_normalized))
+                            .when(!display.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .child(display.clone()),
+                                )
+                            }),
+                    ),
+            );
+        }
+        let param_count_label = if params_total > 0 {
+            format!(
+                "表示 {} / フィルタ {} / 全 {} 件（最大 48 件表示）",
+                visible_params.len(),
+                params_filtered,
+                params_total
+            )
+        } else {
+            "パラメータなし（VST3 を読み込むと一覧を取得します）".to_string()
+        };
+        let mut param_card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs))
+            .p(px(10.0))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.surface_alt))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(text_label("パラメータ", &tokens, TextKind::Body).into_any_element())
+                    .child(
+                        div()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(format!("{} 件", params_total)),
+                    ),
+            )
+            .child(Input::new(&self.param_filter_input).w(px(232.0)))
+            .child(
+                div()
+                    .font(mono_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child(param_count_label),
+            )
+            .when_some(params_error.clone(), |this, e| {
+                this.child(error_card("パラメータ取得", e, &tokens, None))
+            });
+        if !special_params.is_empty() {
+            let mut special_row = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens.spacing_xs))
+                .child(text_label("特殊", &tokens, TextKind::Muted));
+            for (pid, title, current) in &special_params {
+                let pid = *pid;
+                let current = *current;
+                let st = state.clone();
+                let wk = weak.clone();
+                let msg = message_rc.clone();
+                let reload = self.reload_params.clone();
+                let title_c = title.clone();
+                let next = if current >= 0.5 { 0.0 } else { 1.0 };
+                special_row = special_row.child(compact_tool_button_dyn(
+                    ("daw-special-param", pid as usize),
+                    format!("{title_c} ({current:.2})"),
+                    &tokens,
+                    current >= 0.5,
+                    move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        let result = match target_id {
+                            Some(id) => st.borrow_mut().set_plugin_parameter_by_id(id, pid, next),
+                            None => Err("対象プラグインがありません".into()),
+                        };
+                        *msg.borrow_mut() = match result {
+                            Ok(s) => s,
+                            Err(e) => format!("エラー: {e}"),
+                        };
+                        reload.set(true);
+                        let _ = wk.update(cx, |_, cx| cx.notify());
+                    },
+                ));
+            }
+            param_card = param_card.child(special_row);
+        }
+        if !visible_params.is_empty() {
+            param_card = param_card.child(param_rows);
+        }
+        if let Some((pid, title, display, current, step, read_only)) = selected_snapshot {
+            let title_short: String = parameter_title_for_display(&title).to_string();
+            let selected_controls = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(tokens.spacing_xs))
+                .p(px(tokens.spacing_sm))
+                .rounded(px(tokens.radius))
+                .bg(rgb(tokens.surface))
+                .border_1()
+                .border_color(rgb(tokens.accent))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens.spacing_xs))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .font(ui_font_weight(600.0))
+                                .text_size(px(tokens.font_size_sm))
+                                .text_color(rgb(tokens.text))
+                                .truncate()
+                                .child(format!("{} · {}", pid, title_short)),
+                        )
+                        .when(read_only, |this| {
+                            this.child(text_label("RO", &tokens, TextKind::Muted))
+                        }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens.spacing_xs))
+                        .font(mono_font())
+                        .text_size(px(tokens.font_size_sm))
+                        .text_color(rgb(tokens.text_muted))
+                        .child(format!("現在 {current:.3}"))
+                        .when(!display.is_empty(), |this| this.child(display.clone())),
+                );
+            let prev_val = (current - step).clamp(0.0, 1.0);
+            let next_val = (current + step).clamp(0.0, 1.0);
+            let make_apply = |value: f64| {
+                let st = state.clone();
+                let wk = weak.clone();
+                let msg = message_rc.clone();
+                let reload = self.reload_params.clone();
+                let norm_input = self.param_norm_input.clone();
+                move |_ev: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    let result = match target_id {
+                        Some(id) => st.borrow_mut().set_plugin_parameter_by_id(id, pid, value),
+                        None => Err("対象プラグインがありません".into()),
+                    };
+                    *msg.borrow_mut() = match result {
+                        Ok(s) => s,
+                        Err(e) => format!("エラー: {e}"),
+                    };
+                    norm_input.update(cx, |input, cx| {
+                        input.set_value(format!("{value:.3}"), window, cx);
+                    });
+                    reload.set(true);
+                    let _ = wk.update(cx, |_, cx| cx.notify());
+                }
+            };
+            let dec_handler = make_apply(prev_val);
+            let inc_handler = make_apply(next_val);
+            let numeric_apply = {
+                let st = state.clone();
+                let wk = weak.clone();
+                let msg = message_rc.clone();
+                let reload = self.reload_params.clone();
+                let norm_input = self.param_norm_input.clone();
+                move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                    let raw = norm_input.read(cx).value().trim().to_string();
+                    let result = match raw.parse::<f64>() {
+                        Ok(v) if (0.0..=1.0).contains(&v) => match target_id {
+                            Some(id) => st.borrow_mut().set_plugin_parameter_by_id(id, pid, v),
+                            None => Err("対象プラグインがありません".into()),
+                        },
+                        Ok(_) => Err("パラメータ値は 0.0〜1.0 の範囲で指定してください".into()),
+                        Err(_) => Err(format!("パラメータ値が数値ではありません: {raw}")),
+                    };
+                    *msg.borrow_mut() = match result {
+                        Ok(s) => s,
+                        Err(e) => format!("エラー: {e}"),
+                    };
+                    reload.set(true);
+                    let _ = wk.update(cx, |_, cx| cx.notify());
+                }
+            };
+            param_card = param_card.child(
+                selected_controls
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_xs))
+                            .child(compact_tool_button(
+                                "daw-param-dec",
+                                "−",
+                                &tokens,
+                                false,
+                                dec_handler,
+                            ))
+                            .child(compact_tool_button(
+                                "daw-param-inc",
+                                "＋",
+                                &tokens,
+                                false,
+                                inc_handler,
+                            ))
+                            .child(Input::new(&self.param_norm_input).w(px(84.0)))
+                            .child(compact_tool_button(
+                                "daw-param-apply-selected",
+                                "適用",
+                                &tokens,
+                                false,
+                                numeric_apply,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .font(ui_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child("−/＋ は 1 ステップ（連続値は 0.02）、数値は 0.0〜1.0。変更は次回の状態保存/プリセット/プロジェクト保存に反映されます。"),
+                    ),
+            );
+        }
+
+        // プログラム / ユニット管理。
+        let mut program_card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs))
+            .p(px(10.0))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.surface_alt))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(text_label("プログラム / ユニット", &tokens, TextKind::Body).into_any_element());
+        if let Some((list_count, total_programs, list_id, list_name, programs, prog_err)) =
+            programs_snapshot
+        {
+            if let Some(err) = prog_err {
+                program_card = program_card.child(error_card("プログラム一覧", err, &tokens, None));
+            } else if list_count == 0 {
+                program_card = program_card.child(
+                    div()
+                        .font(ui_font())
+                        .text_size(px(tokens.font_size_sm))
+                        .text_color(rgb(tokens.text_muted))
+                        .child("このプラグインはプログラムリストデータ未対応です（program list なし）。"),
+                );
+            } else {
+                let idx = self.selected_list_index.get();
+                let prev_list = {
+                    let cell = self.selected_list_index.clone();
+                    let wk = weak.clone();
+                    move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        cell.set(if idx == 0 { list_count - 1 } else { idx - 1 });
+                        let _ = wk.update(cx, |_, cx| cx.notify());
+                    }
+                };
+                let next_list = {
+                    let cell = self.selected_list_index.clone();
+                    let wk = weak.clone();
+                    move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        cell.set((idx + 1) % list_count);
+                        let _ = wk.update(cx, |_, cx| cx.notify());
+                    }
+                };
+                let current_index_input =
+                    self.program_index_input.read(cx).value().trim().to_string();
+                let current_index = current_index_input.parse::<i32>().unwrap_or(0);
+                let preview_name = programs
+                    .iter()
+                    .find(|p| p.index == current_index)
+                    .map(|p| p.name.clone());
+                let preview_text = match preview_name {
+                    Some(n) => format!("選擇: プログラム {n}（index {current_index}）"),
+                    None => format!("プログラム index {current_index}（範囲外）"),
+                };
+                let load_program = {
+                    let input = self.program_index_input.clone();
+                    let st = state.clone();
+                    let wk = weak.clone();
+                    let msg = message_rc.clone();
+                    let reload = self.reload_params.clone();
+                    move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        let raw = input.read(cx).value().trim().to_string();
+                        let result = match raw.parse::<i32>() {
+                            Ok(index) => match target_id {
+                                Some(id) => {
+                                    st.borrow_mut().select_plugin_program(id, list_id, index)
+                                }
+                                None => Err("対象プラグインがありません".into()),
+                            },
+                            Err(_) => Err(format!("プログラム番号が数値ではありません: {raw}")),
+                        };
+                        *msg.borrow_mut() = match result {
+                            Ok(s) => s,
+                            Err(e) => format!("エラー: {e}"),
+                        };
+                        reload.set(true);
+                        let _ = wk.update(cx, |_, cx| cx.notify());
+                    }
+                };
+                program_card = program_card
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_xs))
+                            .child(compact_tool_button(
+                                "daw-program-prev-list",
+                                "前リスト",
+                                &tokens,
+                                false,
+                                prev_list,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .font(ui_font_weight(500.0))
+                                    .text_size(px(tokens.font_size_sm))
+                                    .text_color(rgb(tokens.text))
+                                    .child(format!("{}/{}: {}", idx + 1, list_count, list_name)),
+                            )
+                            .child(compact_tool_button(
+                                "daw-program-next-list",
+                                "次リスト",
+                                &tokens,
+                                false,
+                                next_list,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(format!(
+                                "{} リスト / {} プログラム · 現在リスト {} 件",
+                                list_count,
+                                total_programs,
+                                programs.len()
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_xs))
+                            .child(Input::new(&self.program_index_input).w(px(92.0)))
+                            .child(compact_tool_button(
+                                "daw-program-load",
+                                "読込",
+                                &tokens,
+                                false,
+                                load_program,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(preview_text),
+                    );
+            }
+        } else {
+            program_card = program_card.child(
+                div()
+                    .font(ui_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("プラグインを読み込むとプログラム情報を取得します。"),
+            );
+        }
+
+        // ユーザープリセット管理。
+        let mut preset_card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs))
+            .p(px(10.0))
+            .rounded(px(tokens.radius_panel))
+            .bg(rgb(tokens.surface_alt))
+            .border_1()
+            .border_color(rgb(tokens.border))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        text_label("ユーザープリセット", &tokens, TextKind::Body)
+                            .into_any_element(),
+                    )
+                    .child(
+                        div()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(format!("{} 件", presets_filtered_count)),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(Input::new(&self.preset_name_input).w(px(142.0)))
+                    .child(preset_save_button),
+            );
+        if let Some(err) = presets_error {
+            preset_card = preset_card.child(error_card("プリセット", err, &tokens, None));
+        }
+        let mut preset_rows = div()
+            .id("daw-preset-list-scroll")
+            .w_full()
+            .max_h(px(132.0))
+            .scrollbar_width(px(8.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(tokens.spacing_xs));
+        if shown_presets.is_empty() && presets_filtered_count == 0 {
+            preset_rows = preset_rows.child(
+                div()
+                    .font(ui_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("このプラグインの保存済みプリセットはありません。"),
+            );
+        }
+        for (idx, preset) in shown_presets.iter().enumerate() {
+            let name = preset.name.clone();
+            let created = preset.created_at.clone();
+            let name_load = name.clone();
+            let st = state.clone();
+            let wk = weak.clone();
+            let msg = message_rc.clone();
+            let reload = self.reload_params.clone();
+            let load_btn = compact_tool_button_dyn(
+                ("daw-preset-load", idx),
+                "読込",
+                &tokens,
+                false,
+                move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                    let result = st.borrow_mut().load_plugin_preset(&name_load);
+                    *msg.borrow_mut() = match result {
+                        Ok(s) => s,
+                        Err(e) => format!("エラー: {e}"),
+                    };
+                    reload.set(true);
+                    let _ = wk.update(cx, |_, cx| cx.notify());
+                },
+            );
+            let name_del = name.clone();
+            let st = state.clone();
+            let wk = weak.clone();
+            let msg = message_rc.clone();
+            let dirty = self.presets_dirty.clone();
+            let reload = self.reload_params.clone();
+            let del_btn = compact_tool_button_dyn(
+                ("daw-preset-delete", idx),
+                "削除",
+                &tokens,
+                false,
+                move |_ev: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                    let result = st.borrow_mut().delete_plugin_preset(&name_del);
+                    *msg.borrow_mut() = match result {
+                        Ok(s) => s,
+                        Err(e) => format!("エラー: {e}"),
+                    };
+                    dirty.set(true);
+                    reload.set(true);
+                    let _ = wk.update(cx, |_, cx| cx.notify());
+                },
+            );
+            preset_rows = preset_rows.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .px(px(tokens.spacing_sm))
+                    .py(px(tokens.spacing_xs))
+                    .rounded(px(tokens.radius))
+                    .bg(rgb(tokens.surface))
+                    .border_1()
+                    .border_color(rgb(tokens.border))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens.spacing_xs))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .font(ui_font_weight(600.0))
+                                    .text_size(px(tokens.font_size_sm))
+                                    .text_color(rgb(tokens.text))
+                                    .child(name.clone()),
+                            )
+                            .child(load_btn)
+                            .child(del_btn),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .font(mono_font())
+                            .text_size(px(tokens.font_size_sm))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(created.clone()),
+                    ),
+            );
+        }
+        preset_card = preset_card.child(preset_rows);
+
+        // 状態保存・復旧・削除・手動 key/value・SFZ。
         let controls_card = div()
             .w_full()
             .flex()
@@ -4588,7 +5872,8 @@ impl Render for DawPluginRackPanel {
                     .items_center()
                     .justify_between()
                     .child(
-                        text_label("パラメータ / 状態", &tokens, TextKind::Body).into_any_element(),
+                        text_label("状態 / フォールバック設定", &tokens, TextKind::Body)
+                            .into_any_element(),
                     )
                     .child(
                         div()
@@ -4597,24 +5882,6 @@ impl Render for DawPluginRackPanel {
                             .text_color(rgb(tokens.text_muted))
                             .child(format!("保存 {saved_plugins} 件")),
                     ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens.spacing_xs))
-                    .child(Input::new(&self.param_key_input).w(px(72.0)))
-                    .child(Input::new(&self.param_value_input).w(px(88.0)))
-                    .child(apply_param_button),
-            )
-            .child(
-                div()
-                    .font(ui_font())
-                    .text_size(px(tokens.font_size_sm))
-                    .text_color(rgb(tokens.text_muted))
-                    .child("最後のプラグインへ適用（sfizz VST3 はキー例: 0、値 0.0–1.0）"),
             )
             .child(
                 div()
@@ -4641,6 +5908,24 @@ impl Render for DawPluginRackPanel {
                         "daw.remove_plugin",
                         false,
                     )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens.spacing_xs))
+                    .child(Input::new(&self.param_key_input).w(px(64.0)))
+                    .child(Input::new(&self.param_value_input).w(px(88.0)))
+                    .child(apply_fallback_button),
+            )
+            .child(
+                div()
+                    .font(ui_font())
+                    .text_size(px(tokens.font_size_sm))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("手動 key/value フォールバック（例: key=0, value=0.5）"),
             );
 
         let sfz_card = div()
@@ -4701,10 +5986,12 @@ impl Render for DawPluginRackPanel {
             );
 
         let message = self.message.borrow().clone();
+        let busy_fraction = busy_progress_fraction(self.busy.get());
         let is_error_message = message.starts_with("エラー")
             || message.contains("失敗")
             || message.contains("できません")
-            || message.contains("見つかりません");
+            || message.contains("見つかりません")
+            || message.contains("破損");
         let content = div()
             .w_full()
             .px(px(tokens.spacing_md))
@@ -4712,6 +5999,28 @@ impl Render for DawPluginRackPanel {
             .flex()
             .flex_col()
             .gap(px(tokens.spacing_sm))
+            .when_some(busy_fraction, |this, fraction| {
+                this.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(tokens.spacing_xs))
+                        .p(px(10.0))
+                        .rounded(px(tokens.radius_panel))
+                        .bg(rgb(tokens.surface_alt))
+                        .border_1()
+                        .border_color(rgb(tokens.border))
+                        .child(
+                            div()
+                                .font(ui_font_weight(500.0))
+                                .text_size(px(tokens.font_size_sm))
+                                .text_color(rgb(tokens.text))
+                                .child("VST3 を選択中 / ファイル処理を待機しています…"),
+                        )
+                        .child(progress_bar(fraction, &tokens)),
+                )
+            })
             .when_some(error, |this, err| {
                 this.child(error_card("プラグイン状態", err, &tokens, None))
             })
@@ -4758,6 +6067,9 @@ impl Render for DawPluginRackPanel {
                         )
                     }),
             )
+            .child(program_card)
+            .child(preset_card)
+            .child(param_card)
             .child(controls_card)
             .child(sfz_card);
         div()
@@ -4775,8 +6087,16 @@ impl Render for DawPluginRackPanel {
                     .w_full()
                     .flex_1()
                     .min_h(px(0.0))
+                    .scrollbar_width(px(8.0))
                     .overflow_y_scroll()
-                    .child(content),
+                    .child(
+                        content.with_animation(
+                            ("daw-plugin-content", target_id.is_some() as usize),
+                            Animation::new(tokens.motion.duration_large)
+                                .with_easing(|t| 1.0 - (1.0 - t).powi(2)),
+                            |el, t| el.opacity(t),
+                        ),
+                    ),
             )
     }
 }
@@ -5991,7 +7311,14 @@ impl ShellView {
             let state = shell.state.clone();
             let weak = cx.weak_entity();
             window.on_window_should_close(cx, move |_window, cx| {
-                let allow = state.borrow_mut().should_allow_window_close();
+                let (allow, close_editors) = {
+                    let mut guard = state.borrow_mut();
+                    let allow = guard.should_allow_window_close();
+                    (allow, allow)
+                };
+                if close_editors {
+                    state.borrow_mut().close_all_editors();
+                }
                 if !allow {
                     let _ = weak.update(cx, |_, cx| cx.notify());
                 }
@@ -6617,7 +7944,9 @@ impl Render for ShellView {
                             let state = state.clone();
                             let weak = weak.clone();
                             move |_ev, _window, cx| {
-                                if state.borrow_mut().request_exit() {
+                                let exit_now = state.borrow_mut().request_exit();
+                                if exit_now {
+                                    state.borrow_mut().close_all_editors();
                                     cx.quit();
                                 } else {
                                     let _ = weak.update(cx, |_, cx| cx.notify());
@@ -6854,4 +8183,42 @@ fn separator_vertical(tokens: &ThemeTokens) -> gpui::Div {
         .w(px(1.0))
         .h(px(tokens.spacing_lg))
         .bg(rgb(tokens.border))
+}
+
+#[cfg(test)]
+mod t42_tests {
+    use super::*;
+
+    #[test]
+    fn score_menu_closes_on_escape_or_outside_click_only_when_open() {
+        assert!(score_menu_should_close(true, Some("escape"), false));
+        assert!(score_menu_should_close(true, None, true));
+        assert!(!score_menu_should_close(false, Some("escape"), false));
+        assert!(!score_menu_should_close(true, Some("enter"), false));
+    }
+
+    #[test]
+    fn busy_progress_fraction_maps_busy_to_progress_bar_value() {
+        assert_eq!(busy_progress_fraction(false), None);
+        assert_eq!(busy_progress_fraction(true), Some(0.45));
+    }
+
+    #[test]
+    fn vst3_program_and_preset_come_before_parameter_list() {
+        let pos = |name: &str| {
+            PLUGIN_SECTION_ORDER
+                .iter()
+                .position(|s| *s == name)
+                .unwrap()
+        };
+        assert!(pos("program") < pos("parameter"));
+        assert!(pos("preset") < pos("parameter"));
+        assert!(pos("chain") < pos("program"));
+    }
+
+    #[test]
+    fn parameter_title_is_not_hard_truncated_for_ellipsis() {
+        let long = "MIDI/controller/very-long-parameter-name-that-should-be-ellipsized";
+        assert_eq!(parameter_title_for_display(long), long);
+    }
 }

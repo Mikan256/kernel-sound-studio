@@ -17,7 +17,14 @@
 // Env KSS_CLAP_WORKER_CRASH=1 forces abort() (crash-isolation tests).
 #include <algorithm>
 #include <clap/clap.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -29,6 +36,44 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+namespace {
+void* load_library(const std::string& path, std::string& error) {
+#if defined(_WIN32)
+    HMODULE handle = LoadLibraryA(path.c_str());
+    if (!handle) {
+        DWORD code = GetLastError();
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), "LoadLibrary failed with error %lu", (unsigned long)code);
+        error = buf;
+    }
+    return reinterpret_cast<void*>(handle);
+#else
+    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        const char* msg = dlerror();
+        error = msg ? msg : "dlopen failed";
+    }
+    return handle;
+#endif
+}
+
+void* load_symbol(void* handle, const char* name) {
+#if defined(_WIN32)
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), name));
+#else
+    return dlsym(handle, name);
+#endif
+}
+
+void close_library(void* handle) {
+#if defined(_WIN32)
+    if (handle) FreeLibrary(static_cast<HMODULE>(handle));
+#else
+    if (handle) dlclose(handle);
+#endif
+}
+} // namespace
 
 struct HostCtx {
     const clap_plugin_t* plugin = nullptr;
@@ -172,6 +217,14 @@ static void write_wav(const char* path, const std::vector<float>& l, const std::
     }
 }
 int main(int argc, char** argv) {
+    if (argc > 1 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0)) {
+        std::printf(
+            "kss-clap-worker: KSS CLAP offline render worker\n"
+            "Usage: %s <plugin.clap> <instrument.sfz> <out.wav> <sample_rate> <frames> "
+            "<events.txt|-> [state_in.bin|-] [state_out.bin|-]\n",
+            argv[0]);
+        return 0;
+    }
     const char* crash_env = std::getenv("KSS_CLAP_WORKER_CRASH");
     if (crash_env && std::strcmp(crash_env, "1") == 0) {
         std::fprintf(stderr, "kss-clap-worker: forced crash via KSS_CLAP_WORKER_CRASH\n");
@@ -208,9 +261,10 @@ int main(int argc, char** argv) {
         std::sort(notes.begin(), notes.end(), [](const TimedNote& a, const TimedNote& b){ return a.frame < b.frame; });
     }
 
-    void* handle = dlopen(plugin_path, RTLD_NOW | RTLD_LOCAL);
-    if (!handle) { std::fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 3; }
-    auto entry = (const clap_plugin_entry_t*)dlsym(handle, "clap_entry");
+    std::string load_error;
+    void* handle = load_library(plugin_path, load_error);
+    if (!handle) { std::fprintf(stderr, "plugin load failed: %s\n", load_error.c_str()); return 3; }
+    auto entry = (const clap_plugin_entry_t*)load_symbol(handle, "clap_entry");
     if (!entry) { std::fprintf(stderr, "no clap_entry\n"); return 4; }
     if (!entry->init(plugin_path)) { std::fprintf(stderr, "entry init failed\n"); return 5; }
     auto get_factory = (const clap_plugin_factory_t*(*)(const char*))entry->get_factory;
@@ -324,7 +378,7 @@ int main(int argc, char** argv) {
     plugin->deactivate(plugin);
     plugin->destroy(plugin);
     entry->deinit();
-    dlclose(handle);
+    close_library(handle);
     std::fflush(stdout);
     return 0;
 }

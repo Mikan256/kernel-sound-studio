@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{PluginError, Result};
 use crate::types::{
-    HostConfig, LatencyReport, PluginDescriptor, PluginEvent, PluginFormat, PluginId, Vst3Policy,
+    HostConfig, LatencyReport, PluginBusLayout, PluginDescriptor, PluginEvent, PluginFormat,
+    PluginId, PluginParameterInfo, PluginProgramsInfo, Vst3Policy,
 };
 use crate::worker::{RpcError, WorkerHandle, WorkerMode};
 
@@ -578,9 +579,140 @@ impl PluginHost {
         }
     }
 
+    fn worker_introspect<T>(
+        &mut self,
+        id: PluginId,
+        call: impl FnOnce(&mut WorkerHandle) -> std::result::Result<T, RpcError>,
+    ) -> Result<T> {
+        self.worker_call(id, call, map_introspection_error)
+    }
+
+    fn worker_editor<T>(
+        &mut self,
+        id: PluginId,
+        call: impl FnOnce(&mut WorkerHandle) -> std::result::Result<T, RpcError>,
+    ) -> Result<T> {
+        self.worker_call(id, call, map_editor_error)
+    }
+
+    fn worker_call<T>(
+        &mut self,
+        id: PluginId,
+        call: impl FnOnce(&mut WorkerHandle) -> std::result::Result<T, RpcError>,
+        map_protocol_error: fn(String) -> PluginError,
+    ) -> Result<T> {
+        self.ensure_alive(id)?;
+        let result = {
+            let slot = self
+                .slots
+                .get_mut(&id)
+                .ok_or(PluginError::UnknownPlugin(id))?;
+            if let Some(worker) = slot.worker.as_mut() {
+                Some(call(worker))
+            } else {
+                slot.crashed = true;
+                None
+            }
+        };
+        let Some(result) = result else {
+            return Err(PluginError::WorkerCrashed {
+                plugin: id,
+                detail: "worker missing".into(),
+            });
+        };
+        match result {
+            Ok(value) => Ok(value),
+            Err(RpcError::Closed(detail)) => Err(self.mark_crashed(id, detail)),
+            Err(RpcError::Protocol(message)) => Err(map_protocol_error(message)),
+        }
+    }
+
+    /// プラグインのパラメータ一覧を取得する（VST3 ワーカー）。
+    ///
+    /// 各要素には id/title/short_title/units/step_count/default/current/flags を
+    /// 含む。worker が未対応（参照モック等）の場合は `InvalidInput` を返す。
+    pub fn list_parameters(&mut self, id: PluginId) -> Result<Vec<PluginParameterInfo>> {
+        self.worker_introspect(id, |worker| worker.list_parameters())
+    }
+
+    /// 指定パラメータの現在値の表示文字列を取得する（VST3 `getParamStringByValue`）。
+    pub fn parameter_string(&mut self, id: PluginId, param_id: u32) -> Result<String> {
+        self.worker_introspect(id, |worker| worker.get_parameter_string(param_id))
+    }
+
+    /// ユニット／プログラムリスト一覧を取得する（未対応プラグインは空）。
+    pub fn list_programs(&mut self, id: PluginId) -> Result<PluginProgramsInfo> {
+        self.worker_introspect(id, |worker| worker.list_programs())
+    }
+
+    /// プログラムリストの指定プログラムを選択する。
+    ///
+    /// VST3 の program change パラメータ経由で選択する。未対応プラグインや
+    /// 範囲外インデックスは `InvalidInput` を返す。成功後は保存状態キャッシュを
+    /// 更新する。
+    pub fn select_program(&mut self, id: PluginId, list_id: i32, program_index: i32) -> Result<()> {
+        self.worker_introspect(id, |worker| worker.select_program(list_id, program_index))?;
+        let _ = self.save_state(id);
+        Ok(())
+    }
+
+    /// VST3 の bypass パラメータを設定する。
+    ///
+    /// バイパスパラメータを持たないプラグインでは `InvalidInput` を返す。
+    /// 成功後は保存状態キャッシュを更新する。
+    pub fn set_bypass(&mut self, id: PluginId, bypass: bool) -> Result<()> {
+        self.worker_introspect(id, |worker| worker.set_bypass(bypass))?;
+        let _ = self.save_state(id);
+        Ok(())
+    }
+
+    /// オーディオバス／スピーカー構成を取得する。
+    ///
+    /// 複数出力バスの場合、ワーカーは全出力バスを処理してモノ／ステレオへ
+    /// 合算して返す（ノートは出力バス 0 に送る）。
+    pub fn list_buses(&mut self, id: PluginId) -> Result<PluginBusLayout> {
+        self.worker_introspect(id, |worker| worker.list_buses())
+    }
+
+    /// プラグインのエディタ（`IEditController::createView(kEditor)`）を開く。
+    ///
+    /// VST3 ワーカーが X11 ウィンドウを作成し、`DISPLAY` 上に表示する。
+    /// 戻り値は X11 のトップレベルウィンドウ ID（`xwininfo -id` 等で確認可能）。
+    /// `DISPLAY` 未設定・X11 未対応プラグイン・既に開いている場合などは
+    /// [`PluginError::EditorUnavailable`] を返す。参照モック等の非 VST3
+    /// ワーカーも `EditorUnavailable` になる。
+    pub fn open_editor(&mut self, id: PluginId) -> Result<u64> {
+        self.worker_editor(id, |worker| worker.open_editor())
+    }
+
+    /// 開いているエディタを閉じる。
+    ///
+    /// `IPlugView::removed`／`release` の後に X11 ウィンドウを破棄するが、
+    /// プラグイン本体と音声処理は生存し続ける。エディタが開いていない場合は
+    /// [`PluginError::EditorUnavailable`] を返す。
+    pub fn close_editor(&mut self, id: PluginId) -> Result<()> {
+        self.worker_editor(id, |worker| worker.close_editor())
+    }
+
     /// VST3 方針の表示用ヘルパ。
     pub fn vst3_policy(&self) -> &Vst3Policy {
         &self.config.vst3_policy
+    }
+}
+
+fn map_introspection_error(message: String) -> PluginError {
+    if let Some(detail) = message.strip_prefix("worker error: ") {
+        PluginError::InvalidInput(detail.to_string())
+    } else {
+        PluginError::WorkerProtocol(message)
+    }
+}
+
+fn map_editor_error(message: String) -> PluginError {
+    if let Some(detail) = message.strip_prefix("worker error: ") {
+        PluginError::EditorUnavailable(detail.to_string())
+    } else {
+        PluginError::WorkerProtocol(message)
     }
 }
 

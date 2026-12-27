@@ -38,13 +38,30 @@ jobs:
             libxkbcommon-dev \
             libegl1-mesa-dev \
             libvulkan-dev \
-            libasound2-dev
+            libasound2-dev \
+            libx11-dev
       - name: Install Rust (1.101.0)
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.101.0"
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
+      - name: Build native VST3 worker (pinned VST3 SDK, X11 editor)
+        shell: bash
+        run: bash native/vst3-worker/build.sh
+      - name: Install appimagetool for optional AppImage (best-effort)
+        shell: bash
+        continue-on-error: true
+        run: |
+          set +e
+          curl -L --fail --retry 2 -o /tmp/appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          if [ $? -eq 0 ]; then
+            chmod +x /tmp/appimagetool-x86_64.AppImage
+            echo "APPIMAGETOOL=/tmp/appimagetool-x86_64.AppImage" >> "$GITHUB_ENV"
+          else
+            echo "SKIP: appimagetool download failed; AppImage will be skipped"
+          fi
       - name: Package (Linux tar.gz; sfizz fetch is best-effort)
         shell: bash
         env:
@@ -72,6 +89,14 @@ jobs:
           toolchain: "1.101.0"
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
+      - name: Setup MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Build native workers (Windows; VST3 worker is audio-only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pwsh -File native/clap-worker/build-windows.ps1
+          pwsh -File native/vst3-worker/build-windows.ps1
       - name: Package (Windows zip; sfizz_render.exe best-effort, sfizz.clap skipped upstream is .exe-only)
         shell: bash
         env:

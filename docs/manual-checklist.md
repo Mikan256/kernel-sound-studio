@@ -72,6 +72,34 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | 共通/Retro/鍵盤 | トップバー右端クリップなし、保存済み緑ピル、アイコントランスポート、SFZ パスバー、16 ステップパッド（番号/音名/ベロシティ/ON-OFF/選択）、ビット低減状態と操作ラベルの一致、15 白鍵＋10 黒鍵の連続形状と全白鍵ラベルを確認。 |
 | 自動検証 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、daw/score/retro（互換エイリアス）のスモーク、Markdown 内部リンク検査 0 件。 |
 
+## T42 UI/Score 残課題＋VST3 Inspector 仕上げの確認
+
+| 手順 | 確認内容 |
+| :--- | :--- |
+| Score ファイル▾ | メニューを開き、外側クリック／`Esc` で閉じる。ファイルボタン再クリックでも閉じる。アイテム操作・MusicXML/プロジェクト開保存のショートカットが従来どおり |
+| Score パートモード | Part モードで `↑`/`↓` によりパート一覧選択が移動し、端でクランプ、一覧スクロールと名前/略称入力欄が追従。Alt/Ctrl/Shift 付きは既存操作のまま |
+| Score 入力ドック | 2 行目の音名 C〜B/F♯・タイ・スラー・歌詞入力が控えめなボタン面＋hover/press を持ち、既存 ID/動作不変 |
+| モーション/フォーカス | バナー/進捗/Score ファイルバー/ドック/VST3 コンテンツのアニメーション（120/200/200/300ms）。focus ring は 2px accent＋BoxShadow。OS/GPUI の reduced-motion で即時になることを確認 |
+| DAW 見た目 | 波形がリージョン縦中央で対称、Piano Roll 0 件時に空状態メッセージ、Score 再生カーソルが小節頭クレフ/拍子に重ならない |
+| VST3 Inspector | プログラム/プリセットがパラメータ一覧より上、パラメータ名が ellipsis、カード余白/スクロールバー視認性、パス選択ダイアログ待機中に busy/progress 表示。params 一覧スクロール維持 |
+| 自動テスト | `cargo test -p kss-app --lib t42_tests`、`cargo test -p kss-app --test score_profile score_part_keyboard`、`cargo test -p kss-ui`（motion/progress）、既存 `vst3_ui`/`vst3_integration` を含む全 workspace テスト |
+| 必須検証/撮影 | 指定 env で fmt/clippy/test/smoke/Markdown リンク、最新ビルドで `design/app-shots2/app-{daw,score,retro}.png` と `app-daw-vst3.png` を再取得 |
+
+## VST3 UI 仕上げ（T41）の確認
+
+| 手順 | コマンド/操作 | 確認内容 |
+| :--- | :--- | :--- |
+| ヘッドレス統合テスト | `cargo test -p kss-app --test vst3_ui -- --nocapture`（`KSS_VST3_PLUGIN`/`KSS_VST3_WORKER`/`DISPLAY=:0`） | 実 sfizz.vst3 で params 2625 件列挙・設定、program lists 16/2048 選択、プリセット保存→状態 bytes 読込→削除、破損 JSON エラー保持、実 X11 エディタ開閉（window id）、DISPLAY 未設定エラー、v2 往復、`.so` 正規化。env 未設定は SKIP |
+| プリセット単体 | `cargo test -p kss-app --lib preset` | `KSS_PRESET_DIR`/XDG/HOME 解決順、保存/更新/削除、破損ファイルの非上書き |
+| 必須回帰 | fmt / clippy / test --workspace / vst3_integration / smoke 3 プロファイル | 全成功（`--profile retro` は requested=retro effective=daw） |
+| DAW スモーク | `KSS_AUDIO_OUTPUT=null cargo run -q -p kss-app -- --smoke --profile daw` | `vst3 ok: ... params=2625 display=(-20.4 dB) programs=(lists=16 programs=2048 ...) preset=(...) editor=(open window=0x... / closed) live_peak/restored_peak`。DISPLAY 未設定は editor skipped、env 未設定は vst3 skipped |
+| OS 選択 | プラグインタブで「参照...」 | キャンセルで状態/パス維持、`.vst3` バンドル/ディレクトリ選択でロード、内部 `.so` 選択で祖先 `.vst3` へ正規化。不存在/worker 不在は error_card |
+| パラメータ UI | VST3 ロード後 | 検索フィルタで絞り込み、最大 48 件表示＋208px スクロール、行クリックで選択→−/＋/数値（0.0〜1.0）/適用、`parameter_string` 更新、PGM/BYP は「特殊」ボタン。2625 件でも過重でない |
+| プログラム | パラメータ下部 | sfizz は 16 lists / 2048 programs、前/次リスト、番号入力＋読込。program list 非対応は明示 |
+| プリセット | プリセット名入力＋保存 | `KSS_PRESET_DIR` の `presets.json` に保存（plugin_id/name/format/state_base64/created_at）、一覧読込/削除。破損ファイルは error_card で既存状態保持 |
+| エディタ | プラグインカード「エディタを開く」 | X11/XWayland の別ウィンドウが開き window id を表示、「閉じる」で閉じる。`DISPLAY` 未設定は error_card。プロファイル切替/削除/アプリ終了で自動クローズ。Wayland ネイティブは非対応 |
+| 視覚検証 | niri 976×1040 | `design/app-shots2/app-daw-vst3.png` で参照ボタン/検索/パラメータ一覧/VST3 カードが崩れない。`app-{daw,score,retro}.png` 回帰 |
+
 ## VST3 プラグイン UI 統合（T38）の確認
 
 | 手順 | コマンド/操作 | 確認内容 |
@@ -83,7 +111,7 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | 実アプリ UI（niri） | `KSS_VST3_PLUGIN=... KSS_VST3_AUTOLOAD=1 KSS_AUDIO_OUTPUT=null ./target/debug/kernel-sound-studio --profile daw` | プラグインタブが先頭になり、パス入力＋「VST3を読込」、sfizz vst3 のカード（VST3 バッジ/名前/ID/パス/レイテンシ/状態 bytes）、パラメータ欄＋適用、状態保存／復旧／最後を削除、SFZ 欄が 976×1040 で崩れず表示される。`design/app-shots2/app-daw-vst3.png` に保存 |
 | 手動ロード | 通常起動（AUTOLOADなし）でプラグインタブ | パスを実際に入力して「VST3を読込」を押し、空欄/不存在/worker不在で error_card、成功でカード追加を確認。OSファイル選択は未実装（残課題） |
 | 配布 | `scripts/package.sh linux`（VST3 worker 存在時） | `kss-vst3-worker` と `licenses/VST3-SDK-MIT.txt` がアーカイブに含まれる。未存在は SKIP 表示 |
-| 既知残課題 | [design-system §7](design-system.md) / [ADR-0011](decisions/0011-vst3-sdk-worker-license.md) | IPlugView GUI エディタ、パラメータ列挙/プリセット UI、OS パス選択、Windows/macOS ワーカー、他社 VST3 検証 |
+| 既知残課題 | [design-system §7](design-system.md) / [ADR-0011](decisions/0011-vst3-sdk-worker-license.md) | IPlugView GUI エディタ、パラメータ列挙/プリセット UI、OS パス選択、Windows ワーカー（macOS は対象外）、他社 VST3 検証 |
 
 ## DAW＋Retro 統合（T37）の確認
 
@@ -140,7 +168,17 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 - [ ] `cargo build --workspace` と GUI 起動、`--smoke` の各プロファイル
 - [ ] 配布 ZIP（`scripts/package.sh windows` の成果物）が展開でき、実行ファイルが起動する
 - [ ] 実オーディオ出力・MIDI 入力（`midir`）の接続確認
-- [ ] sfizz 同梱可否: `sfizz_render.exe` が同梱された場合の SFZ 再生（`sfizz.clap` の Windows 自動取得は未対応、`kss-clap-worker` の Windows ビルドは未整備）
+- [ ] ネイティブワーカー: `pwsh native/clap-worker/build-windows.ps1` と
+      `pwsh native/vst3-worker/build-windows.ps1`（MSVC Developer PowerShell）で
+      `kss-clap-worker.exe` / `kss-vst3-worker.exe` が生成され、`--help` が成功する
+- [ ] Windows VST3 worker は**音声ワーカー専用**（`OPEN_EDITOR` は未対応エラー）。
+      実 `sfizz.vst3` のロード／PROCESS 非無音／状態保存復元／クラッシュ隔離を確認する
+      （エディタ GUI は未達として残課題）
+- [ ] Windows ZIP に `kss-clap-worker.exe` / `kss-vst3-worker.exe`（存在時）と
+      `licenses/VST3-SDK-MIT.txt` 等が含まれる
+- [ ] `sfizz_render.exe` が同梱された場合の SFZ 再生（`sfizz.clap` の Windows 自動取得は上流が
+      `.exe` インストーラのみのため未対応）
+- [ ] 対象プラットフォームは Linux / Windows。**macOS は対象外**として検証・残課題に含めない
 
 ## 互換オラクル
 
@@ -153,3 +191,28 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 - [ ] `scripts/screenshot-wayland.sh`（Xvfb＋weston x11-backend、撮影は X11 root ウィンドウを ImageMagick `import`）を実行し、PNG が `dist/screenshot/` に生成される。weston は wlr-screencopy 非対応のため grim では撮影できない。`weston` / `Xvfb` / 撮影ツール（`import` または `xwd`＋`convert`）が無い環境では SKIP 理由が表示され、成功と誤認しない
 - [ ] ベースライン PNG との比較（ImageMagick `compare` がある場合のみ画素差。無い場合は寸法のみ）
 - [ ] CI の `wayland-screenshot` ジョブ成果物（`continue-on-error` のため失敗時はログと `weston.log` / `app.log` を確認）
+
+## 配布・クロスプラットフォーム検証（T43）
+
+- [ ] Linux: `native/vst3-worker/build.sh` で `kss-vst3-worker` をビルドし、
+      `scripts/package.sh linux --appimage`（`APPIMAGETOOL` 指定）が終了コード 0 で完了する
+- [ ] Linux tar.gz を展開し、`kernel-sound-studio` / `kss-cli` / `kss-clap-worker` /
+      `kss-vst3-worker` / `bin/sfizz_render` / `plugins/sfizz.clap` の存在を確認する
+- [ ] `licenses/` に `VST3-SDK-MIT.txt`、`CLAP-MIT.txt`、`sfizz-BSD-2-Clause.txt`、
+      `Bravura-OFL.txt`、UI フォント OFL 3 本（IBMPlex / InstrumentSans / JetBrainsMono）が
+      含まれることを確認する
+- [ ] 展開先で各バイナリの `ldd` に `not found` が無いこと、`kernel-sound-studio --version`、
+      `kss-vst3-worker --help`、`KSS_AUDIO_OUTPUT=null kernel-sound-studio --smoke --profile retro`
+      が成功することを確認する
+- [ ] 展開先の `kss-vst3-worker` 単体で実 `sfizz.vst3` をロードして非無音 PROCESS が得られることを
+      確認する（sfizz.vst3 は同梱されないため環境変数／パスで用意）
+- [ ] AppImage: `--version` と環境変数外部パス無しの `--smoke --profile retro` が成功し、
+      ログの `sfizz_render` / `sfizz.clap` が AppImage マウント先から解決されることを確認する。
+      FUSE 不可環境では `APPIMAGE_EXTRACT_AND_RUN=1` で実行できる。AppStream 警告・
+      1x1 プレースホルダーアイコンは既知の制約
+- [ ] GitHub Actions の `ci.yml`（`windows-latest` の MSVC ワーカービルド＋`--help`）と
+      `release.yml`（Linux VST3 worker ビルド／AppImage best-effort、Windows ワーカービルド）が
+      push 後に成功することをログで確認する
+- [ ] Windows 実機で `kss-vst3-worker.exe` の音声ワーカー動作（エディタ未対応）、ZIP 同梱物、
+      ライセンス表示を確認する（上記 Windows 実機チェックリストと併せて実施）
+- [ ] 対象は Linux / Windows。macOS は対象外として確認対象から外す

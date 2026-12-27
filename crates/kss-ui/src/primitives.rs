@@ -7,9 +7,9 @@
 //! 最小 API を提供する。
 
 use gpui::{
-    Animation, AnimationExt, App, ClickEvent, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-    div, point, px, relative, rgb, transparent_black,
+    Animation, AnimationExt, App, BoxShadow, ClickEvent, Div, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, PathBuilder, SharedString, StatefulInteractiveElement, Styled,
+    Window, canvas, div, point, px, relative, rgb, transparent_black,
 };
 
 use crate::fonts::{display_font, mono_font, ui_font, ui_font_weight};
@@ -151,8 +151,8 @@ fn button_height(compact: bool) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_tool_button(
-    id: &'static str,
+fn build_tool_button<E: Into<gpui::ElementId>>(
+    id: E,
     label: impl Into<SharedString>,
     tokens: &ThemeTokens,
     selected: bool,
@@ -220,7 +220,13 @@ fn build_tool_button(
         .text_size(px(font_size))
         .text_color(rgb(fg))
         .focusable()
-        .focus_visible(move |style| style.border_2().border_color(rgb(focus_color)));
+        .focus_visible(move |style| {
+            style.border_2().border_color(rgb(focus_color)).shadow(vec![
+                BoxShadow::new(px(0.0), px(0.0), rgb(focus_color).into())
+                    .spread_radius(px(2.0))
+                    .blur_radius(px(2.0)),
+            ])
+        });
     if disabled {
         button = button.border_dashed().child(label);
     } else {
@@ -435,7 +441,13 @@ fn build_icon_button(
         .border_color(border)
         .cursor_pointer()
         .focusable()
-        .focus_visible(move |style| style.border_2().border_color(rgb(focus_color)))
+        .focus_visible(move |style| {
+            style.border_2().border_color(rgb(focus_color)).shadow(vec![
+                BoxShadow::new(px(0.0), px(0.0), rgb(focus_color).into())
+                    .spread_radius(px(2.0))
+                    .blur_radius(px(2.0)),
+            ])
+        })
         .hover(move |style| style.bg(rgb(hover_bg)).border_color(rgb(hover_border)))
         .on_click(on_click);
     if !(primary && selected) {
@@ -462,6 +474,26 @@ pub fn icon_tool_button(
         selected,
         ButtonVariant::Normal,
         false,
+        on_click,
+    )
+}
+
+/// 動的 ID（タプルなど）を受け取れる小型ツールバーボタン（一覧行用）。
+pub fn compact_tool_button_dyn(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    tokens: &ThemeTokens,
+    selected: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    build_tool_button(
+        id,
+        label,
+        tokens,
+        selected,
+        false,
+        ButtonVariant::Normal,
+        true,
         on_click,
     )
 }
@@ -781,7 +813,13 @@ pub fn progress_bar(fraction: f32, tokens: &ThemeTokens) -> Div {
                 .h_full()
                 .w(relative(pct))
                 .rounded(px(tokens.radius_pill))
-                .bg(rgb(tokens.accent)),
+                .bg(rgb(tokens.accent))
+                .with_animation(
+                    "kss-progress-fill",
+                    Animation::new(tokens.motion.duration_small)
+                        .with_easing(|t| 1.0 - (1.0 - t).powi(2)),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
+                ),
         )
 }
 
@@ -1141,5 +1179,22 @@ mod tests {
             key_colors(&t, true, true),
             (t.accent, t.on_accent, t.accent)
         );
+    }
+    #[test]
+    fn motion_tokens_cover_120_200_300_and_progress_contract() {
+        let t = ThemeTokens::dark();
+        assert_eq!(
+            t.motion.duration_micro,
+            std::time::Duration::from_millis(120)
+        );
+        assert_eq!(
+            t.motion.duration_small,
+            std::time::Duration::from_millis(200)
+        );
+        assert_eq!(
+            t.motion.duration_large,
+            std::time::Duration::from_millis(300)
+        );
+        let _bar = progress_bar(0.45, &t);
     }
 }

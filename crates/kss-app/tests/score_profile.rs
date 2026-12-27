@@ -263,3 +263,29 @@ fn score_t21_commands_part_reorder_pitch_tie_slur_and_input_mode() {
     let notes: Vec<_> = state.score_state().unwrap().score().notes().collect();
     assert!(!notes[0].slurs().is_empty());
 }
+
+#[test]
+fn score_part_keyboard_selection_adjacent_and_clamps() {
+    let mut state = ShellState::new(ProfileId::Score).unwrap();
+    state.execute_command("score.add_part").unwrap();
+    state.execute_command("score.add_part").unwrap();
+    let ids: Vec<_> = state
+        .score_state()
+        .unwrap()
+        .score()
+        .parts()
+        .map(|p| p.id())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    {
+        let score = state.score_state_mut().unwrap();
+        score.set_active_part(ids[0]).unwrap();
+        assert_eq!(score.select_adjacent_part(1).unwrap(), Some(1));
+        assert_eq!(score.active_part(), Some(ids[1]));
+        assert_eq!(score.select_adjacent_part(1).unwrap(), Some(2));
+        assert_eq!(score.select_adjacent_part(1).unwrap(), Some(2)); // clamp bottom
+        assert_eq!(score.select_adjacent_part(-1).unwrap(), Some(1));
+        assert_eq!(score.select_adjacent_part(-9).unwrap(), Some(0)); // clamp top
+        assert_eq!(score.active_part(), Some(ids[0]));
+    }
+}

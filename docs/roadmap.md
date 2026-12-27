@@ -113,6 +113,11 @@
 - `project_file` に VST3 レコード往復・状態復元・非無音、UI パス検証（空欄/不存在/破損 Base64）テストを追加。`scripts/package.sh` は存在すれば `kss-vst3-worker` と `licenses/VST3-SDK-MIT.txt` を同梱します。
 - 視覚検証: `design/app-shots2/app-daw-vst3.png`（VST3 ロード済み・プラグインパネル表示）と `app-{daw,score,retro}.png` を niri で取得。残課題は IPlugView GUI エディタ、パラメータ列挙/プリセット UI、OS ファイル選択、Windows/macOS ワーカー、他社 VST3 検証です。
 
+### T41 VST3 UI 仕上げ（OS 選択・パラメータ/プログラム/プリセット・エディタ）（実装済み）
+
+- OS パス選択（`.so` 正規化）、フィルタ付きパラメータ一覧（遅延表示・最大 48 件・−/＋/数値）、プログラムリスト選択＋読込、ユーザープリセットの保存/読込/削除（`KSS_PRESET_DIR`/XDG data、破損非上書き）、X11 エディタ開閉とライフサイクルクローズを実装しました（Wayland ネイティブは非対応、X11/XWayland 固定）。
+- 詳細・残課題は [architecture §8.4](architecture.md) / [project-format §7](project-format.md) / [ADR-0011](decisions/0011-vst3-sdk-worker-license.md) を参照してください。
+
 ### T22 配布・回帰検証・性能ベースライン（実装済み）
 
 - Linux tar.gz（任意で AppImage）＋ Windows ZIP の配布スクリプト（`scripts/package.sh`）と GitHub Actions（`release.yml`、タグ push または手動実行で成果物を生成／アップロードし、タグ時は GitHub Release へ添付）を追加しました。sfizz バイナリはコミットせずパッケージング時に取得できた場合のみ同梱し（BSD-2-Clause 表示付き）、取得できない場合は SKIP して継続します。`kss-clap-worker` は `native/clap-worker/build.sh`（g++ のみ）で都度ビルドします（[distribution](distribution.md)、[ADR-0010](decisions/0010-distribution-and-sfizz-bundling.md)）。

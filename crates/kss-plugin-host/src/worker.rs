@@ -10,11 +10,16 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use crate::error::{PluginError, Result};
 use crate::mock::MockPlugin;
 use crate::protocol::{
-    CMD_LOAD, CMD_LOAD_STATE, CMD_PROCESS, CMD_SAVE_STATE, CMD_SET_PARAM, CMD_SHUTDOWN,
-    CMD_SIMULATE_CRASH, Cursor, decode_events, encode_events, put_bytes, put_f64, put_str, put_u16,
-    put_u32, read_request, read_response, write_request, write_response,
+    CMD_CLOSE_EDITOR, CMD_GET_PARAM_STRING, CMD_LIST_BUSES, CMD_LIST_PARAMS, CMD_LIST_PROGRAMS,
+    CMD_LOAD, CMD_LOAD_STATE, CMD_OPEN_EDITOR, CMD_PROCESS, CMD_SAVE_STATE, CMD_SELECT_PROGRAM,
+    CMD_SET_BYPASS, CMD_SET_PARAM, CMD_SHUTDOWN, CMD_SIMULATE_CRASH, Cursor, decode_events,
+    encode_events, put_bytes, put_f64, put_str, put_u16, put_u32, read_request, read_response,
+    write_request, write_response,
 };
-use crate::types::{PluginDescriptor, PluginEvent, PluginFormat};
+use crate::types::{
+    PluginBusInfo, PluginBusLayout, PluginDescriptor, PluginEvent, PluginFormat,
+    PluginParameterInfo, PluginProgram, PluginProgramList, PluginProgramsInfo, PluginUnitInfo,
+};
 
 /// ワーカー RPC の失敗区分。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +259,112 @@ impl WorkerHandle {
         }
     }
 
+    fn introspection_unsupported<T>() -> std::result::Result<T, RpcError> {
+        Err(RpcError::Protocol(
+            "worker error: VST3 plugin introspection is only supported by the VST3 worker".into(),
+        ))
+    }
+
+    pub(crate) fn list_parameters(
+        &mut self,
+    ) -> std::result::Result<Vec<PluginParameterInfo>, RpcError> {
+        match self {
+            WorkerHandle::Process(worker) => {
+                let body = worker.rpc(CMD_LIST_PARAMS, &[])?;
+                decode_parameters(&body)
+            }
+            WorkerHandle::InProcess(_) => Self::introspection_unsupported(),
+        }
+    }
+
+    pub(crate) fn get_parameter_string(
+        &mut self,
+        param_id: u32,
+    ) -> std::result::Result<String, RpcError> {
+        match self {
+            WorkerHandle::Process(worker) => {
+                let mut payload = Vec::new();
+                put_u32(&mut payload, param_id);
+                let body = worker.rpc(CMD_GET_PARAM_STRING, &payload)?;
+                let mut cursor = Cursor::new(&body);
+                let text = cursor.string().map_err(protocol_err)?;
+                Ok(text)
+            }
+            WorkerHandle::InProcess(_) => Self::introspection_unsupported(),
+        }
+    }
+
+    pub(crate) fn list_programs(&mut self) -> std::result::Result<PluginProgramsInfo, RpcError> {
+        match self {
+            WorkerHandle::Process(worker) => {
+                let body = worker.rpc(CMD_LIST_PROGRAMS, &[])?;
+                decode_programs(&body)
+            }
+            WorkerHandle::InProcess(_) => Self::introspection_unsupported(),
+        }
+    }
+
+    pub(crate) fn select_program(
+        &mut self,
+        list_id: i32,
+        program_index: i32,
+    ) -> std::result::Result<(), RpcError> {
+        match self {
+            WorkerHandle::Process(worker) => {
+                let mut payload = Vec::new();
+                put_u32(&mut payload, list_id as u32);
+                put_u32(&mut payload, program_index as u32);
+                worker.rpc(CMD_SELECT_PROGRAM, &payload).map(|_| ())
+            }
+            WorkerHandle::InProcess(_) => Self::introspection_unsupported(),
+        }
+    }
+
+    pub(crate) fn set_bypass(&mut self, bypass: bool) -> std::result::Result<(), RpcError> {
+        match self {
+            WorkerHandle::Process(worker) => {
+                let payload = [u8::from(bypass)];
+                worker.rpc(CMD_SET_BYPASS, &payload).map(|_| ())
+            }
+            WorkerHandle::InProcess(_) => Self::introspection_unsupported(),
+        }
+    }
+
+    pub(crate) fn list_buses(&mut self) -> std::result::Result<PluginBusLayout, RpcError> {
+        match self {
+            WorkerHandle::Process(worker) => {
+                let body = worker.rpc(CMD_LIST_BUSES, &[])?;
+                decode_buses(&body)
+            }
+            WorkerHandle::InProcess(_) => Self::introspection_unsupported(),
+        }
+    }
+
+    fn editor_unsupported<T>() -> std::result::Result<T, RpcError> {
+        Err(RpcError::Protocol(
+            "worker error: VST3 editor is only supported by the VST3 worker".into(),
+        ))
+    }
+
+    pub(crate) fn open_editor(&mut self) -> std::result::Result<u64, RpcError> {
+        match self {
+            WorkerHandle::Process(worker) => {
+                let body = worker.rpc(CMD_OPEN_EDITOR, &[])?;
+                let mut cursor = Cursor::new(&body);
+                let window_id = cursor.u64().map_err(protocol_err)?;
+                Ok(window_id)
+            }
+            WorkerHandle::InProcess(_) => Self::editor_unsupported(),
+        }
+    }
+
+    pub(crate) fn close_editor(&mut self) -> std::result::Result<(), RpcError> {
+        match self {
+            WorkerHandle::Process(worker) => worker.rpc(CMD_CLOSE_EDITOR, &[]).map(|_| ()),
+            WorkerHandle::InProcess(_) => Self::editor_unsupported(),
+        }
+    }
+
     pub(crate) fn simulate_crash(&mut self) -> std::result::Result<(), RpcError> {
         match self {
             WorkerHandle::Process(worker) => {
@@ -275,6 +386,128 @@ impl WorkerHandle {
             }
         }
     }
+}
+
+fn protocol_err(error: std::io::Error) -> RpcError {
+    RpcError::Protocol(format!("malformed worker response: {error}"))
+}
+
+fn decode_parameters(body: &[u8]) -> std::result::Result<Vec<PluginParameterInfo>, RpcError> {
+    let mut cursor = Cursor::new(body);
+    let count = cursor.u32().map_err(protocol_err)? as usize;
+    if count > 1_000_000 {
+        return Err(RpcError::Protocol(format!(
+            "malformed worker response: too many parameters ({count})"
+        )));
+    }
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = cursor.u32().map_err(protocol_err)?;
+        let title = cursor.string().map_err(protocol_err)?;
+        let short_title = cursor.string().map_err(protocol_err)?;
+        let units = cursor.string().map_err(protocol_err)?;
+        let step_count = cursor.i32().map_err(protocol_err)?;
+        let default_normalized = cursor.f64().map_err(protocol_err)?;
+        let current_normalized = cursor.f64().map_err(protocol_err)?;
+        let flags = cursor.u32().map_err(protocol_err)?;
+        out.push(PluginParameterInfo {
+            id,
+            title,
+            short_title,
+            units,
+            step_count,
+            default_normalized,
+            current_normalized,
+            flags,
+        });
+    }
+    Ok(out)
+}
+
+fn decode_programs(body: &[u8]) -> std::result::Result<PluginProgramsInfo, RpcError> {
+    let mut cursor = Cursor::new(body);
+    let unit_count = cursor.u32().map_err(protocol_err)? as usize;
+    if unit_count > 100_000 {
+        return Err(RpcError::Protocol(format!(
+            "malformed worker response: too many units ({unit_count})"
+        )));
+    }
+    let mut units = Vec::with_capacity(unit_count);
+    for _ in 0..unit_count {
+        let id = cursor.i32().map_err(protocol_err)?;
+        let parent_id = cursor.i32().map_err(protocol_err)?;
+        let name = cursor.string().map_err(protocol_err)?;
+        let program_list_id = cursor.i32().map_err(protocol_err)?;
+        units.push(PluginUnitInfo {
+            id,
+            parent_id,
+            name,
+            program_list_id,
+        });
+    }
+    let list_count = cursor.u32().map_err(protocol_err)? as usize;
+    if list_count > 100_000 {
+        return Err(RpcError::Protocol(format!(
+            "malformed worker response: too many program lists ({list_count})"
+        )));
+    }
+    let mut lists = Vec::with_capacity(list_count);
+    for _ in 0..list_count {
+        let id = cursor.i32().map_err(protocol_err)?;
+        let name = cursor.string().map_err(protocol_err)?;
+        let program_count = cursor.u32().map_err(protocol_err)? as usize;
+        if program_count > 1_000_000 {
+            return Err(RpcError::Protocol(format!(
+                "malformed worker response: too many programs ({program_count})"
+            )));
+        }
+        let mut programs = Vec::with_capacity(program_count);
+        for _ in 0..program_count {
+            let index = cursor.i32().map_err(protocol_err)?;
+            let name = cursor.string().map_err(protocol_err)?;
+            programs.push(PluginProgram { index, name });
+        }
+        lists.push(PluginProgramList { id, name, programs });
+    }
+    Ok(PluginProgramsInfo { units, lists })
+}
+
+fn decode_bus_dir(
+    cursor: &mut Cursor<'_>,
+    is_input: bool,
+) -> std::result::Result<Vec<PluginBusInfo>, RpcError> {
+    let count = cursor.u32().map_err(protocol_err)? as usize;
+    if count > 10_000 {
+        return Err(RpcError::Protocol(format!(
+            "malformed worker response: too many buses ({count})"
+        )));
+    }
+    let mut buses = Vec::with_capacity(count);
+    for _ in 0..count {
+        let index = cursor.u32().map_err(protocol_err)?;
+        let name = cursor.string().map_err(protocol_err)?;
+        let channels = cursor.u32().map_err(protocol_err)?;
+        let bus_type = cursor.u32().map_err(protocol_err)?;
+        let flags = cursor.u32().map_err(protocol_err)?;
+        let speaker_arrangement = cursor.u64().map_err(protocol_err)?;
+        buses.push(PluginBusInfo {
+            index,
+            name,
+            channels,
+            bus_type,
+            flags,
+            speaker_arrangement,
+            is_input,
+        });
+    }
+    Ok(buses)
+}
+
+fn decode_buses(body: &[u8]) -> std::result::Result<PluginBusLayout, RpcError> {
+    let mut cursor = Cursor::new(body);
+    let inputs = decode_bus_dir(&mut cursor, true)?;
+    let outputs = decode_bus_dir(&mut cursor, false)?;
+    Ok(PluginBusLayout { inputs, outputs })
 }
 
 /// ワーカー実行ファイルとして自分自身を起動されたときの stdio ループ。

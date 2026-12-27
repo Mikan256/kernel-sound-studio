@@ -510,6 +510,29 @@ fn run_daw_smoke(state: &mut ShellState) -> Result<(), String> {
                     return Err(format!("expected VST3 descriptor after insert: {msg}"));
                 }
                 let param_msg = state.set_last_plugin_parameter("0", 0.6)?;
+                let params = state.plugin_parameter_list(vst3_id)?;
+                if params.is_empty() {
+                    return Err("VST3 list_parameters returned empty".into());
+                }
+                let param_display = state
+                    .plugin_parameter_string(vst3_id, params[0].id)
+                    .unwrap_or_default();
+                let programs = state.plugin_program_list(vst3_id)?;
+                let program_status = if let Some(list) = programs.lists.first() {
+                    let program_index = list.programs.first().map(|p| p.index).unwrap_or(0);
+                    let msg = state.select_plugin_program(vst3_id, list.id, program_index)?;
+                    format!(
+                        "lists={} programs={} select=({msg})",
+                        programs.lists.len(),
+                        programs
+                            .lists
+                            .iter()
+                            .map(|l| l.programs.len())
+                            .sum::<usize>()
+                    )
+                } else {
+                    "lists=0（program list data 非対応）".to_string()
+                };
                 let saved_msg = state.execute_command("daw.save_plugin_state")?;
                 let prev_bit = state.daw_state().and_then(|d| d.bit_reduction());
                 let peak_live = {
@@ -547,6 +570,24 @@ fn run_daw_smoke(state: &mut ShellState) -> Result<(), String> {
                         .unwrap_or(0)
                 ));
                 std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e}"))?;
+                let preset_dir = dir.join("presets");
+                let preset_msg = (|| -> Result<String, String> {
+                    let save = state.save_current_preset_in(&preset_dir, "SmokePreset")?;
+                    let load = state.load_plugin_preset_in(&preset_dir, "SmokePreset")?;
+                    let del = state.delete_plugin_preset_in(&preset_dir, "SmokePreset")?;
+                    Ok(format!("{save} / {load} / {del}"))
+                })()?;
+                let editor_status = if std::env::var("DISPLAY")
+                    .ok()
+                    .is_some_and(|d| !d.trim().is_empty())
+                {
+                    let window = state.open_plugin_editor(vst3_id)?;
+                    let open_status = format!("open window=0x{window:x}");
+                    state.close_plugin_editor(vst3_id)?;
+                    format!("{open_status} / closed")
+                } else {
+                    "skipped: DISPLAY 未設定".to_string()
+                };
                 let text = kss_app::project::project_to_json_string(state)?;
                 let mut fresh = ShellState::new(ProfileId::Daw)?;
                 fresh.load_project_str(&text, Some(&dir))?;
@@ -596,11 +637,12 @@ fn run_daw_smoke(state: &mut ShellState) -> Result<(), String> {
                     ));
                 }
                 println!(
-                    "[kss-smoke] vst3 ok: format=VST3 latency={} state_saved=2 live_peak={peak_live:.4} restored_peak={peak_restored:.4} param=({param_msg}) save=({saved_msg})",
+                    "[kss-smoke] vst3 ok: format=VST3 latency={} params={} display=({param_display}) programs=({program_status}) preset=({preset_msg}) editor=({editor_status}) state_saved=2 live_peak={peak_live:.4} restored_peak={peak_restored:.4} param=({param_msg}) save=({saved_msg})",
                     state
                         .daw_state()
                         .and_then(|d| d.total_latency_samples().ok())
-                        .unwrap_or(0)
+                        .unwrap_or(0),
+                    params.len()
                 );
                 state.execute_command("daw.remove_plugin")?;
                 let _ = std::fs::remove_dir_all(&dir);

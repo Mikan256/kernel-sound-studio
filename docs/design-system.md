@@ -195,17 +195,25 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
   重複鍵盤パネル（`retro-keyboard`）を持たず、`RETRO_EDITOR` / `RETRO_EDITOR_MANIFEST` /
   `RETRO_PROFILE` は DAW 側のエイリアス。テスト用 pattern 実装は
   `kss-container-daw::pattern` に移設した。
-- **VST3 プラグインラック（T38）:** DAW Inspector の「プラグイン」タブ（`daw-plugin-rack`）に
-  VST3 バンドル/`.so` のパス入力と raised **「VST3を読込」**、参照 CLAP 挿入（既存
-  `daw-insert-plugin`）を配置。`KSS_VST3_PLUGIN` があれば入力欄を初期化し、
-  `KSS_VST3_AUTOLOAD=1` の検証・撮影時のみ起動直後にロードする（通常は手動）。
-  プラグインカードは **VST3/CLAP バッジ**（VST3 は accent、CLAP は muted）、名前、
-  ホスト ID/パス、レイテンシ、保存状態バイト数を表示。パラメータ欄はキー（既定例 `0`）＋
-  値（例 `0.5`）＋「適用」で最後のプラグインへ送り、状態保存／復旧／最後を削除
-  （`daw-save-plugin-state` / `daw-recover-plugin` / `daw-remove-plugin`）と SFZ 開く/解除を
-  raised カード内に整理。空欄・存在しないパス・worker 不在・ロード失敗は `error_card` で
-  明示し、既存チェーン/編集を保持する。コマンドは `daw.insert_vst3_plugin`（State の
-  `vst3_plugin_path` を参照）、`daw.remove_plugin`、`daw.set_last_plugin_parameter` を追加。
+- **VST3 プラグインラック（T38 / T41）:** DAW Inspector の「プラグイン」タブ（`daw-plugin-rack`）に
+  VST3 パス入力＋「参照...」（OS ダイアログ、`.so` は祖先 `.vst3` バンドルへ正規化）＋
+  raised **「VST3を読込」**、参照 CLAP 挿入（`daw-insert-plugin`）を配置。`KSS_VST3_PLUGIN` で
+  入力欄を初期化し、`KSS_VST3_AUTOLOAD=1` は検証・撮影時のみ起動直後にロード（ Inspector 先頭を
+  プラグインタブへ）。プラグインカードは VST3/CLAP バッジ、名前、ID/パス、レイテンシ、保存状態
+  bytes、エディタ状態（閉 / 表示中 window 0x...）と **「エディタを開く／閉じる」**（X11/XWayland、
+  `DISPLAY` 未設定は error_card）を表示。
+  - **パラメータ:** ロード後に `list_parameters` / `parameter_string` を遅延キャッシュし、
+    検索フィルタ・最大 48 件表示・208px 内部スクロール。各行は ID/タイトル・現在値（3 桁）・
+    表示文字列・フラグ（PGM/BYP/LIST/RO/AUTO）。選択行の −/＋（ステップ or 0.02）＋数値入力
+    （0.0〜1.0）＋適用で `set_parameter` を呼ぶ。program change/bypass は「特殊」ボタンへ分離。
+    手動 key/value フォールバック（`daw-apply-param`）も保持。
+  - **プログラム／ユニット:** `list_programs` のリスト前/次、リスト数/総プログラム数、番号入力＋
+    読込（`select_program`）。program list data 非対応プラグインは明示。
+  - **ユーザープリセット:** `KSS_PRESET_DIR` または XDG data 配下の `presets.json` へ現在の
+    state bytes を Base64 で保存し、一覧から読込/削除。保存/読込/削除/破損エラーを error_card で表示。
+  - **微polish:** パス欄/検索欄/手動欄のプレースホルダ短縮、保存状態/レイテンシの単語途中改行を
+    解消（別行・スペース区切り）、カード余白拡大、Inspector 全体を縦スクロール可能にし、長いパス/
+    名前は ellipsis＋スクロールで処理。Wayland ネイティブ GUI は非対応（X11/XWayland 固定）。
 - **Score（T34 モード化）:** 上部は **48px 単一コマンドバー**。左に「新規 4/8/16 小節」の
   segmented グループ＋undo/redo アイコン、中央に**入力 / 編集 / パート**のモード segmented
   （既定 = **入力**、選択状態は accent_soft＋accent 枠）、右に「ファイル ▾」ポップオーバー
@@ -257,8 +265,8 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
   鍵盤一本化を写し、`--profile retro` で撮影する `app-retro.png` も同じ統合 DAW
   ワークスペース（プロファイル表示は DAW）になることを確認しました。T38 では
   `KSS_VST3_AUTOLOAD=1`＋`KSS_VST3_PLUGIN` で実 `sfizz.vst3` をロードした
-  `design/app-shots2/app-daw-vst3.png` を追加し、プラグインラックのパス入力・
-  VST3 バッジ・レイテンシ／保存状態・パラメータ／状態ボタンが収まることを確認します。
+  `design/app-shots2/app-daw-vst3.png` を再取得し、参照ボタン・検索フィルタ・パラメータ一覧・
+  VST3 カードが 976×1040 で崩れないことを確認します（T41 実測）。
   既存の `app-daw.png` / `app-score.png` / `app-retro.png` も回帰撮影します。
   DAW ツールバーはラベル短縮（`トラック+` / `トラック−` / `分割` / `削除`）とコンパクト余白で
   全ボタンが 1 行に収まり、`ミックスWAV書出` の折返しを解消した。トップバーは左グループ・
@@ -269,39 +277,22 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
   `design/refined-spec.md`, `design/refined-palette.css`, `design/refined-scales.css`,
   `design/refined-shots/`。
 
-## 7. 残課題（既知の未実装・制約）
+## 7. T42 実装済みと残課題（GPUI 制約を含む）
 
-- **フォーカスリングの外側 offset:** GPUI の border ベース `focus_visible` で 2px accent を
-  描画している。CSS モックアップの `outline-offset: 2px` は GPUI で直接表現できないため、
-  トークン（`FOCUS_RING_OFFSET`）だけ予約し、実描画は枠と同色で代替。将来 GPUI の
-  outline/shadow 対応時に実装する。
-- **アニメーション:** hover/press は即時（GPUI 標準）。120ms/200ms 補間・バナー入場・
-  オーバーレイの 200ms ease-out はモックアップ/トークン値であり、実アプリの補間適用は
-  将来課題（`MotionTokens` は定義済み）。
-- **ローディング進捗ウイジェット:** `progress_bar` プリミティブと 3/5 文言は用意したが、
-  現行プラグインホストには非同期スキャン UI がないため、実アプリの PluginRack へ
-  ローディング行は未接続。エラーカード・無効ボタン・エラーバナーは実装済み。
-- **B / C 案:** B Focus Stage（左レール＋フローティング・トランスポート＋オーバーレイ）と
-  C Split Mix（常設ミキサー）は比較用の別案。T32 では推奨 A Quiet Console のみ実装した。
-  Score / Retro の専用モックアップボードは無く、実装は既存レイアウト＋新トークンで適用。
-- **実アプリの視覚確認:** daw/score/retro（retro は DAW 互換エイリアス）の smoke と niri スクリーンショット（`design/app-shots2/app-{daw,score,retro}.png`, 976×1040）で確認し、
-  詳細なピクセル比較・狭幅 960×600・実機 IME / 物理 MIDI は手動チェックリストへ残す。T34 では
-  Score の入力/編集/パート各モードを一時デフォルト切替のビルドでキャプチャ検査し、既定の
-  入力モードを最終スクリーンショットに保存した。モード UI 専用の自動 UI テストは無く、
-  コマンド/スモーク E2E と目視で確認する。
-- **Score の更なる改善候補:** ファイルメニューは inline ポップオーバー（ボタン再クリックで閉じる）
-  で、OS ダイアログ選択後の自動クローズや Esc 閉じは未実装。パート一覧は簡易スクロールで、
-  選択のキーボード移動は既存ショートカット側に委ねる。小節操作は編集/パート両モードから
-  利用できるが、より高度な小節操作（分割・複製など）は今後の課題。
-- **系列色:** データ可視化用に予備トークンを保持しているが、クロームへの利用は禁止のまま。
-  将来の解析グラフ等で `contrast.py --palette` による再監査が必要。
-- **T37 統合の既知制約:** UI のプロファイルタブから Retro は消え、`--profile retro` と
-  `retro.*` コマンドは DAW 互換エイリアスとして残る。保存メディアは
-  `app-shots2/app-retro.png` のファイル名を後方互換で維持するが、内容は統合 DAW
-  ワークスペース。旧 v2 で DAW/Retro 両ドキュメントがある場合は MIDI ノートを DAW に
-  統合し、競合設定は DAW 優先で警告を出す（音声/メディアの完全な二重保持はしない）。
-  T38 で VST3 の UI 読み込み・パラメータ・状態保存/復旧・v2 永続化を統合した。
-  残課題は VST3 GUI エディタ（`IPlugView`）、パラメータ列挙 UI、プリセット管理、
-  OS ファイル選択ダイアログ、Windows/macOS ワーカー、他社 VST3 での検証。
-- **デザインモックアップの整合:** 凍結コピーは `design/kss-refined-mockup.v2-approved.html`。
-  モックアップの B/C ボードやモーションの完全再現は実装対象外（承認済み仕様の参照資料）。
+### 7.1 T42 で実装済み
+- **Score ファイル▾メニュー:** `on_mouse_down_out` でメニュー外クリック、`Esc` キーで自動クローズ（`score_menu_should_close` を単体テスト）。ファイルボタンのトグルは描画時状態基準にして外側クリックとの競合を回避。Macro の開く/保存アイテム ID とショートカットは不変。
+- **Score パート一覧キーボード:** Part モードで plain ↑/↓ により `ScoreState::select_adjacent_part` が前後パートを選択（端でクランプ、Alt/Ctrl/Shift 付きは既存操作へ）。`ScrollHandle::scroll_to_item` で一覧を追従し、パート名/略称入力欄も同期。`select_adjacent_part` の単体テストを追加。
+- **モーション / フォーカス:**
+  - `with_animation` を実際に適用: バナー 200ms、`progress_bar` フィル 200ms、Score ファイルストリップ 120ms、Score 入力/編集ドック切替 200ms、VST3 Inspector コンテンツ 300ms（ease-out 近似）。GPUI の `AnimationElement` は `App` の reduced-motion 設定に従う。
+  - フォーカスリングは 2px accent border＋外側 2px spread / 2px blur の `BoxShadow`（主要 primitives の button/icon/tab/fader/keyboard）。
+- **progress / busy:** `progress_bar` を VST3 パス選択ダイアログの待機状態（`open_vst3_click!` が busy を立てる）へ接続し、「VST3 を選択中 / ファイル処理を待機しています…」＋4px accent 進捗バーを表示。`busy_progress_fraction` をテスト。
+- **DAW / Score 見た目:** DAW 波形を縦中央の対称振幅へ変更（DC オフセット/上寄りを回避、T17/T30 の意図維持）。DAW Piano Roll はノート 0 件時に空グリッドではなく `empty_state` を表示。Score 再生カーソルは tick 0 で `0.45 * staff_space` 右へ寄せてクレフ/拍子との重なりを回避。Score 入力ドック 2 行目（音名 C〜B/F♯、タイ、スラー、歌詞入力）は raised `tool_button` 面＋hover/press 状態へ変更（ID・動作・ショートカット不変）。
+- **VST3 Inspector 微polish:** パラメータ名はハード切り詰めをやめ、`.truncate()`（GPUI の ellipsis）で表示幅に応じて省略（`parameter_title_for_display` テスト）。プログラム/プリセットカードをパラメータ一覧より前に移動（`PLUGIN_SECTION_ORDER` テスト）。カード padding を 10px、ヘッダ右 padding を追加、プラグイン名/プリセット名/プログラム名/表示文字列を truncate。Inspector・パラメータ一覧・プリセット一覧のスクロールバー幅を 8px にし、Inspector 全体を縦スクロール可能に維持。パラメータ内部スクロール（208px、最大 48 件）は維持。
+- **関連テスト:** `ui.rs` の `t42_tests`（メニュー/Esc・busy/progress・セクション順・パラメータ名非ハード切り詰め）、`score_profile.rs`（パート ↑/↓/クランプ）、`primitives.rs`（120/200/300ms モーショントークンと progress 構築）、既存 `preset`・`vst3_ui`・`vst3_integration` テスト。
+
+### 7.2 残課題（GPUI 制約・未検証）
+- **hover/press の CSS 的トランジション:** GPUI の `.hover()`/`.active()` は状態スタイルを即時切替する API で、疑似状態間の 120ms 補間を直接持たない。ボタン/タブの hover/press は即時スタイル、画面遷移・ドック/メニュー/バナー/進捗/コンテンツ読込は `with_animation` で補間する方針（適用範囲を上記に明記）。タブ下線の補間も未適用。
+- **非同期処理:** VST3 パス選択ダイアログ待機は busy/progress に接続したが、`daw.insert_vst3_plugin`・`list_parameters`（2625 件）・状態保存/復元は同期 RPC のため、処理中フレームを出すには将来バックグラウンドスレッド/バッチ RPC 化が必要。現状同期処理は壊さず維持。
+- **フォーカスリング:** 外側 offset は GPUI に `outline-offset` がないため border 2px＋BoxShadow 2px spread で近似（レイアウトは動かさない）。
+- **Wayland ネイティブ VST3 GUI:** X11/XWayland 固定（`DISPLAY` 必須）。GPUI への GUI 埋め込み・Windows/macOS ワーカー・他社 VST3 検証は継続課題。
+- **その他:** Score パート一覧の PageUp/PageDown やドラッグスクロール追従は未拡張。VST3 パラメータ名は ellipsis 表示だが tooltip 全文表示は未実装。T39/T40/T41 の既存残課題は維持。

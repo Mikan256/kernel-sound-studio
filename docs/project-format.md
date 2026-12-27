@@ -176,3 +176,32 @@ Kernel Sound Studio のプロジェクトは JSON 1 ファイル（推奨拡張�
   状態形式に含まれる範囲のみです）。
 - 埋め込みメディアによりプロジェクトファイルは元の WAV より大きくなります
   （Base64 で約 4/3）。外部参照のみの運用は上記の通り可能です。
+
+## 7. ユーザープリセット（VST3 / CLAP、プロジェクト v2 とは独立）
+
+プラグインの現在状態を名前付きで保存するユーザープリセットは、プロジェクトファイルとは別に
+次の優先順位で解決したディレクトリの `presets.json` に保存します（`crates/kss-app/src/preset.rs`）。
+
+1. 環境変数 `KSS_PRESET_DIR`
+2. `$XDG_DATA_HOME/kernel-sound-studio/presets`
+3. `$HOME/.local/share/kernel-sound-studio/presets`
+4. 一時ディレクトリ配下のフォールバック
+
+形式は JSON 配列で、各要素は次の通りです。
+
+```json
+{
+  "name": "Warm Pad",
+  "plugin_id": "sfizz.vst3 の正規化パス（VST3）/ CLAP のホスト ID",
+  "plugin_name": "sfizz",
+  "format": "vst3",
+  "state_base64": "プラグイン状態バイト列の Base64",
+  "created_at": "2026-12-27 12:34:56 UTC"
+}
+```
+
+同一 `plugin_id`＋`name` への保存は更新、削除は該当要素のみ除去します。読み書きは一時ファイル＋
+rename で行い、既存 `presets.json` が破損している場合は上書きせず明示エラーを返します。読込時は
+対象プラグインのディスクリプタ ID と一致するプリセットのみ適用し、Base64 破損・対象外プラグイン・
+状態適用失敗は既存のプラグイン状態／編集を保持してエラーを表示します。UI は対象プラグインの
+プリセット一覧（最大 20 件表示・残りは件数表示）から「読込」「削除」を実行できます。

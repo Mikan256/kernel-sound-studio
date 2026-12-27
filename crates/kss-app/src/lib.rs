@@ -5,6 +5,7 @@
 //! 共有選択・トランスポートの同期。GPUI の描画は [`ui`] モジュールが担う。
 
 pub mod keyboard;
+pub mod preset;
 pub mod project;
 pub mod ui;
 
@@ -24,9 +25,11 @@ use kss_container_api::{
     ThemeRef, TransportSnapshot,
 };
 use kss_container_daw::{
-    BitReducer, BitReductionParams, DawContainer, DawState, PluginDescriptor, builtin_descriptor,
+    BitReducer, BitReductionParams, DawContainer, DawState, PluginDescriptor, PluginFormat,
+    PluginId, PluginParameterInfo, PluginProgramsInfo, builtin_descriptor,
 };
 use kss_container_score::{ScoreEditorContainer, ScoreEditorState};
+use kss_core::hash::{base64_decode, base64_encode};
 use kss_core::{SamplePos, TickPos};
 use kss_engine::Playback;
 
@@ -144,6 +147,8 @@ pub struct ShellState {
     force_exit: bool,
     /// VST3 プラグインのパス入力（UI から設定、`daw.insert_vst3_plugin` が参照）。
     vst3_plugin_path: String,
+    /// 現在開いている VST3 エディタ（PluginId, X11 window id）。
+    open_editors: Vec<(PluginId, u64)>,
 }
 
 impl ShellState {
@@ -176,6 +181,7 @@ impl ShellState {
             exit_confirmation_pending: false,
             force_exit: false,
             vst3_plugin_path: std::env::var("KSS_VST3_PLUGIN").unwrap_or_default(),
+            open_editors: Vec::new(),
         }
     }
 
@@ -238,6 +244,7 @@ impl ShellState {
     /// 新プロファイルに含まれないコンテナは破棄され、
     /// 含まれるコンテナだけが初期化される。
     pub fn activate_profile(&mut self, profile: ProfileId) -> Result<()> {
+        self.close_all_editors();
         if let Some(out) = &self.output {
             out.stop();
             out.clear_source();
@@ -416,6 +423,341 @@ impl ShellState {
         self.note_edit(Instant::now());
         self.refresh_output_source();
         Ok(format!("プラグインを削除しました: {removed}"))
+    }
+
+    /// 最後のプラグインのパラメータ一覧を取得する（VST3 introspection）。
+    pub fn plugin_parameter_list(&mut self, id: PluginId) -> Result<Vec<PluginParameterInfo>> {
+        let daw = self
+            .daw_state_mut()
+            .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+        daw.plugin_host_mut()
+            .list_parameters(id)
+            .map_err(|e| format!("パラメータ一覧を取得できませんでした: {e}"))
+    }
+
+    /// パラメータの表示文字列を取得する。
+    pub fn plugin_parameter_string(&mut self, id: PluginId, param_id: u32) -> Result<String> {
+        let daw = self
+            .daw_state_mut()
+            .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+        daw.plugin_host_mut()
+            .parameter_string(id, param_id)
+            .map_err(|e| format!("パラメータ表示文字列を取得できませんでした: {e}"))
+    }
+
+    /// 正規化値（0.0..=1.0）を指定パラメータへ適用する。
+    pub fn set_plugin_parameter_by_id(
+        &mut self,
+        id: PluginId,
+        param_id: u32,
+        value: f64,
+    ) -> Result<String> {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return Err("パラメータ値は 0.0〜1.0 の範囲で指定してください".into());
+        }
+        let key = param_id.to_string();
+        let display = {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            daw.plugin_host_mut()
+                .set_parameter(id, &key, value)
+                .map_err(|e| format!("パラメータ {param_id} を設定できませんでした: {e}"))?;
+            daw.plugin_host_mut()
+                .parameter_string(id, param_id)
+                .unwrap_or_default()
+        };
+        self.note_edit(Instant::now());
+        Ok(format!(
+            "パラメータ {param_id} = {value:.3}{}",
+            if display.is_empty() {
+                String::new()
+            } else {
+                format!("（{display}）")
+            }
+        ))
+    }
+
+    /// 最後のプラグインへ VST3 バイパスを設定する。
+    pub fn set_last_plugin_bypass(&mut self, bypass: bool) -> Result<String> {
+        let id = {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            let id = daw
+                .plugin_chain()
+                .last()
+                .copied()
+                .ok_or_else(|| "プラグインチェーンが空です".to_string())?;
+            daw.plugin_host_mut()
+                .set_bypass(id, bypass)
+                .map_err(|e| format!("バイパスを設定できませんでした: {e}"))?;
+            id
+        };
+        self.note_edit(Instant::now());
+        Ok(format!(
+            "バイパス {}: {id}",
+            if bypass { "ON" } else { "OFF" }
+        ))
+    }
+
+    /// プラグインのユニット／プログラムリスト一覧を取得する。
+    pub fn plugin_program_list(&mut self, id: PluginId) -> Result<PluginProgramsInfo> {
+        let daw = self
+            .daw_state_mut()
+            .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+        daw.plugin_host_mut()
+            .list_programs(id)
+            .map_err(|e| format!("プログラム一覧を取得できませんでした: {e}"))
+    }
+
+    /// プログラムリストから 1 プログラムを選択する。
+    pub fn select_plugin_program(
+        &mut self,
+        id: PluginId,
+        list_id: i32,
+        program_index: i32,
+    ) -> Result<String> {
+        {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            daw.plugin_host_mut()
+                .select_program(id, list_id, program_index)
+                .map_err(|e| format!("プログラムを選択できませんでした: {e}"))?;
+        }
+        self.note_edit(Instant::now());
+        self.refresh_output_source_forced();
+        Ok(format!(
+            "プログラム読込: list={list_id} index={program_index}"
+        ))
+    }
+
+    /// 最後のプラグインの現在状態へ名前を付けてユーザープリセットに保存する。
+    pub fn save_current_preset(&mut self, name: &str) -> Result<String> {
+        let dir = crate::preset::preset_dir();
+        self.save_current_preset_in(&dir, name)
+    }
+
+    /// 明示ディレクトリへユーザープリセットを保存する（テスト・上書き用）。
+    pub fn save_current_preset_in(&mut self, dir: &std::path::Path, name: &str) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("プリセット名が空です".into());
+        }
+        let (id, descriptor) = {
+            let daw = self
+                .daw_state()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            let id = daw
+                .plugin_chain()
+                .last()
+                .copied()
+                .ok_or_else(|| "プラグインチェーンが空です".to_string())?;
+            let descriptor = daw
+                .plugin_host()
+                .descriptor(id)
+                .cloned()
+                .ok_or_else(|| "プラグインディスクリプタが見つかりません".to_string())?;
+            (id, descriptor)
+        };
+        let state = {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            daw.save_plugin_state(id)
+                .map_err(|e| format!("プラグイン状態を取得できませんでした: {e}"))?
+        };
+        let format = match descriptor.format {
+            PluginFormat::Vst3 => "vst3",
+            PluginFormat::Clap => "clap",
+        };
+        let preset = crate::preset::PluginPreset {
+            name: name.to_string(),
+            plugin_id: descriptor.id.clone(),
+            plugin_name: descriptor.name.clone(),
+            format: format.to_string(),
+            state_base64: base64_encode(&state),
+            created_at: crate::preset::now_timestamp(),
+        };
+        crate::preset::save_preset_in(dir, &preset)?;
+        Ok(format!(
+            "プリセットを保存しました: {name}（{} / {} bytes）",
+            descriptor.name,
+            state.len()
+        ))
+    }
+
+    /// 最後のプラグインへ名前付きユーザープリセットを適用する。
+    pub fn load_plugin_preset(&mut self, name: &str) -> Result<String> {
+        let dir = crate::preset::preset_dir();
+        self.load_plugin_preset_in(&dir, name)
+    }
+
+    /// 明示ディレクトリからユーザープリセットを適用する。
+    pub fn load_plugin_preset_in(&mut self, dir: &std::path::Path, name: &str) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("読込むプリセット名が空です".into());
+        }
+        let (id, descriptor) = {
+            let daw = self
+                .daw_state()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            let id = daw
+                .plugin_chain()
+                .last()
+                .copied()
+                .ok_or_else(|| "プラグインチェーンが空です".to_string())?;
+            let descriptor = daw
+                .plugin_host()
+                .descriptor(id)
+                .cloned()
+                .ok_or_else(|| "プラグインディスクリプタが見つかりません".to_string())?;
+            (id, descriptor)
+        };
+        let presets = crate::preset::list_presets_in(dir)?;
+        let preset = presets
+            .iter()
+            .find(|p| p.plugin_id == descriptor.id && p.name == name)
+            .ok_or_else(|| {
+                format!(
+                    "プリセットが見つかりません: {name}（対象プラグイン: {}）",
+                    descriptor.name
+                )
+            })?;
+        let bytes = base64_decode(&preset.state_base64)
+            .map_err(|e| format!("プリセットの状態データが破損しています: {e}"))?;
+        {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            daw.load_plugin_state(id, &bytes)
+                .map_err(|e| format!("プリセット状態を適用できませんでした: {e}"))?;
+        }
+        self.note_edit(Instant::now());
+        self.refresh_output_source_forced();
+        Ok(format!(
+            "プリセットを適用しました: {name}（{} / {} bytes）",
+            descriptor.name,
+            bytes.len()
+        ))
+    }
+
+    /// 最後のプラグインの名前付きユーザープリセットを削除する。
+    pub fn delete_plugin_preset(&mut self, name: &str) -> Result<String> {
+        let dir = crate::preset::preset_dir();
+        self.delete_plugin_preset_in(&dir, name)
+    }
+
+    /// 明示ディレクトリからユーザープリセットを削除する。
+    pub fn delete_plugin_preset_in(&mut self, dir: &std::path::Path, name: &str) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("削除するプリセット名が空です".into());
+        }
+        let descriptor = {
+            let daw = self
+                .daw_state()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            let id = daw
+                .plugin_chain()
+                .last()
+                .copied()
+                .ok_or_else(|| "プラグインチェーンが空です".to_string())?;
+            daw.plugin_host()
+                .descriptor(id)
+                .cloned()
+                .ok_or_else(|| "プラグインディスクリプタが見つかりません".to_string())?
+        };
+        let removed = crate::preset::delete_preset_in(dir, &descriptor.id, name)?;
+        if !removed {
+            return Err(format!(
+                "プリセットが見つかりません: {name}（対象プラグイン: {}）",
+                descriptor.name
+            ));
+        }
+        Ok(format!("プリセットを削除しました: {name}"))
+    }
+
+    /// VST3 エディタを開き、X11 ウィンドウ ID を返す（X11/XWayland 必須）。
+    pub fn open_plugin_editor(&mut self, id: PluginId) -> Result<u64> {
+        let display = std::env::var("DISPLAY").ok();
+        self.open_plugin_editor_with_display(id, display.as_deref())
+    }
+
+    /// DISPLAY を明示して VST3 エディタを開く（ヘッドレステスト用にも使う）。
+    pub fn open_plugin_editor_with_display(
+        &mut self,
+        id: PluginId,
+        display: Option<&str>,
+    ) -> Result<u64> {
+        if display.unwrap_or("").trim().is_empty() {
+            return Err(
+                "VST3 エディタを開けません: DISPLAY が未設定です（X11/XWayland が必要です。Wayland ネイティブは未対応）"
+                    .into(),
+            );
+        }
+        let window = {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            daw.plugin_host_mut()
+                .open_editor(id)
+                .map_err(|e| format!("プラグインエディタを開けませんでした: {e}"))?
+        };
+        if let Some(existing) = self
+            .open_editors
+            .iter_mut()
+            .find(|(editor_id, _)| *editor_id == id)
+        {
+            existing.1 = window;
+        } else {
+            self.open_editors.push((id, window));
+        }
+        Ok(window)
+    }
+
+    /// 開いている VST3 エディタを閉じる。
+    pub fn close_plugin_editor(&mut self, id: PluginId) -> Result<()> {
+        let was_open = self
+            .open_editors
+            .iter()
+            .any(|(editor_id, _)| *editor_id == id);
+        if !was_open {
+            return Err("このプラグインのエディタは開いていません".into());
+        }
+        {
+            let daw = self
+                .daw_state_mut()
+                .ok_or_else(|| "DAW コンテナが初期化されていません".to_string())?;
+            daw.plugin_host_mut()
+                .close_editor(id)
+                .map_err(|e| format!("プラグインエディタを閉じられませんでした: {e}"))?;
+        }
+        self.open_editors.retain(|(editor_id, _)| *editor_id != id);
+        Ok(())
+    }
+
+    /// 指定プラグインのエディタが開いていれば X11 ウィンドウ ID を返す。
+    pub fn editor_window(&self, id: PluginId) -> Option<u64> {
+        self.open_editors
+            .iter()
+            .find(|(editor_id, _)| *editor_id == id)
+            .map(|(_, window)| *window)
+    }
+
+    /// 開いている全 VST3 エディタを閉じる（プロファイル切替・終了時）。
+    pub fn close_all_editors(&mut self) {
+        if self.open_editors.is_empty() {
+            return;
+        }
+        let editors: Vec<(PluginId, u64)> = std::mem::take(&mut self.open_editors);
+        if let Some(daw) = self.daw_state_mut() {
+            for (id, _) in editors {
+                let _ = daw.plugin_host_mut().close_editor(id);
+            }
+        }
     }
 
     /// Retro 互換アクセサ（T37: 単一の DAW 状態を返す）。
@@ -1653,6 +1995,37 @@ impl fmt::Display for ShellState {
             None => write!(f, "profile=<none>"),
         }
     }
+}
+
+/// X11 で開いた VST3 エディタをアプリ終了時に閉じる。
+impl Drop for ShellState {
+    fn drop(&mut self) {
+        self.close_all_editors();
+    }
+}
+
+/// OS 選択パスを VST3 として正規化する。
+/// `.so` は祖先の `.vst3` バンドルディレクトリへ、バンドル/ディレクトリはそのまま返す。
+pub fn normalize_vst3_selection(path: &std::path::Path) -> std::path::PathBuf {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let ext = canonical
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "so" || ext == "dll" {
+        let mut cur = canonical.parent();
+        while let Some(ancestor) = cur {
+            if ancestor
+                .extension()
+                .map(|e| e.to_string_lossy().eq_ignore_ascii_case("vst3"))
+                .unwrap_or(false)
+            {
+                return ancestor.to_path_buf();
+            }
+            cur = ancestor.parent();
+        }
+    }
+    canonical
 }
 
 #[cfg(test)]

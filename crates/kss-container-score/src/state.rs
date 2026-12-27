@@ -345,6 +345,22 @@ impl ScoreEditorState {
         Ok(())
     }
 
+    /// パート一覧を上下に移動して選択する（Part モードの ↑/↓）。
+    /// 端ではクランプし、変更後のパート順 index を返す。
+    pub fn select_adjacent_part(&mut self, delta: i32) -> Result<Option<usize>> {
+        let parts: Vec<PartId> = self.editor.score().parts().map(|p| p.id()).collect();
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let current = self
+            .active_part()
+            .and_then(|id| parts.iter().position(|p| *p == id))
+            .unwrap_or(0);
+        let next = (current as i32 + delta).clamp(0, parts.len() as i32 - 1) as usize;
+        self.set_active_part(parts[next])?;
+        Ok(Some(next))
+    }
+
     /// パートのスタッフ数を返す。
     pub fn part_staff_count(&self, part_id: PartId) -> Option<u32> {
         self.editor.score().part(part_id).map(|p| p.staff_count())

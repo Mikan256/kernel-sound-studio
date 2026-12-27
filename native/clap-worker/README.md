@@ -17,7 +17,12 @@ make -C native/clap-worker
 ```
 
 配布時は実行ファイル隣に配置すること（探索順は下記）。
-Windows/macOS 用ビルドは未整備（残課題）。
+Windows 用ビルドは `build-windows.ps1`（MSVC、`LoadLibraryA`/`GetProcAddress`）を追加し CI 検証前提（ローカル Linux では未実行）。macOS は対象外。
+
+```powershell
+# Developer PowerShell for Visual Studio（または ilammy/msvc-dev-cmd 後）
+pwsh native/clap-worker/build-windows.ps1   # -> native/clap-worker/kss-clap-worker.exe
+```
 
 ## 使い方
 

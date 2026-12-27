@@ -81,22 +81,30 @@ CLI_SRC="target/release/kss-cli$EXE"
 cp "$APP_SRC" "$STAGE/"
 [ -f "$CLI_SRC" ] && cp "$CLI_SRC" "$STAGE/" || echo "NOTE: kss-cli binary not found; packaging GUI only"
 
-# --- CLAP worker (built from source; Linux only, g++ without cmake) -------
+# --- CLAP worker (Linux: built from source with g++; Windows: prebuilt .exe)
+bundled=""
 if [ "$TARGET" = linux ]; then
   if command -v g++ >/dev/null 2>&1; then
     sh native/clap-worker/build.sh "$STAGE/kss-clap-worker"
+    bundled="$bundled kss-clap-worker"
   elif [ -f native/clap-worker/kss-clap-worker ]; then
     cp native/clap-worker/kss-clap-worker "$STAGE/kss-clap-worker"
+    bundled="$bundled kss-clap-worker"
     echo "NOTE: g++ unavailable; reusing existing kss-clap-worker binary"
   else
     echo "SKIP: g++ unavailable and no existing kss-clap-worker; CLAP path unavailable in this archive"
   fi
 else
-  echo "SKIP: kss-clap-worker Windows build is not yet supported (known limitation); archive ships without it"
+  if [ -f native/clap-worker/kss-clap-worker.exe ]; then
+    cp native/clap-worker/kss-clap-worker.exe "$STAGE/kss-clap-worker.exe"
+    bundled="$bundled kss-clap-worker"
+    echo "NOTE: bundled kss-clap-worker.exe (build via native/clap-worker/build-windows.ps1)"
+  else
+    echo "SKIP: kss-clap-worker.exe not found (build native/clap-worker/build-windows.ps1); archive ships without it"
+  fi
 fi
 
 # --- optional sfizz binaries (BSD-2-Clause; only when provided/fetched) ---
-bundled=""
 if [ -n "${KSS_SFIZZ_RENDER:-}" ] && [ -f "${KSS_SFIZZ_RENDER:-}" ]; then
   cp "$KSS_SFIZZ_RENDER" "$STAGE/bin/$(basename "$KSS_SFIZZ_RENDER")"
   bundled="$bundled sfizz_render"
@@ -127,7 +135,16 @@ if [ "$TARGET" = linux ]; then
     echo "SKIP: kss-vst3-worker not found (build native/vst3-worker or set KSS_VST3_WORKER); VST3 plugins unavailable in this archive"
   fi
 else
-  echo "SKIP: kss-vst3-worker Windows build is not yet supported (known limitation); archive ships without it"
+  if [ -f native/vst3-worker/kss-vst3-worker.exe ]; then
+    cp native/vst3-worker/kss-vst3-worker.exe "$STAGE/kss-vst3-worker.exe"
+    bundled="$bundled kss-vst3-worker"
+    if [ -f native/vst3-worker/THIRD_PARTY_VST3_SDK_LICENSE.txt ]; then
+      cp native/vst3-worker/THIRD_PARTY_VST3_SDK_LICENSE.txt "$STAGE/licenses/VST3-SDK-MIT.txt"
+    fi
+    echo "NOTE: bundled kss-vst3-worker.exe (audio-only on Windows; VST3 SDK MIT; see licenses/VST3-SDK-MIT.txt)"
+  else
+    echo "SKIP: kss-vst3-worker.exe not found (build native/vst3-worker/build-windows.ps1); archive ships without it"
+  fi
 fi
 
 # --- licenses / notices ------------------------------------------------------
@@ -195,18 +212,30 @@ if [ "$TARGET" = linux ] && [ "$WANT_APPIMAGE" = "1" ]; then
   TOOL="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
   if [ -n "$TOOL" ] && [ -x "$TOOL" ]; then
     APPDIR="$OUTDIR/AppDir"
-    rm -rf "$APPDIR"; mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/licenses"
-    cp "$STAGE/kernel-sound-studio" "$APPDIR/usr/bin/"
-    cp -R "$STAGE/licenses" "$APPDIR/usr/share/licenses/" 2>/dev/null || true
-    [ -f "$STAGE/kss-clap-worker" ] && cp "$STAGE/kss-clap-worker" "$APPDIR/usr/bin/" || true
-    [ -f "$STAGE/kss-vst3-worker" ] && cp "$STAGE/kss-vst3-worker" "$APPDIR/usr/bin/" || true
-    printf '[Desktop Entry]\nName=Kernel Sound Studio\nExec=kernel-sound-studio\nType=Application\nCategories=AudioVideo;\n' > "$APPDIR/kernel-sound-studio.desktop"
-    ln -sf usr/share/icons/hicolor/256x256/apps/kernel-sound-studio.png "$APPDIR/.DirIcon" 2>/dev/null || true
+    rm -rf "$APPDIR"; mkdir -p "$APPDIR"
+    # Mirror the tested tar.gz layout at the AppDir root so relative discovery
+    # (sibling workers, plugins/, bin/) works the same inside the AppImage.
+    cp -R "$STAGE/." "$APPDIR/"
+    mkdir -p "$APPDIR/usr/share/licenses"
+    cp -R "$STAGE/licenses/." "$APPDIR/usr/share/licenses/" 2>/dev/null || true
+    cat > "$APPDIR/AppRun" <<'APPRUN'
+#!/bin/sh
+HERE="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+PATH="$HERE/bin:$HERE:$PATH"
+export PATH
+exec "$HERE/kernel-sound-studio" "$@"
+APPRUN
+    chmod +x "$APPDIR/AppRun"
+    printf '[Desktop Entry]\nName=Kernel Sound Studio\nExec=kernel-sound-studio\nIcon=kernel-sound-studio\nType=Application\nCategories=AudioVideo;\n' > "$APPDIR/kernel-sound-studio.desktop"
     mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
     # 1x1 transparent PNG placeholder icon (replace with a real icon later)
-    python3 -c 'import base64,sys; open(sys.argv[1],"wb").write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="))' "$APPDIR/usr/share/icons/hicolor/256x256/apps/kernel-sound-studio.png" 2>/dev/null || true
-    ARCH=x86_64 "$TOOL" "$APPDIR" "$OUTDIR/$PKG-x86_64.AppImage" || echo "SKIP: appimagetool failed; tar.gz remains the supported Linux artifact"
-    [ -f "$OUTDIR/$PKG-x86_64.AppImage" ] && echo "created: $OUTDIR/$PKG-x86_64.AppImage"
+    python3 -c 'import base64,sys; open(sys.argv[1],"wb").write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="))' "$APPDIR/kernel-sound-studio.png" 2>/dev/null || true
+    cp "$APPDIR/kernel-sound-studio.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/kernel-sound-studio.png" 2>/dev/null || true
+    ln -sf kernel-sound-studio.png "$APPDIR/.DirIcon" 2>/dev/null || true
+    if [ -f "$APPDIR/AppRun" ]; then
+      APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$TOOL" "$APPDIR" "$OUTDIR/$PKG.AppImage" || echo "SKIP: appimagetool failed; tar.gz remains the supported Linux artifact"
+    fi
+    [ -f "$OUTDIR/$PKG.AppImage" ] && echo "created: $OUTDIR/$PKG.AppImage"
   else
     echo "SKIP: appimagetool not found (set APPIMAGETOOL); AppImage not created, tar.gz is the supported artifact"
   fi
