@@ -164,6 +164,11 @@ const DAW_PANELS: &[PanelContribution] = &[
         slot: PanelSlot::Center,
     },
     PanelContribution {
+        panel_id: "daw-mad",
+        title: "音MAD",
+        slot: PanelSlot::Center,
+    },
+    PanelContribution {
         panel_id: "daw-piano-roll",
         title: "ピアノロール",
         slot: PanelSlot::Center,
@@ -325,6 +330,101 @@ const DAW_COMMANDS: &[CommandContribution] = &[
         id: "daw.pattern_preview",
         title: "パターンを試聴",
         shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.import_audio",
+        title: "音声を読込",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.auto_slice",
+        title: "自動スライス",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.add_slice",
+        title: "スライスを追加",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.update_slice",
+        title: "スライスを更新",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.delete_slice",
+        title: "スライスを削除",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.assign_pad",
+        title: "パッドへ割り当て",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.select_slice",
+        title: "スライスを選択",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.select_step",
+        title: "ステップを選択",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.pattern_toggle",
+        title: "ステップ ON/OFF",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.pattern_set_slice",
+        title: "ステップのスライス設定",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.pattern_set_pitch",
+        title: "ステップのピッチ設定",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.pattern_set_velocity",
+        title: "ステップのベロシティ設定",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.pattern_set_bpm",
+        title: "BPM 設定",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.pattern_clear",
+        title: "パターンをクリア",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.preview",
+        title: "音MAD を試聴",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.stop",
+        title: "音MAD 試聴を停止",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.export_wav",
+        title: "音MAD を WAV 書出",
+        shortcut: None,
+    },
+    CommandContribution {
+        id: "mad.undo",
+        title: "音MAD 元に戻す",
+        shortcut: Some("ctrl+z"),
+    },
+    CommandContribution {
+        id: "mad.redo",
+        title: "音MAD やり直し",
+        shortcut: Some("ctrl+shift+z"),
     },
     // T37: 旧 retro.* コマンドは統合 DAW 状態の互換エイリアス。
     CommandContribution {

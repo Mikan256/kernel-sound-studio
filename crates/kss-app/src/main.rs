@@ -191,6 +191,12 @@ fn run_smoke(profile: ProfileId) -> i32 {
         eprintln!("[kss-smoke] daw failed ({e})");
         return 1;
     }
+    if state.daw_state().is_some()
+        && let Err(e) = run_mad_smoke(&mut state)
+    {
+        eprintln!("[kss-smoke] mad failed ({e})");
+        return 1;
+    }
     if state.retro_state().is_some()
         && let Err(e) = run_retro_smoke(&mut state)
     {
@@ -669,6 +675,155 @@ fn run_daw_smoke(state: &mut ShellState) -> Result<(), String> {
             break;
         }
     }
+    Ok(())
+}
+
+/// 音MAD のヘッドレス・スモーク:
+/// WAV 取込 → 波形ピーク → スライス／パッド／パターン編集 → Undo/Redo →
+/// レンダリング／WAV 書出 → Null 出力でのスライス／パターン試聴 → プロジェクト往復。
+fn run_mad_smoke(state: &mut ShellState) -> Result<(), String> {
+    use kss_engine::{AudioBuffer, encode_wav_pcm16};
+
+    println!(
+        "[kss-smoke] mad: import -> peaks -> slice/pad/pattern edit -> undo/redo -> render/export -> preview -> project"
+    );
+    let mut source =
+        AudioBuffer::new(48_000, 1, 48_000).map_err(|e| format!("mad smoke buf: {e}"))?;
+    source.samples_mut().fill(0.25);
+    let bytes = encode_wav_pcm16(&source);
+    let slice = state.mad_import_audio_bytes("mad-smoke.wav", bytes, None)?;
+    let media_id = state
+        .mad_state()
+        .and_then(|m| m.slice(&slice))
+        .map(|s| s.media_id)
+        .ok_or_else(|| "mad smoke slice missing after import".to_string())?;
+    let peaks = state.mad_peaks(media_id, 16)?;
+    if peaks.len() != 16 || !peaks.iter().any(|p| p.abs_max() > 0.1) {
+        return Err("mad peaks were not computed".into());
+    }
+
+    state.mad_update_slice(
+        &slice,
+        kss_container_daw::MadSliceUpdate {
+            pitch: Some(2),
+            fade_in: Some(8),
+            ..Default::default()
+        },
+    )?;
+    state.mad_assign_pad(0, Some(slice.clone()))?;
+    state.mad_select_slice(Some(slice.clone()))?;
+    state.mad_toggle_step(0, Some(slice.clone()))?;
+    state.mad_set_step_pitch(0, 1)?;
+    state.mad_set_step_velocity(0, 110)?;
+    state.mad_set_bpm(132.0)?;
+    if !state.mad_can_undo() {
+        return Err("mad undo history missing".into());
+    }
+    if !state.mad_undo() || !state.mad_redo() {
+        return Err("mad undo/redo did not toggle".into());
+    }
+
+    let rendered = state.mad_render_slice(&slice)?;
+    let pattern = state.mad_render_pattern(1)?;
+    if rendered.is_silent() || pattern.is_silent() {
+        return Err("mad render unexpectedly silent".into());
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "kss-mad-smoke-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mad smoke temp dir: {e}"))?;
+    let wav_path = dir.join("mad-smoke.wav");
+    state.mad_export_wav(1, &wav_path)?;
+    let wav_len = std::fs::metadata(&wav_path)
+        .map_err(|e| format!("mad smoke wav metadata: {e}"))?
+        .len();
+    if wav_len <= 44 {
+        return Err("mad exported wav is empty".into());
+    }
+
+    state.attach_audio_output(kss_audio_output::RealTimeOutput::new_null());
+    let preview_result = (|| -> Result<(), String> {
+        state.mad_preview_slice(&slice)?;
+        let start = Instant::now();
+        loop {
+            let _ = state.tick_preview(0)?;
+            if state
+                .audio_output_snapshot()
+                .is_some_and(|s| s.has_source && s.playing && s.position.get() > 0)
+            {
+                break;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(5) {
+                return Err("mad slice preview did not advance".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        state.mad_stop_preview()?;
+        state.mad_preview_pattern(1)?;
+        let start = Instant::now();
+        loop {
+            let _ = state.tick_preview(0)?;
+            if state
+                .audio_output_snapshot()
+                .is_some_and(|s| s.has_source && s.playing && s.position.get() > 0)
+            {
+                break;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(5) {
+                return Err("mad pattern preview did not advance".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // 通常の編集リフレッシュで音MAD 試聴音源を差し替えない。
+        state.notify_daw_edit();
+        if !state.audio_output_snapshot().is_some_and(|s| s.has_source) {
+            return Err("mad preview source was lost on refresh".into());
+        }
+        state.mad_stop_preview()?;
+        Ok(())
+    })();
+    state.detach_audio_output();
+    if let Err(e) = preview_result {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+
+    let saved_mad = state
+        .daw_state()
+        .map(|d| d.mad_to_json())
+        .ok_or_else(|| "mad smoke DAW state missing".to_string())?;
+    let text = kss_app::project::project_to_json_string(state)?;
+    let mut fresh = ShellState::new(ProfileId::Daw)?;
+    fresh.load_project_str(&text, Some(&dir))?;
+    let fresh_mad = fresh
+        .daw_state()
+        .map(|d| d.mad_to_json())
+        .ok_or_else(|| "mad smoke fresh DAW state missing".to_string())?;
+    if fresh_mad != saved_mad {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err("mad project round-trip did not restore daw_settings.mad".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    println!(
+        "[kss-smoke] mad ok: slices={} pads={} bpm={:.1} slice_frames={} pattern_frames={} peaks={} wav_bytes={}",
+        state.mad_state().map(|m| m.slices.len()).unwrap_or(0),
+        state
+            .mad_state()
+            .map(|m| m.pads.iter().filter(|p| p.is_some()).count())
+            .unwrap_or(0),
+        state.mad_state().map(|m| m.pattern.bpm).unwrap_or(0.0),
+        rendered.frames(),
+        pattern.frames(),
+        peaks.len(),
+        wav_len
+    );
     Ok(())
 }
 

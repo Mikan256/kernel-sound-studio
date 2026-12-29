@@ -19,6 +19,7 @@ pub(crate) fn is_multiple_of(value: usize, divisor: usize) -> bool {
 pub mod audio;
 pub mod engine;
 pub mod error;
+pub mod mad_dsp;
 pub mod midi;
 pub mod render;
 pub mod sfz;
@@ -28,6 +29,11 @@ pub mod wav;
 pub use audio::AudioBuffer;
 pub use engine::{Engine, Playback};
 pub use error::{EngineError, Result};
+pub use mad_dsp::{
+    OLA_FRAME, OLA_HOP, SourceFormat, apply_processing, decode_audio_bytes,
+    decode_audio_bytes_with_hint, decode_audio_path, detect_slices, extract_slice, pitch_shift,
+    resample_linear, resolve_ffmpeg, sniff_source_format, time_stretch, varispeed,
+};
 pub use midi::{MidiEvent, MidiEventKind, MidiSynth, midi_events_from_document};
 pub use render::{ProcessParams, db_to_linear, fade_gain, reference_tone, render_processed};
 pub use sfz::{

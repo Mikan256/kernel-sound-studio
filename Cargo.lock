@@ -3227,7 +3227,9 @@ dependencies = [
  "kss-container-api",
  "kss-core",
  "kss-engine",
+ "kss-mad",
  "kss-plugin-host",
+ "serde_json",
 ]
 
 [[package]]
@@ -3265,6 +3267,15 @@ name = "kss-engine"
 version = "0.1.0"
 dependencies = [
  "kss-core",
+]
+
+[[package]]
+name = "kss-mad"
+version = "0.1.0"
+dependencies = [
+ "kss-core",
+ "kss-engine",
+ "serde_json",
 ]
 
 [[package]]

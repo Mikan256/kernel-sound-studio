@@ -27,8 +27,8 @@ use serde_json::{Value, json};
 
 use kss_container_api::{AUDIO_EDITOR, DAW_EDITOR, ProfileId, SCORE_EDITOR};
 use kss_container_daw::{
-    BitReductionParams, DawState, PATTERN_STEPS, PatternStep, PluginDescriptor, PluginFormat,
-    PluginStateRecord, StepPattern,
+    BitReductionParams, DawState, MadState, PATTERN_STEPS, PatternStep, PluginDescriptor,
+    PluginFormat, PluginStateRecord, StepPattern,
 };
 use kss_core::TickPos;
 use kss_core::hash::{base64_decode, base64_encode, sha256};
@@ -225,6 +225,8 @@ struct ContainerSettings {
     pattern: Option<StepPattern>,
     /// パターン編集で選択していたステップ（任意・後方互換）。
     pattern_selected_step: Option<usize>,
+    /// 音MAD 状態（`daw_settings.mad`。v2 で欠落/null なら空の既定状態）。
+    mad: Option<MadState>,
 }
 
 fn bit_reduction_value(params: Option<BitReductionParams>) -> Value {
@@ -242,6 +244,7 @@ fn daw_settings_value(state: &DawState) -> Value {
         "sfz_path": state.sfz_path().map(|p| p.to_string_lossy().into_owned()),
         "pattern": pattern_value(state.pattern(), state.pattern_selected_step()),
         "bit_reduction": bit_reduction_value(state.bit_reduction()),
+        "mad": state.mad_to_json(),
         "plugins": state.plugin_state_records_cached().iter().map(|r| json!({
             "id": r.descriptor.id,
             "name": r.descriptor.name,
@@ -386,12 +389,27 @@ fn merge_container_settings(
             } else {
                 d.plugins
             };
+            let mad = match (d.mad, r.mad) {
+                (Some(dm), Some(rm)) => {
+                    if dm != rm {
+                        warnings.push(
+                            "daw_settings と retro_settings の音MAD 状態が異なるため daw_settings を優先しました"
+                                .into(),
+                        );
+                    }
+                    Some(dm)
+                }
+                (Some(dm), None) => Some(dm),
+                (None, Some(rm)) => Some(rm),
+                (None, None) => None,
+            };
             Some(ContainerSettings {
                 sfz_path: d.sfz_path.or(r.sfz_path),
                 bit_reduction,
                 plugins,
                 pattern,
                 pattern_selected_step: d.pattern_selected_step.or(r.pattern_selected_step),
+                mad,
             })
         }
     }
@@ -414,6 +432,7 @@ fn parse_container_settings(
     key: &str,
     doc_sample_rate: u32,
     base_dir: Option<&Path>,
+    daw_media: Option<&kss_core::MediaStore>,
 ) -> Result<Option<ContainerSettings>> {
     let Some(raw) = value.get(key) else {
         return Ok(None);
@@ -549,12 +568,28 @@ fn parse_container_settings(
             Some(n)
         }
     };
+    // 音MAD（`daw_settings.mad`。任意・v1 には無い。欠落/null は空の既定状態）。
+    let mad = match obj.get("mad") {
+        None | Some(Value::Null) => Some(MadState::default()),
+        Some(raw_mad) => {
+            let media = daw_media.ok_or_else(|| {
+                format!(
+                    "{ctx}.mad を検証する対応 DAW ドキュメントがありません（現在の編集は保持されています）"
+                )
+            })?;
+            let state = kss_container_daw::mad::mad_from_json(raw_mad, media).map_err(|e| {
+                format!("{ctx}.mad を検証できませんでした: {e}（現在の編集は保持されています）")
+            })?;
+            Some(state)
+        }
+    };
     Ok(Some(ContainerSettings {
         sfz_path,
         bit_reduction,
         plugins,
         pattern,
         pattern_selected_step,
+        mad,
     }))
 }
 
@@ -790,10 +825,21 @@ impl ShellState {
 
         // v2 設定（SFZ パス・ビット低減・プラグイン状態・パターン）を適用前に検証する。
         // v1 には設定スロットが無いため `None` になり、現在の設定を保持する。
-        let daw_settings =
-            parse_container_settings(&value, "daw_settings", unified_sample_rate, base_dir)?;
-        let retro_settings =
-            parse_container_settings(&value, "retro_settings", unified_sample_rate, base_dir)?;
+        let daw_media = unified_daw_document.as_ref().map(|d| d.media_store());
+        let daw_settings = parse_container_settings(
+            &value,
+            "daw_settings",
+            unified_sample_rate,
+            base_dir,
+            daw_media,
+        )?;
+        let retro_settings = parse_container_settings(
+            &value,
+            "retro_settings",
+            unified_sample_rate,
+            base_dir,
+            daw_media,
+        )?;
         if daw_settings.is_some() && unified_daw_document.is_none() {
             return Err(
                 "プロジェクト内の daw_settings には対応する DAW/Retro ドキュメントがありません（現在の編集は保持されています）"
@@ -865,6 +911,9 @@ impl ShellState {
                 }
                 if let Some(step) = settings.pattern_selected_step {
                     state.set_pattern_selected_step(step)?;
+                }
+                if let Some(mad) = &settings.mad {
+                    state.replace_mad_state(mad.clone())?;
                 }
             }
             // 統合時に取り込んだ Retro MIDI ノートを追加する。

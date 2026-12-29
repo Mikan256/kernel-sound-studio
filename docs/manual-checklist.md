@@ -62,6 +62,43 @@ Shift クリック・矩形／縦ドラッグ・OS IME の操作感は上記の�
 | Retro スモーク（実 SFZ） | `KSS_AUDIO_OUTPUT=null KSS_SFIZZ_CLAP=.../sfizz.clap KSS_CLAP_WORKER=.../kss-clap-worker KSS_SFIZZ_RENDER=.../sfizz_render cargo run -p kss-app -- --smoke --profile retro` | パターン編集/Undo/Redo、SFZ レンダ非無音、パターン試聴が `CLAP worker` ラベルで非無音、v2 永続化往復。明示環境変数が未解決なら失敗 |
 | 依存なし環境 | 上記から `KSS_SFIZZ_*` を外して実行 | `sfizz.clap`/`kss-clap-worker`/`sfizz_render` が無い場合は理由付き SKIP で、テスト自体は壊れない |
 
+## 音MAD 音声 MVP（T51 / T52）の確認
+
+自動確認と、実オーディオ・実 ffmpeg・実 GUI でしか確認できない手動項目を分けます。仕様は [音MAD 音声 MVP 仕様](mad-audio-spec.md)、決定は [ADR-0012](decisions/0012-mad-audio-support.md)、設計は [architecture §8.6](architecture.md#86-音mad-音声-mvpt51) / [design-system §7.3](design-system.md#73-t51-音mad-パネル実装済みと残課題) を参照してください。
+
+### 自動テスト・スモーク
+
+| 手順 | コマンド | 確認内容 |
+| :--- | :--- | :--- |
+| DSP・デコード単体 | `cargo test -p kss-engine --lib mad_dsp -- --nocapture` | 線形補間リサンプラ、varispeed、固定 OLA の長さ・非無音・決定性、ピッチシフト長保持、フェード→正規化→ゲイン順序、スライス抽出／リバース、シグネチャ判定と WAV 内蔵デコード、不正な `KSS_FFMPEG` の `PATH` 非フォールバック。ffmpeg がある場合のみ圧縮デコード（無ければ理由付きスキップ） |
+| モデル・JSON・レンダリング | `cargo test -p kss-mad` | 既定状態、スライス追加／更新／削除と参照解除の原子的復元、分割、失敗時不変、Redo 破棄、履歴上限、JSON 往復・検証、スライスのバイト一致・パイプライン順序・チャンネル変換、パターンのサンプル位置／velocity／ループ／末尾切り捨て／空パターン無音、PCM16 WAV の原子的書出と決定性 |
+| DAW 統合 | `cargo test -p kss-container-daw --test mad_integration` | 非破壊 `MediaStore` 登録とメタデータ、取込失敗時の状態・メディア不変、波形ピーク、自動スライスと 1 履歴 Undo、全無音エラー、編集・参照復元・分割、レンダ／書出、`daw_settings.mad` の復元と不正時の原子性 |
+| シェル統合 | `cargo test -p kss-app --test mad_shell` | MAD API、Score プロファイルで MAD 状態なし、スライス／パッド／パターン／BPM／分割と Undo/Redo、コマンド `mad.pattern_toggle` / `mad.undo` / `mad.redo`、WAV 書出のバイト一致・既存ファイル保護、試聴接続／編集リフレッシュ維持、v2 往復・`mad` 欠落／`null`・不正拒否・v1 保持、未保存指紋 |
+| UI 補助ロジック | `cargo test -p kss-app --lib mad_ui` | 数値入力パーサと範囲、波形ヒットテスト、分割位置、パラメータ要約、reduced-motion 時間、メッセージ／エラー振り分け |
+| DAW スモーク | `KSS_AUDIO_OUTPUT=null cargo run -p kss-app -- --smoke --profile daw` | `run_mad_smoke` の WAV 取込→ピーク→編集→Undo/Redo→レンダ／WAV 書出→Null 出力でのスライス／パターン試聴→プロジェクト往復が成功し、`mad ok: ...` が表示される |
+| 全ワークスペース回帰 | `cargo test --workspace` | 既存コンテナ・UI・プロジェクトテストを含め失敗 0 |
+
+### 手動チェック（GUI・実オーディオ・任意 ffmpeg）
+
+- [ ] DAW プロファイル（`--profile daw`、旧 `--profile retro` も同じ）を起動すると Center タブに **音MAD**（`daw-mad`）が表示され、タイムライン／音声波形／ピアノロール／パターン／SFZ の後に並ぶ。Score プロファイルには表示されない。パネル内に動画・映像・プレビュー画面が無い
+- [ ] 音声未読込の空状態（`empty_state`）で「音声を読込」「自動スライス」が表示され、BPM は既定 120.0、8 パッドは空、16 ステップはすべて OFF
+- [ ] WAV を「音声を読込」から取り込むと、スライス一覧に全区間スライス（ID `s1`）が追加され、波形ピーク・選択範囲・尺・パラメータ要約が表示される。取り込んだ WAV はタイムラインに自動追加されないが、プロジェクト保存で埋め込まれる
+- [ ] 「自動スライス」で有音区間が新しいスライスとして追加され（名前 `...#1`, `...#2`）、先頭が選択される。Undo 1 回で追加分だけが消え、Redo で戻る。全無音 WAV ではエラーカードが表示され、スライス・履歴が変わらない
+- [ ] スライス一覧で行を選択し、波形クリックで範囲内のスライスが選択・分割位置が保持される。インスペクタの範囲・ピッチ・ストレッチ・ゲイン・フェード入力（Enter/Blur 確定）と ± ボタン、リバース／正規化、途中で分割、削除が動く。削除で参照パッド／ステップが解除され、Undo で参照ごと復元される
+- [ ] 8 パッドの通常クリックで割当スライスが試聴される（空パッドはメッセージのみ）。選択スライスを Shift+クリックで割当でき、割当済み表示になる。パッド解除は UI ボタン無し（API のみ）で、スライス削除時は空になる
+- [ ] 16 ステップのセルクリックで選択と ON/OFF が切り替わり、ON 時にスライス未設定なら選択中スライスが割り当てられる。ステップ編集エディタでスライスチップ／クリア、ピッチ ±／入力、ベロシティ ±／入力、ステップクリア、パターンクリアが動く。BPM 入力（20.0〜400.0）が反映される
+- [ ] Undo/Redo ボタンと、MAD パネルにフォーカスがある状態の `Ctrl+Z` / `Ctrl+Shift+Z` が MAD 履歴へ効く（DAW 全体の履歴と独立）。履歴は最大 128 件で新規編集後に Redo が破棄される
+- [ ] 「試聴」で選択スライス（未選択ならパターン 1 ループ）が実オーディオ出力から聞こえ、パッド／パターンでも音が重なって聞こえる。試聴中の編集リフレッシュで音源が通常再生へ差し替わらず、「停止」で即時停止しクリック音が目立たない
+- [ ] 「WAV 書出」でループ回数（既定 1、1..=64）と保存先を指定すると PCM16 ステレオ WAV が書かれ、空パターンでは無音 WAV になる。不正なループ回数（0/65/非数値）ではダイアログを開かずエラーカード。既存ファイルがある状態で失敗しても壊れない。WAV 入力のみの同一設定で 2 回書出してバイト一致する
+- [ ] **ffmpeg 不在時のエラー:** `ffmpeg` を PATH に含めない／`KSS_FFMPEG` を未設定にした環境で DAW を起動する。ツールバーの `mad-ffmpeg-status` に「MP3/FLAC/OGG/M4A は ffmpeg が必要です。WAV は利用できます」が表示され、WAV の取込・編集・試聴・WAV 書出はすべて成功する。MP3/FLAC/OGG/M4A を「音声を読込」で選ぶと ffmpeg unavailable の明示エラーが `error_card` に表示され、スライス・履歴・未保存状態が変わらない
+- [ ] **不正 `KSS_FFMPEG`:** `KSS_FFMPEG` に存在しないファイル（例: 相対の `./no-such-ffmpeg`）を設定し、PATH に ffmpeg がある状態でも MP3/FLAC/OGG/M4A 取込が `PATH` へフォールバックせず明示エラーになる（`KSS_FFMPEG` が不正である旨が分かる）
+- [ ] **任意 ffmpeg あり:** 利用者環境の ffmpeg を `KSS_FFMPEG` または PATH で利用可能にすると、`mad-ffmpeg-status` に検出パスが表示される。利用可能な範囲の MP3/FLAC/OGG/M4A を取り込み、WAV と同様に編集・試聴・書出できる。同じ ffmpeg なら反復書出が一致し、別版では PCM が異なり得ることを理解する
+- [ ] プロジェクト保存→再読込でスライス・パッド・16 ステップ・`selected_step`・BPM が復元され、Undo/Redo 履歴は空になる。`selected_slice` は保存されない。v2 で `daw_settings.mad` が欠落／`null` のプロジェクトは空の MAD 状態になる。v1 プロジェクトでは現在の MAD 状態が保持される
+- [ ] 不正な `daw_settings.mad`（未知 `version`、`velocity: 0`、存在しないスライス参照、`on: true` かつ `slice: null` 等）を含むプロジェクト読込は全体が失敗し、エラーカードが表示され、現在の編集・MAD 状態・未保存指紋が変わらない。`retro_settings.mad` だけを持つ旧プロジェクトは互換読込され、`daw_settings.mad` と競合した場合は DAW 側が優先され警告が表示される
+- [ ] プロジェクト読込自体では圧縮メディアを再デコードしない。読込後に ffmpeg 不在のまま圧縮メディアのスライスを試聴／波形表示／書出／スプリットすると、その操作だけが明示エラーになり編集状態は保持される
+- [ ] 大容量 WAV や長いパターン（最大 64 ループ）で取込・自動スライス・試聴・WAV 書出の待ち時間を確認し、UI が同期処理で待つ間も状態が壊れないことを確認する（背景ジョブ化は未実装の残課題）
+- [ ] Windows 実機（配布 ZIP）で DAW の音MAD タブ、WAV 取込、任意 ffmpeg（`KSS_FFMPEG`／PATH）の有無による上記エラー分岐、WAV 書出を確認する（Linux ローカル環境では未検証）
+
 ## 実アプリ視覚レビュー修正（T30）の確認
 
 | 手順 | 結果/確認内容 |

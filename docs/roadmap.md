@@ -4,7 +4,7 @@
 
 本書は現在のタスクグラフ T1〜T8 に完全一致させた計画です。各タスクの着手時に、受け入れ条件・検証方法を個別タスクとして確定します。
 
-現状: T1〜T8 はすべて実装済み（done）です。さらに T14（譜面編集UX：マウス選択・スクロール・小節追加）と T15（オーケストラ向けマルチパート譜面対応）が実装済みです。成果物の概要は [README](../README.md) の「現在の位置づけ」、譜面の記譜範囲・マルチパート対応・残課題は [score-subset](score-subset.md) を参照してください。
+現状: T1〜T8 はすべて実装済み（done）です。さらに T14（譜面編集UX：マウス選択・スクロール・小節追加）と T15（オーケストラ向けマルチパート譜面対応）、T29・T32・T34・T37〜T43・T51・T52 など UI／VST3／配布／音MAD 関連タスクが実装済みです。成果物の概要は [README](../README.md) の「現在の位置づけ」、譜面の記譜範囲・マルチパート対応・残課題は [score-subset](score-subset.md)、音MAD は [mad-audio-spec](mad-audio-spec.md) を参照してください。
 
 ## 一覧
 
@@ -27,6 +27,8 @@
 | T36 | VST3 ワーカー＋PluginHost（実 sfizz.vst3 統合・T38 で UI） | T22 | done |
 | T37 | DAW＋Retro 統合（単一 DawState・DAW/Score 2 プロファイル・プロジェクト統合） | T36 | done |
 | T38 | VST3 プラグインのアプリ/UI 統合・v2 永続化・視覚検証 | T37 | done |
+| T51 | 音MAD 音声 MVP（Audio-only・WAV 組込＋任意 ffmpeg・決定論的 DSP・DAW パネル／永続化） | T37 | done |
+| T52 | 音MAD 実装のドキュメント反映と手動チェックリスト更新 | T51 | done |
 
 ## 各タスクの要点
 
@@ -122,6 +124,17 @@
 
 - Linux tar.gz（任意で AppImage）＋ Windows ZIP の配布スクリプト（`scripts/package.sh`）と GitHub Actions（`release.yml`、タグ push または手動実行で成果物を生成／アップロードし、タグ時は GitHub Release へ添付）を追加しました。sfizz バイナリはコミットせずパッケージング時に取得できた場合のみ同梱し（BSD-2-Clause 表示付き）、取得できない場合は SKIP して継続します。`kss-clap-worker` は `native/clap-worker/build.sh`（g++ のみ）で都度ビルドします（[distribution](distribution.md)、[ADR-0010](decisions/0010-distribution-and-sfizz-bundling.md)）。
 - ヘッドレス Wayland（Xvfb 上の weston x11-backend。headless-backend は `wl_seat` を提供せず GPUI が panic するため不使用。weston は wlr-screencopy 非対応で grim 不可のため撮影は X11 root を `import`）によるスクリーンショット回帰（`scripts/screenshot-wayland.sh`、ツール無し環境は理由付きスキップ）と、スモーク指標（`startup+smoke elapsed` / `peak_rss` / `latency`）の性能ベースライン＋退行チェック（`scripts/perf-baseline.sh`、閾値は緩め／レポート中心）を追加しました。手動検証項目は [manual-checklist](manual-checklist.md) にまとめました（[performance](performance.md)）。
+
+### T51 音MAD 音声 MVP（Audio-only）（実装済み）
+
+- `kss-mad` にヘッドレスモデル（スライス・8 パッド・16 ステップ・選択状態）、最大 128 件のスナップショット Undo/Redo、`daw_settings.mad`（v1）JSON 検証・変換、決定論的スライス／パターンレンダリングと原子的 PCM16 WAV 書出を実装しました。`kss-engine::mad_dsp` に線形補間リサンプラ／varispeed、固定 OLA（フレーム 1024・ホップ 256・Hann窓）、フェード→正規化→ゲイン、サイレンス検出、WAV 内蔵デコード＋任意 ffmpeg デコード（`KSS_FFMPEG` → PATH、非同梱・別プロセス）を追加しました。
+- `kss-container-daw::mad` が非破壊 `MediaStore` と `DawState` に統合し、`kss-app::mad_ui` が DAW の Center タブ **音MAD**（`daw-mad`、`PanelKind::Mad`）を描画します。ツールバー、波形／スライス一覧／インスペクタ、8 パッド（click 試聴・Shift+click 割当）、16 ステップ＋ステップエディタ、Undo/Redo（`Ctrl+Z` / `Ctrl+Shift+Z`）、既存 live audition 経由の試聴、WAV 書出を提供します。動画・映像 UI は持ちません。
+- プロジェクト v2 に `daw_settings.mad` を追加し、欠落／`null` の v2 設定は空の既定状態、v1 は現在の状態を保持、`retro_settings.mad` 互換、不正時の読込拒否と編集保持、旧 `daw_settings.pattern` との共存を実装しました。
+- 詳細は [ADR-0012](decisions/0012-mad-audio-support.md) / [音MAD 音声 MVP 仕様](mad-audio-spec.md) / [architecture §8.6](architecture.md) / [project-format](project-format.md) を参照してください。デコード・自動スライス・合成・書出は同期 UI 処理で、背景ジョブ化・波形フェードハンドルのドラッグ・複数パターン等は残課題です。
+
+### T52 音MAD 実装のドキュメント反映と手動チェックリスト更新（実装済み）
+
+- T51 の実装に合わせて [ADR-0012](decisions/0012-mad-audio-support.md) を確定し（Audio-only、WAV 組込＋任意・非同梱 ffmpeg、対応形式、決定論的 varispeed＋固定 OLA、`daw_settings.mad` 永続化、制約）、[architecture §8.6](architecture.md)、[project-format](project-format.md) の `daw_settings.mad` スキーマ／互換読込、[design-system §5 / §7.3](design-system.md) の音MAD タブ、[manual-checklist](manual-checklist.md) の自動／手動確認（ffmpeg 不在エラー含む）を更新しました。README／ロードマップの概要も同期しています。
 
 ## マイルストーン対応（企画書フェーズとの関係）
 

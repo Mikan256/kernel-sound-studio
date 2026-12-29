@@ -1,6 +1,6 @@
 # デザインシステム — Refined Console v2（A Quiet Console / glacial-ink）
 
-最終更新: T32（2026-12-27）。T31 の仕様 `design/refined-spec.md` と凍結モックアップ
+最終更新: T52（2026-12-27、T51 音MAD パネル反映）。T31 の仕様 `design/refined-spec.md` と凍結モックアップ
 `design/kss-refined-mockup.v2-approved.html` を実装のリファレンスとする。`design/` は
 ローカル・gitignored の成果物で、実装の正本は本ドキュメントと `crates/kss-ui` です。
 
@@ -190,6 +190,44 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
   既定ビット低減は統合状態で **8 bit / 24 kHz ON**。SFZ 設定、パターン試聴、パターン
   Undo/Redo、16 ステップの `retro.pattern_*` と `daw.pattern_*` は同じ `DawState` を操作する。
   Retro のテーマ/パレット（キー名 `retro`）だけはテーマとして残る。
+- **音MAD（T51 / `daw-mad`）:** DAW の Center タブ **「音MAD」**（`daw-mad`、タブ順 4、`PanelKind::Mad`）を
+  `crates/kss-app/src/mad_ui.rs` の `MadPanel`（`mad-panel`）で追加した。DAW プロファイルだけに表示し、
+  Score には出さない。音声のみの Audio-only UI で、動画・映像・プレビュー画面は持たない。
+  - **クロームとツールバー:** すべて `ThemeTokens` 参照（hex リテラルなし）。`mad-toolbar` は `surface` 面＋
+    下 1px `border`、`compact_tool_button` / `compact_icon_tool_button` で「音声を読込」「自動スライス」
+    （`mad-import-audio` / `mad-auto-slice`）、Undo/Redo アイコン（`mad-undo` / `mad-redo`、不可時は
+    半透明、`focus` は 2px accent）、試聴/停止（`mad-preview` / `mad-stop`）、「WAV 書出」
+    （`mad-export-wav`）＋ループ入力（`mad-export-loops`、44px 幅）、BPM 入力（`mad-bpm-input`、64px 幅）、
+    ffmpeg 状態（`mad-ffmpeg-status`：6px ステータスドット＋ `mono` 11px muted のパスまたは案内文、
+    最大幅 360px で ellipsis）を 1 行に折返し可で並べる。右上に accent 系 `badge("ON n/16")`。
+  - **素材・波形・インスペクタ:** 未読込は `empty_state`（「音声素材がありません」＋読込案内）。
+    波形は `canvas` で `surface_alt` 面・中央 1px `border` ベースライン・無彩色ピーク・選択範囲は
+    `selection` 混合面＋選択スパンは `text`、非選択スパンは `text_muted` 混合、選択範囲境界とフェード位置は
+    `accent` の縦線（高さ 126px・192 列）。スライス一覧（`mad-slice-list`、最大高 188px 内部スクロール）は
+    選択行が `accent_soft` 面＋`accent` 1px 枠＋2px focus 枠、ID チップは選択時 accent/`on_accent`、
+    行は名前・`start..end`・パラメータ要約（`P+2 · S1.50x · Rev · -3.0dB · F10/20 · Norm` 等）・尺（秒）を
+    `ui_font` / `mono` で表示。インスペクタ（`mad-inspector`、288px 幅・`surface_alt`・`radius_panel` 8px）は
+    スライス ID `badge`、名前、SR、範囲要約、数値入力（範囲・ピッチ・ストレッチ・ゲイン・フェード）と
+    ± ボタン、`reverse`/`normalize`（`mad-slice-reverse` / `mad-slice-normalize`、選択状態は accent、
+    状態チップ `REV`/`—`）、「途中で分割」（`mad-slice-split`）と「削除」（`mad-slice-delete`）を縦に
+    コンパクト配置する。入力確定は Enter/Blur、フォーカスは `focus` 2px。
+  - **8 パッド:** `mad-pads` は見出し「8 パッド」＋ muted のヒント（「クリックで試聴 · Shift+クリックで
+    選択スライスを割当」）、2 行 × 4 列・高さ 46px の `mad-pad-0`..`mad-pad-7`。割当済みは accent 12% 混合面＋
+    accent 55% 混合枠＋番号 22px チップ（accent 面＋`on_accent`）＋名前 `ui_font_weight(500)`、空は
+    `surface_alt`＋`border`＋muted「空」。hover は accent_soft/surface 混合、選択時 focus 2px。
+  - **16 ステップパターン:** `mad-pattern` 見出しに `badge("n/16 ON")`・`badge("BPM ...")`・
+    「パターンクリア」（`mad-pattern-clear`）を並べ、`mad-step-0`..`mad-step-15` を 8 列 × 2 行・セル高 58px で
+    配置。ON セルは `accent` 面＋`on_accent` 文字、選択セルは `accent_soft` 面＋`accent` 2px 枠、OFF 非選択は
+    `surface_alt`＋`border`。セル内は 10px `mono` 番号、`ui_font_weight(600)` スライス名（空は「−」）、
+    10px `mono` のピッチ/ベロシティまたは「OFF」。`mad-step-editor` は選択ステップ番号・ON/スライス・BPM の
+    `badge`、状態ヒント、「ステップクリア」、スライスチップ一覧（`mad-step-slice-list`、最大高 64px スクロール、
+    選択チップは accent）＋「クリア」、ピッチ／ベロシティ入力（`mad-step-pitch` / `mad-step-velocity`）と
+    ± ボタンを持つ。下部に muted の操作ヒント（WAV 内蔵デコーダ・Undo/Redo 説明）を置く。
+  - **状態・フィードバック:** `error_card("音MAD", ...)` とメッセージ行は `motion_duration()` で
+    `tokens.motion.duration_small`（reduced-motion では 0ms）のフェード表示。`MadPanel` は `ThemeTokens::for_theme`
+    で全テーマ（Dark / Light / Retro）に追従し、トークン外の色・絵文字・グラデーションを持たない。
+  - **検証:** `mad_ui.rs` の純粋ロジック単体テスト（入力パーサ、波形ヒット、分割点、要約、モーション、
+    結果振り分け）と `kss-app/tests/mad_shell.rs`。画面操作と聴感は手動チェックリストで確認する。
 - **Retro 互換レイヤー:** `kss-container-retro` は `RetroState = DawState`、
   `RetroContainer = DawContainer`、pattern 型の再エクスポートのみ。別状態・別コンテナ・
   重複鍵盤パネル（`retro-keyboard`）を持たず、`RETRO_EDITOR` / `RETRO_EDITOR_MANIFEST` /
@@ -296,3 +334,9 @@ dark セット。`design/refined-palette.css` と同じ値で、コンポーネ�
 - **フォーカスリング:** 外側 offset は GPUI に `outline-offset` がないため border 2px＋BoxShadow 2px spread で近似（レイアウトは動かさない）。
 - **Wayland ネイティブ VST3 GUI:** X11/XWayland 固定（`DISPLAY` 必須）。GPUI への GUI 埋め込み・Windows/macOS ワーカー・他社 VST3 検証は継続課題。
 - **その他:** Score パート一覧の PageUp/PageDown やドラッグスクロール追従は未拡張。VST3 パラメータ名は ellipsis 表示だが tooltip 全文表示は未実装。T39/T40/T41 の既存残課題は維持。
+
+### 7.3 T51 音MAD パネル（実装済みと残課題）
+
+- **実装済み:** `daw-mad` Center タブ（`PanelKind::Mad` / `MadPanel`）、`mad-toolbar`（読込・自動スライス・Undo/Redo・試聴／停止・WAV 書出・ループ入力・BPM 入力・ffmpeg 状態・ON バッジ）、波形／スライス一覧／インスペクタ（範囲・ピッチ・ストレッチ・ゲイン・フェード入力＋±、リバース・正規化、途中で分割・削除）、8 パッド、16 ステップグリッドとステップ編集エディタ、`error_card`／メッセージ表示、reduced-motion 尊重のフェード、全テーマの `ThemeTokens` 追従を実装した。Audio-only で動画・映像 UI は持たない。
+- **残課題:** デコード・自動スライス・DSP・合成・書出・ffmpeg は同期実行で、背景ジョブ・進行中表示・キャンセル・世代ガードが無い。波形フェードハンドルのドラッグ編集、自動スライス検出範囲の適用前プレビュー、パッド解除ボタン、名前編集入力、パッド→ステップ割当 UI、パターン専用試聴ボタン（`mad_preview` は選択スライスを優先）、スライダードラッグ入力は未接続。`selected_slice` は保存しない。
+- **確認:** 自動は `kss-app` の `mad_ui` 単体テスト・`mad_shell` 統合テスト・DAW スモーク、手動は [manual-checklist](manual-checklist.md) の音MAD 節（ffmpeg 不在時のエラー含む）。

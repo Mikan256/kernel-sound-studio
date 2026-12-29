@@ -29,6 +29,14 @@ pub enum EngineError {
     SfzRendererUnavailable(String),
     /// 外部 SFZ レンダラの実行・出力読み取りに失敗した。
     SfzRenderFailed(String),
+    /// 音声のデコードに失敗した。
+    DecodeFailed(String),
+    /// 未対応の音声形式。
+    UnsupportedFormat(String),
+    /// ffmpeg が見つからない／利用できない。
+    FfmpegUnavailable(String),
+    /// ffmpeg の実行に失敗した。
+    FfmpegFailed(String),
 }
 
 impl fmt::Display for EngineError {
@@ -51,6 +59,10 @@ impl fmt::Display for EngineError {
                 write!(f, "sfizz_render is unavailable: {m}")
             }
             EngineError::SfzRenderFailed(m) => write!(f, "SFZ render failed: {m}"),
+            EngineError::DecodeFailed(m) => write!(f, "audio decode failed: {m}"),
+            EngineError::UnsupportedFormat(m) => write!(f, "unsupported audio format: {m}"),
+            EngineError::FfmpegUnavailable(m) => write!(f, "ffmpeg is unavailable: {m}"),
+            EngineError::FfmpegFailed(m) => write!(f, "ffmpeg failed: {m}"),
         }
     }
 }

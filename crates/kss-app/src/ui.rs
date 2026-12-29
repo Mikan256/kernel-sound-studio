@@ -38,6 +38,7 @@ use kss_ui::{
 };
 
 use crate::ShellState;
+use crate::mad_ui::MadPanel;
 
 gpui::actions!(
     kss_shell,
@@ -2672,6 +2673,8 @@ pub enum PanelKind {
     DawBitReduction,
     /// Retro パネル（ピアノロール＋SFZ＋ビット低減）。
     RetroView,
+    /// 音MAD パネル。
+    Mad,
     /// 画面鍵盤（DAW/Retro 共通、ライブ試聴）。
     ScreenKeyboard,
     /// 後続タスク／未実装のプレースホルダ。
@@ -2692,6 +2695,7 @@ pub fn panel_kind(panel_id: &str) -> PanelKind {
         "daw-plugin-rack" => PanelKind::DawPluginRack,
         "daw-bit-reduction" => PanelKind::DawBitReduction,
         "daw-pattern" | "retro-view" => PanelKind::RetroView,
+        "daw-mad" => PanelKind::Mad,
         "daw-keyboard" | "retro-keyboard" => PanelKind::ScreenKeyboard,
         _ => PanelKind::Placeholder,
     }
@@ -7461,6 +7465,10 @@ impl ShellView {
                 weaks.retro_view = Some(panel.downgrade());
                 panel_handle(panel)
             }
+            PanelKind::Mad => {
+                let panel = cx.new(|cx| MadPanel::new(state.clone(), window, cx));
+                panel_handle(panel)
+            }
             PanelKind::ScreenKeyboard => {
                 let panel = cx.new(|cx| ScreenKeyboardPanel::new(state.clone(), window, cx));
                 weaks.keyboard = Some(panel.downgrade());
@@ -7495,6 +7503,7 @@ impl ShellView {
             (PanelSlot::Center, "audio-waveform") => 1,
             (PanelSlot::Center, "daw-piano-roll") => 2,
             (PanelSlot::Center, "daw-pattern") | (PanelSlot::Center, "retro-view") => 3,
+            (PanelSlot::Center, "daw-mad") => 4,
             (PanelSlot::Inspector, "daw-plugin-rack") if plugin_first => 0,
             (PanelSlot::Inspector, "audio-inspector") => i32::from(plugin_first),
             (PanelSlot::Inspector, "daw-mixer") => 1 + i32::from(plugin_first),

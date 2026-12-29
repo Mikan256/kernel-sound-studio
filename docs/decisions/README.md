@@ -17,3 +17,4 @@
 | [ADR-0009](0009-sfz-clap-worker-and-retro-pattern.md) | 実 SFZ CLAP ワーカー統合と Retro ステップパターン | Accepted |
 | [ADR-0010](0010-distribution-and-sfizz-bundling.md) | 配布形態と sfizz 同梱方針（ダウンロード取得・都度ビルド） | Accepted |
 | [ADR-0011](0011-vst3-sdk-worker-license.md) | VST3 SDK ワーカー統合とライセンス実測（MIT） | Accepted |
+| [ADR-0012](0012-mad-audio-support.md) | 音MAD 音声 MVP の採用手法（Audio-only・WAV 組込・任意 ffmpeg・決定論的 OLA） | Accepted |

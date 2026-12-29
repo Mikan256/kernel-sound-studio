@@ -8,7 +8,9 @@ license.workspace = true
 kss-container-api = { path = "../kss-container-api" }
 kss-core = { path = "../kss-core" }
 kss-engine = { path = "../kss-engine" }
+kss-mad = { path = "../kss-mad" }
 kss-plugin-host = { path = "../kss-plugin-host" }
+serde_json = "=1.0.157"
 
 [lints]
 workspace = true

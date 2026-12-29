@@ -251,6 +251,20 @@ Kernel Sound Studio は **薄い Rust コア＋単一 GPUI アプリ** です。
   OS ダイアログ）、sforzando 等他社プラグインのエディタ検証、ネイティブ Wayland
   埋め込み、オフスクリーン／スクリーンショット取得、Windows ワーカー（macOS は対象外）。T43 で Linux 配布物の VST3 worker 同梱・AppImage・Windows 向けビルドスクリプト/CI を追加。
 
+### 8.6 音MAD 音声 MVP（T51）
+
+根拠: [ADR-0012](decisions/0012-mad-audio-support.md)、詳細: [音MAD 音声 MVP 仕様](mad-audio-spec.md) / [手動検証チェックリスト](manual-checklist.md)
+
+- **スコープと UI:** DAW プロファイルの Center タブに **音MAD**（`daw-mad`、タブ順 4）を追加しました。`kss-app::ui::PanelKind::Mad` と `kss-app::mad_ui::MadPanel`（`mad-panel`）が GPUI で描画し、Score プロファイルには出しません。対象は **Audio-only** で、動画・映像・字幕・画面効果の UI／データ／書出は持ちません。8 パッド、16 ステップパターン、波形、スライス一覧、スライスインスペクタ、Undo/Redo、試聴、WAV 書出を 1 パネルにまとめます。
+- **クレート境界:** 新規 `kss-mad` が GPUI 非依存のモデル（`MadSlice` / `MadStep` / `MadPattern` / `MadState`）、最大 128 件のスナップショット Undo/Redo、`daw_settings.mad` JSON 変換、決定論的レンダリングと WAV 書出を所有します。DSP・デコードは `kss-engine::mad_dsp`、DAW／メディア統合は `kss-container-daw::mad`（`DawState` が `MadState` を所有）が担い、`kss-app::mad_ui` は UI と操作だけを担当します。
+- **非破壊スライス:** 取り込んだ音声は既存 `MediaStore` に原本バイト列のまま登録し、スライスは `MediaId` とネイティブ SR の `start`/`end`、`pitch`（-24..=24 半音）、`stretch`（0.25..=4.0）、`reverse`、`gain_db`（-60..=24 dB）、`fade_in`/`fade_out`（出力フレーム）、`normalize` の参照・パラメータとして保持します。`MediaStore` 登録は append-only で Undo しません。
+- **形式と任意 ffmpeg:** WAV は内蔵 `decode_wav` で完結し、ffmpeg なしで読込・編集・試聴・WAV 書出ができます。MP3 / FLAC / OGG / M4A は先頭バイトのシグネチャ判定後、任意の外部 ffmpeg を `KSS_FFMPEG` → `PATH` の順で探し、別プロセス（シェル不使用、`pipe:0` → `pipe:1` の `wav`/`pcm_f32le`、stdin 書き込みは別スレッド）でデコードして内蔵デコーダで読みます。ffmpeg は同梱・自動取得せず、`KSS_FFMPEG` が不正な場合は `PATH` へフォールバックせず明示エラーです。UI の `mad-ffmpeg-status` は `resolve_ffmpeg()` の結果を表示します。圧縮形式のデコード結果は ffmpeg の版に依存します。
+- **決定論的 DSP と自動スライス:** 抽出 → ステレオ化＋プロジェクト SR 変換（線形補間）→ ピッチ／ストレッチ（線形補間 varispeed `2^(p/12)` → 固定 OLA、フレーム 1024・ホップ 256・シフト付き Hann、倍率 0.0625..=16）→ リバース → フェード → 正規化 → ゲインの順序を固定し、乱数・時刻・並列順序に依存しません。クリップは最終 PCM16 量子化時のみです。サイレンス自動スライスは全チャンネル平均モノラルの 20 ms 窓／10 ms ホップ RMS、既定 -45 dBFS・150 ms ギャップ連結・20 ms パディング・100 ms 未満破棄で、1 履歴で追加します。有音区間が無い場合は状態を変えずエラーです。
+- **パターン・試聴・書出:** 8 パッド（click で試聴、Shift+click で選択スライス割当）と 16 ステップ（`{on, slice, pitch, velocity}`、BPM 20..=400、実効ピッチは `slice.pitch + step.pitch` を ±24 にクランプ、振幅は `velocity / 127`）を編集します。パターンはプロジェクト SR・ステレオでオフライン合成し、ループ `step_frames = max(1, round(sr * 60 / bpm / 4))` × 16、書出はループ 1..=64 で末尾超過を切り捨て、`write_wav_file_pcm16` の原子的書込を使います。試聴は `BufferBlockSource` を既存の実時間出力へ渡し、通常の編集リフレッシュで差し替えないよう保護します。専用のリアルタイム DSP スレッドや常駐ワーカーは追加していません。
+- **永続化と互換:** プロジェクト v2 の `daw_settings.mad`（`version: 1`、`slices` / 8 要素 `pads` / `pattern` 16 ステップ＋`selected_step`）に保存します（詳細は [project-format](project-format.md)）。v2 設定オブジェクトで `mad` 欠落／`null` は空の既定状態、v1 など設定スロットが無い場合は現在の MAD 状態を保持します。旧 `retro_settings.mad` は互換読込し、競合時は `daw_settings` を優先して警告します。不正な `mad` はプロジェクト読込全体を拒否し、現在の編集を保持します。読込後の MAD 履歴は空、`selected_slice` は保存しません。プロジェクトを開くだけでは圧縮メディアを再デコードしません。
+- **UI／API と制約:** `DAW_EDITOR_MANIFEST` に `daw-mad` パネルと `mad.*` コマンド（`import_audio` / `auto_slice` / `add_slice` / `update_slice` / `delete_slice` / `assign_pad` / `select_slice` / `select_step` / `pattern_toggle` / `pattern_set_slice` / `pattern_set_pitch` / `pattern_set_velocity` / `pattern_set_bpm` / `pattern_clear` / `preview` / `stop` / `export_wav` / `undo` / `redo`）を登録し、`mad.undo` / `mad.redo` に `ctrl+z` / `ctrl+shift+z` を表示用に付与します。MAD パネルにフォーカスがある間の Undo/Redo アクションは MAD 履歴へ向きます。現状、デコード・自動スライス・合成・書出・ffmpeg 実行は UI イベント内の同期処理で、OS ダイアログ待機のみ非同期です。背景ジョブ化、波形フェードハンドルのドラッグ、自動スライス範囲の適用前プレビュー UI、パッド解除ボタン、名前編集入力、パッド→ステップ割当 UI、複数パターン／チェイン／スイングなどは残課題です。
+- **検証:** `kss-engine` の `mad_dsp` 単体テスト、`kss-mad` の状態／JSON／レンダリングテスト、`kss-container-daw/tests/mad_integration.rs`、`kss-app/tests/mad_shell.rs`、`kss-app` の `mad_ui` 補助ロジック単体テスト、DAW スモークの `run_mad_smoke`（WAV 取込→ピーク→編集→Undo/Redo→レンダ／WAV 書出→Null 出力試聴→プロジェクト往復）で確認します。実オーディオ聴感、ffmpeg 不在時の拒否と任意 ffmpeg がある場合の各形式取込、Windows 実機、GUI 操作は [手動検証チェックリスト](manual-checklist.md) の音MAD 節で確認します。
+
 ## 9. 配布・回帰検証・性能ベースライン（T22）
 
 根拠: [ADR-0010](decisions/0010-distribution-and-sfizz-bundling.md)、詳細は [配布](distribution.md) / [パフォーマンス](performance.md) / [手動検証チェックリスト](manual-checklist.md)

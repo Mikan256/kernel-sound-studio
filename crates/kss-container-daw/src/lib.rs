@@ -10,6 +10,7 @@
 //! UI 非依存（GPUI 型を含まない）。シェルは `kss-app` がマニフェスト経由で束ねる。
 
 pub mod bitcrusher;
+pub mod mad;
 pub mod pattern;
 pub mod piano_roll;
 pub mod timeline;
@@ -30,6 +31,10 @@ pub use kss_plugin_host::{
     PluginEvent, PluginEventKind, PluginFormat, PluginHost, PluginId, PluginParameterInfo,
     PluginProgram, PluginProgramsInfo, Vst3Policy, WorkerMode, builtin_descriptor,
     builtin_descriptors, select_preferred_plugin, total_latency_samples,
+};
+pub use mad::{
+    FrameRange, MadError, MadPattern, MadPeak, MadSlice, MadSliceUpdate, MadState, MadStep,
+    MadStepUpdate, SilenceDetectParams, SliceId,
 };
 pub use pattern::{PATTERN_STEPS, PatternLiveEvent, PatternStep, StepPattern};
 pub use piano_roll::{NoteRect, PianoRollNote, PianoRollViewport, layout_notes};
@@ -75,6 +80,7 @@ pub struct DawState {
     sfz_path: Option<PathBuf>,
     pattern: StepPattern,
     pattern_selected_step: usize,
+    mad: MadState,
     playback_dirty: bool,
     last_error: Option<String>,
 }
@@ -88,6 +94,7 @@ impl std::fmt::Debug for DawState {
             .field("selected_region", &self.selected_region)
             .field("plugin_chain", &self.chain)
             .field("bit_reduction", &self.bit_reduction)
+            .field("mad_slices", &self.mad.slices.len())
             .finish_non_exhaustive()
     }
 }
@@ -117,6 +124,7 @@ impl DawState {
             sfz_path: None,
             pattern: StepPattern::new(),
             pattern_selected_step: 0,
+            mad: MadState::new(),
             playback_dirty: true,
             last_error: None,
         };

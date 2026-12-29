@@ -5,6 +5,7 @@
 //! 共有選択・トランスポートの同期。GPUI の描画は [`ui`] モジュールが担う。
 
 pub mod keyboard;
+pub mod mad_ui;
 pub mod preset;
 pub mod project;
 pub mod ui;
@@ -25,12 +26,13 @@ use kss_container_api::{
     ThemeRef, TransportSnapshot,
 };
 use kss_container_daw::{
-    BitReducer, BitReductionParams, DawContainer, DawState, PluginDescriptor, PluginFormat,
-    PluginId, PluginParameterInfo, PluginProgramsInfo, builtin_descriptor,
+    BitReducer, BitReductionParams, DawContainer, DawState, FrameRange, MadPeak, MadSlice,
+    MadSliceUpdate, MadState, MadStepUpdate, PluginDescriptor, PluginFormat, PluginId,
+    PluginParameterInfo, PluginProgramsInfo, SilenceDetectParams, SliceId, builtin_descriptor,
 };
 use kss_container_score::{ScoreEditorContainer, ScoreEditorState};
 use kss_core::hash::{base64_decode, base64_encode};
-use kss_core::{SamplePos, TickPos};
+use kss_core::{MediaId, SamplePos, TickPos};
 use kss_engine::Playback;
 
 /// シェル状態の結果型（表示用文字列エラー）。
@@ -42,6 +44,7 @@ enum OutputSourceKind {
     Audio,
     Daw,
     Score,
+    Mad,
 }
 
 /// MIDI / SFZ ドキュメントの Playback にビット低減 FX を後段適用する音源。
@@ -105,6 +108,126 @@ impl BlockSource for MidiBlockSource {
 
     fn total_samples(&self) -> i64 {
         self.playback.total_samples()
+    }
+}
+
+/// オフライン合成済みバッファ（音MAD 試聴等）を実時間出力へ流す音源。
+struct BufferBlockSource {
+    samples: Vec<f32>,
+    sample_rate: u32,
+    channels: u16,
+    position: i64,
+    playing: bool,
+    loop_range: Option<(SamplePos, SamplePos)>,
+}
+
+impl BufferBlockSource {
+    fn new(buffer: kss_engine::AudioBuffer) -> Self {
+        let channels = buffer.channels().max(1);
+        Self {
+            samples: buffer.samples().to_vec(),
+            sample_rate: buffer.sample_rate().max(1),
+            channels,
+            position: 0,
+            playing: false,
+            loop_range: None,
+        }
+    }
+
+    fn total_frames(&self) -> i64 {
+        let ch = self.channels.max(1) as usize;
+        (self.samples.len() / ch) as i64
+    }
+}
+
+impl BlockSource for BufferBlockSource {
+    fn process_block(&mut self, out: &mut [f32], frames: usize) -> std::result::Result<(), String> {
+        let ch = self.channels.max(1) as usize;
+        let needed = frames.saturating_mul(ch);
+        if out.len() < needed {
+            return Err(format!(
+                "output buffer too small: need {needed}, got {}",
+                out.len()
+            ));
+        }
+        out[..needed].fill(0.0);
+        if !self.playing {
+            return Ok(());
+        }
+        let total = self.total_frames();
+        if total <= 0 {
+            return Ok(());
+        }
+        for frame in 0..frames {
+            if let Some((start, end)) = self.loop_range {
+                let loop_start = start.get().clamp(0, total);
+                let loop_end = end.get().clamp(loop_start, total);
+                if loop_end > loop_start && self.position >= loop_end {
+                    self.position = loop_start;
+                }
+            }
+            if self.position < 0 || self.position >= total {
+                continue;
+            }
+            let src = self.position as usize * ch;
+            let dst = frame * ch;
+            out[dst..dst + ch].copy_from_slice(&self.samples[src..src + ch]);
+            self.position += 1;
+        }
+        Ok(())
+    }
+
+    fn position(&self) -> SamplePos {
+        SamplePos(self.position)
+    }
+
+    fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    fn play(&mut self) {
+        self.playing = true;
+    }
+
+    fn stop(&mut self) {
+        self.playing = false;
+    }
+
+    fn seek(&mut self, position: SamplePos) {
+        self.position = position.get();
+    }
+
+    fn set_loop(
+        &mut self,
+        range: Option<(SamplePos, SamplePos)>,
+    ) -> std::result::Result<(), String> {
+        if let Some((start, end)) = range
+            && end <= start
+        {
+            return Err(format!(
+                "loop end {} must be greater than start {}",
+                end.get(),
+                start.get()
+            ));
+        }
+        self.loop_range = range;
+        Ok(())
+    }
+
+    fn loop_range(&self) -> Option<(SamplePos, SamplePos)> {
+        self.loop_range
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn total_samples(&self) -> i64 {
+        self.total_frames()
     }
 }
 
@@ -928,6 +1051,10 @@ impl ShellState {
         if self.output.is_none() || self.output_source.is_none() {
             return;
         }
+        // 音MAD 試聴は専用バッファ音源。通常の編集リフレッシュで差し替えない。
+        if self.output_source == Some(OutputSourceKind::Mad) {
+            return;
+        }
         let dirty = match self.output_source {
             Some(OutputSourceKind::Audio) => self
                 .audio_state()
@@ -941,7 +1068,7 @@ impl ShellState {
                 .score_state()
                 .map(|s| s.playback_dirty())
                 .unwrap_or(false),
-            None => false,
+            Some(OutputSourceKind::Mad) | None => false,
         };
         if dirty {
             let _ = self.push_output_source(false);
@@ -950,6 +1077,9 @@ impl ShellState {
 
     /// コマンド経由の編集後に音源を差し替える。
     fn refresh_output_source_forced(&mut self) {
+        if self.output_source == Some(OutputSourceKind::Mad) {
+            return;
+        }
         if self.output.is_some() && self.output_source.is_some() {
             let _ = self.push_output_source(false);
         }
@@ -1086,6 +1216,451 @@ impl ShellState {
         self.note_edit(Instant::now());
         self.refresh_output_source_forced();
         Ok("Retro SFZ 音源を解除しました".into())
+    }
+
+    // ---- 音MAD（kss-mad / DawState の窓口） ----
+
+    /// DAW 内の音MAD 状態（読み取り専用）。
+    pub fn mad_state(&self) -> Option<&MadState> {
+        self.daw_state().map(|d| d.mad())
+    }
+
+    /// DAW 内の音MAD 状態への可変参照。
+    pub fn mad_state_mut(&mut self) -> Option<&mut MadState> {
+        self.daw_state_mut().map(|d| d.mad_mut())
+    }
+
+    fn mad_missing() -> String {
+        "DAW コンテナが初期化されていません".to_string()
+    }
+
+    /// MAD 編集を実行し、永続化対象の内容が実際に変わった時だけ編集通知する。
+    /// 失敗時は `DawState` 側で状態・履歴が保持され、ここでも通知しない。
+    fn mad_edit<T>(&mut self, edit: impl FnOnce(&mut DawState) -> Result<T>) -> Result<T> {
+        let before = {
+            let daw = self.daw_state().ok_or_else(Self::mad_missing)?;
+            daw.mad_to_json()
+        };
+        let result = {
+            let daw = self.daw_state_mut().ok_or_else(Self::mad_missing)?;
+            edit(daw)
+        };
+        match result {
+            Ok(value) => {
+                let changed = self
+                    .daw_state()
+                    .is_some_and(|daw| daw.mad_to_json() != before);
+                if changed {
+                    self.note_edit(Instant::now());
+                    self.refresh_output_source();
+                }
+                Ok(value)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// 音声ファイルを取り込んで非破壊 MediaStore へ登録し、全体スライスを追加する。
+    pub fn mad_import_audio_file(&mut self, path: &std::path::Path) -> Result<SliceId> {
+        self.mad_edit(|daw| daw.mad_import_audio_file(path))
+    }
+
+    /// 音声バイト列を取り込んで非破壊 MediaStore へ登録し、全体スライスを追加する。
+    pub fn mad_import_audio_bytes(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        source_path: Option<String>,
+    ) -> Result<SliceId> {
+        self.mad_edit(|daw| daw.mad_import_audio_bytes(name, bytes, source_path))
+    }
+
+    /// [`Self::mad_import_audio_file`] の別名。
+    pub fn import_mad_audio_file(&mut self, path: &std::path::Path) -> Result<SliceId> {
+        self.mad_import_audio_file(path)
+    }
+
+    /// [`Self::mad_import_audio_bytes`] の別名。
+    pub fn import_mad_audio_bytes(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        source_path: Option<String>,
+    ) -> Result<SliceId> {
+        self.mad_import_audio_bytes(name, bytes, source_path)
+    }
+
+    /// 選択中（無ければ単一）メディアをサイレンス自動スライスする。
+    pub fn mad_auto_slice(&mut self, threshold_db: f64, min_ms: f64) -> Result<Vec<SliceId>> {
+        self.mad_edit(|daw| daw.mad_auto_slice(threshold_db, min_ms))
+    }
+
+    /// [`Self::mad_auto_slice`] の別名。
+    pub fn auto_slice_mad(&mut self, threshold_db: f64, min_ms: f64) -> Result<Vec<SliceId>> {
+        self.mad_auto_slice(threshold_db, min_ms)
+    }
+
+    /// 指定メディアをサイレンス自動スライスする。
+    pub fn mad_auto_slice_media(
+        &mut self,
+        media_id: MediaId,
+        params: SilenceDetectParams,
+    ) -> Result<Vec<SliceId>> {
+        self.mad_edit(|daw| daw.auto_slice_mad_media(media_id, params))
+    }
+
+    /// 検出済み範囲をスライスとして一括追加する。
+    pub fn mad_auto_slice_ranges(
+        &mut self,
+        media_id: MediaId,
+        ranges: &[FrameRange],
+    ) -> Result<Vec<SliceId>> {
+        self.mad_edit(|daw| daw.auto_slice_mad_ranges(media_id, ranges))
+    }
+
+    /// スライスを追加する（Undo 対象）。
+    pub fn mad_add_slice(&mut self, slice: MadSlice) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_add_slice(slice))
+    }
+
+    /// [`Self::mad_add_slice`] の別名。
+    pub fn add_mad_slice(&mut self, slice: MadSlice) -> Result<()> {
+        self.mad_add_slice(slice)
+    }
+
+    /// スライスを更新する（Undo 対象）。
+    pub fn mad_update_slice(&mut self, id: &SliceId, update: MadSliceUpdate) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_update_slice(id, update))
+    }
+
+    /// [`Self::mad_update_slice`] の別名。
+    pub fn update_mad_slice(&mut self, id: &SliceId, update: MadSliceUpdate) -> Result<()> {
+        self.mad_update_slice(id, update)
+    }
+
+    /// スライスを削除し、参照するパッド・ステップを原子的に解除する（Undo 対象）。
+    pub fn mad_delete_slice(&mut self, id: &SliceId) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_delete_slice(id))
+    }
+
+    /// [`Self::mad_delete_slice`] の別名。
+    pub fn delete_mad_slice(&mut self, id: &SliceId) -> Result<()> {
+        self.mad_delete_slice(id)
+    }
+
+    /// スライスをフレーム位置で分割する（1 履歴）。
+    pub fn mad_split_slice(&mut self, id: &SliceId, at: u64) -> Result<SliceId> {
+        self.mad_edit(|daw| daw.split_mad_slice(id, at))
+    }
+
+    /// [`Self::mad_split_slice`] の別名。
+    pub fn split_mad_slice(&mut self, id: &SliceId, at: u64) -> Result<SliceId> {
+        self.mad_split_slice(id, at)
+    }
+
+    /// 選択スライスを設定する（履歴対象外）。
+    pub fn mad_select_slice(&mut self, slice: Option<SliceId>) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_select_slice(slice))
+    }
+
+    /// [`Self::mad_select_slice`] の別名。
+    pub fn select_mad_slice(&mut self, slice: Option<SliceId>) -> Result<()> {
+        self.mad_select_slice(slice)
+    }
+
+    /// 選択ステップを設定する（履歴対象外、保存対象）。
+    pub fn mad_select_step(&mut self, step: usize) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_select_step(step))
+    }
+
+    /// [`Self::mad_select_step`] の別名。
+    pub fn select_mad_step(&mut self, step: usize) -> Result<()> {
+        self.mad_select_step(step)
+    }
+
+    /// パッドへスライスを割り当てる／解除する（Undo 対象）。
+    pub fn mad_assign_pad(&mut self, pad: usize, slice: Option<SliceId>) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_assign_pad(pad, slice))
+    }
+
+    /// [`Self::mad_assign_pad`] の別名。
+    pub fn assign_mad_pad(&mut self, pad: usize, slice: Option<SliceId>) -> Result<()> {
+        self.mad_assign_pad(pad, slice)
+    }
+
+    /// ステップの ON/OFF を切り替える（Undo 対象）。
+    pub fn mad_toggle_step(&mut self, step: usize, selected_slice: Option<SliceId>) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_toggle_step(step, selected_slice))
+    }
+
+    /// [`Self::mad_toggle_step`] の別名。
+    pub fn toggle_mad_step(&mut self, step: usize, selected_slice: Option<SliceId>) -> Result<()> {
+        self.mad_toggle_step(step, selected_slice)
+    }
+
+    /// ステップ設定を更新する（Undo 対象）。
+    pub fn mad_update_step(&mut self, step: usize, update: MadStepUpdate) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_update_step(step, update))
+    }
+
+    /// [`Self::mad_update_step`] の別名。
+    pub fn update_mad_step(&mut self, step: usize, update: MadStepUpdate) -> Result<()> {
+        self.mad_update_step(step, update)
+    }
+
+    /// ステップのスライスを設定／クリアする。
+    pub fn mad_set_step_slice(&mut self, step: usize, slice: Option<SliceId>) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_set_step_slice(step, slice))
+    }
+
+    /// [`Self::mad_set_step_slice`] の別名。
+    pub fn set_mad_step_slice(&mut self, step: usize, slice: Option<SliceId>) -> Result<()> {
+        self.mad_set_step_slice(step, slice)
+    }
+
+    /// ステップの加算ピッチを設定する。
+    pub fn mad_set_step_pitch(&mut self, step: usize, pitch: i8) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_set_step_pitch(step, pitch))
+    }
+
+    /// [`Self::mad_set_step_pitch`] の別名。
+    pub fn set_mad_step_pitch(&mut self, step: usize, pitch: i8) -> Result<()> {
+        self.mad_set_step_pitch(step, pitch)
+    }
+
+    /// ステップのベロシティを設定する。
+    pub fn mad_set_step_velocity(&mut self, step: usize, velocity: u8) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_set_step_velocity(step, velocity))
+    }
+
+    /// [`Self::mad_set_step_velocity`] の別名。
+    pub fn set_mad_step_velocity(&mut self, step: usize, velocity: u8) -> Result<()> {
+        self.mad_set_step_velocity(step, velocity)
+    }
+
+    /// ステップの ON/OFF を明示設定する。
+    pub fn mad_set_step_on(&mut self, step: usize, on: bool) -> Result<()> {
+        self.mad_edit(|daw| daw.set_mad_step_on(step, on))
+    }
+
+    /// 全ステップを OFF にする（Undo 対象）。
+    pub fn mad_clear_pattern(&mut self) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_clear_pattern())
+    }
+
+    /// [`Self::mad_clear_pattern`] の別名。
+    pub fn clear_mad_pattern(&mut self) -> Result<()> {
+        self.mad_clear_pattern()
+    }
+
+    /// パターン BPM を設定する（20..=400、Undo 対象）。
+    pub fn mad_set_bpm(&mut self, bpm: f64) -> Result<()> {
+        self.mad_edit(|daw| daw.mad_set_bpm(bpm))
+    }
+
+    /// [`Self::mad_set_bpm`] の別名。
+    pub fn set_mad_bpm(&mut self, bpm: f64) -> Result<()> {
+        self.mad_set_bpm(bpm)
+    }
+
+    /// MAD 履歴を 1 操作 Undo する。変更があれば `true`。
+    pub fn mad_undo(&mut self) -> bool {
+        let before = match self.daw_state() {
+            Some(daw) => daw.mad_to_json(),
+            None => return false,
+        };
+        let changed = match self.daw_state_mut() {
+            Some(daw) => daw.mad_undo(),
+            None => return false,
+        };
+        if changed {
+            let still_changed = self
+                .daw_state()
+                .is_some_and(|daw| daw.mad_to_json() != before);
+            if still_changed {
+                self.note_edit(Instant::now());
+                self.refresh_output_source();
+            }
+        }
+        changed
+    }
+
+    /// MAD 履歴を 1 操作 Redo する。変更があれば `true`。
+    pub fn mad_redo(&mut self) -> bool {
+        let before = match self.daw_state() {
+            Some(daw) => daw.mad_to_json(),
+            None => return false,
+        };
+        let changed = match self.daw_state_mut() {
+            Some(daw) => daw.mad_redo(),
+            None => return false,
+        };
+        if changed {
+            let still_changed = self
+                .daw_state()
+                .is_some_and(|daw| daw.mad_to_json() != before);
+            if still_changed {
+                self.note_edit(Instant::now());
+                self.refresh_output_source();
+            }
+        }
+        changed
+    }
+
+    /// MAD の Undo 可否。
+    pub fn mad_can_undo(&self) -> bool {
+        self.daw_state().is_some_and(|d| d.mad_can_undo())
+    }
+
+    /// MAD の Redo 可否。
+    pub fn mad_can_redo(&self) -> bool {
+        self.daw_state().is_some_and(|d| d.mad_can_redo())
+    }
+
+    /// スライス 1 件をオフライン・レンダリングする（状態を変更しない）。
+    pub fn mad_render_slice(&self, id: &SliceId) -> Result<kss_engine::AudioBuffer> {
+        let daw = self.daw_state().ok_or_else(Self::mad_missing)?;
+        daw.mad_render_slice(id)
+    }
+
+    /// 現パターンを `loops` ループ分オフライン合成する（状態を変更しない）。
+    pub fn mad_render_pattern(&self, loops: u32) -> Result<kss_engine::AudioBuffer> {
+        let daw = self.daw_state().ok_or_else(Self::mad_missing)?;
+        daw.mad_render_pattern(loops)
+    }
+
+    /// 現パターンを PCM16 WAV として原子的に書き出す。
+    pub fn mad_export_wav(&mut self, loops: u32, path: &std::path::Path) -> Result<String> {
+        let daw = self.daw_state().ok_or_else(Self::mad_missing)?;
+        daw.mad_export_wav(loops, path)?;
+        Ok(format!(
+            "音MAD WAV を書き出しました: {} ({} ループ)",
+            path.display(),
+            loops
+        ))
+    }
+
+    /// メディア原本の波形ピーク列を返す（読み取り専用）。
+    pub fn mad_peaks(&self, media_id: MediaId, columns: usize) -> Result<Vec<MadPeak>> {
+        let daw = self.daw_state().ok_or_else(Self::mad_missing)?;
+        daw.mad_source_peaks(media_id, columns)
+    }
+
+    /// [`Self::mad_peaks`] の別名。
+    pub fn mad_source_peaks(&self, media_id: MediaId, columns: usize) -> Result<Vec<MadPeak>> {
+        self.mad_peaks(media_id, columns)
+    }
+
+    /// メディア原本の無音区間検出結果（自動スライスのプレビュー）を返す。
+    pub fn mad_source_ranges(
+        &self,
+        media_id: MediaId,
+        threshold_db: f64,
+        min_ms: f64,
+    ) -> Result<Vec<FrameRange>> {
+        let daw = self.daw_state().ok_or_else(Self::mad_missing)?;
+        daw.mad_source_ranges(media_id, threshold_db, min_ms)
+    }
+
+    /// 任意パラメータでメディア原本の有音範囲を検出する（読み取り専用）。
+    pub fn mad_source_ranges_with_params(
+        &self,
+        media_id: MediaId,
+        params: &SilenceDetectParams,
+    ) -> Result<Vec<FrameRange>> {
+        let daw = self.daw_state().ok_or_else(Self::mad_missing)?;
+        daw.mad_source_ranges_with_params(media_id, params)
+    }
+
+    /// レンダリング済みバッファを実時間出力へ接続して再生する。
+    fn play_mad_buffer(&mut self, buffer: kss_engine::AudioBuffer, label: &str) -> Result<String> {
+        let frames = buffer.frames();
+        if frames == 0 {
+            return Err(format!("音MAD {label} 試聴: 音声が空です"));
+        }
+        let sample_rate = buffer.sample_rate();
+        let channels = buffer.channels();
+        let mut source = BufferBlockSource::new(buffer);
+        source.play();
+        let source: Box<dyn BlockSource> = Box::new(source);
+        let source = match &self.live_handle {
+            Some(handle) => handle.wrap_source(source),
+            None => source,
+        };
+        let Some(out) = self.output.as_ref() else {
+            return Err("音MAD 試聴: 実時間オーディオ出力が接続されていません".into());
+        };
+        // レンダリング成功後に既存音源を止めて差し替える（失敗時は元のまま）。
+        out.stop_and_wait(std::time::Duration::from_secs(1));
+        out.set_source(source);
+        self.output_source = Some(OutputSourceKind::Mad);
+        self.last_output_position = 0;
+        Ok(format!(
+            "音MAD {label} 試聴: {frames} frames @ {sample_rate} Hz / {channels} ch"
+        ))
+    }
+
+    /// スライス 1 件をオフライン合成し、実時間出力で試聴する。
+    pub fn mad_preview_slice(&mut self, id: &SliceId) -> Result<String> {
+        let buffer = self.mad_render_slice(id)?;
+        self.play_mad_buffer(buffer, &format!("スライス {id}"))
+    }
+
+    /// [`Self::mad_preview_slice`] の別名。
+    pub fn mad_play_slice(&mut self, id: &SliceId) -> Result<String> {
+        self.mad_preview_slice(id)
+    }
+
+    /// 選択中スライスを試聴する（未選択ならエラー）。
+    pub fn mad_preview_selected_slice(&mut self) -> Result<String> {
+        let id = self
+            .mad_state()
+            .and_then(|m| {
+                m.selected_slice
+                    .clone()
+                    .or_else(|| m.slices.first().map(|s| s.id.clone()))
+            })
+            .ok_or_else(|| "音MAD 試聴: スライスがありません".to_string())?;
+        self.mad_preview_slice(&id)
+    }
+
+    /// 現パターンを `loops` ループ分オフライン合成し、実時間出力で試聴する。
+    pub fn mad_preview_pattern(&mut self, loops: u32) -> Result<String> {
+        let buffer = self.mad_render_pattern(loops)?;
+        self.play_mad_buffer(buffer, &format!("パターン {loops} ループ"))
+    }
+
+    /// [`Self::mad_preview_pattern`] の別名。
+    pub fn mad_play_pattern(&mut self, loops: u32) -> Result<String> {
+        self.mad_preview_pattern(loops)
+    }
+
+    /// 選択スライス（無ければパターン 1 ループ）を試聴する。
+    pub fn mad_preview(&mut self) -> Result<String> {
+        if let Some(id) = self.mad_state().and_then(|m| m.selected_slice.clone()) {
+            self.mad_preview_slice(&id)
+        } else {
+            self.mad_preview_pattern(1)
+        }
+    }
+
+    /// 音MAD 試聴を停止する（位置は保持、即時）。
+    pub fn mad_stop_preview(&mut self) -> Result<String> {
+        if let Some(out) = &self.output {
+            out.stop_and_wait(std::time::Duration::from_secs(1));
+        }
+        self.sync_from_output();
+        Ok("音MAD 試聴停止".into())
+    }
+
+    /// [`Self::mad_stop_preview`] の別名。
+    pub fn mad_preview_stop(&mut self) -> Result<String> {
+        self.mad_stop_preview()
+    }
+
+    /// [`Self::mad_stop_preview`] の別名（コマンド `mad.stop` 用）。
+    pub fn mad_stop(&mut self) -> Result<String> {
+        self.mad_stop_preview()
     }
 
     /// シークする（実時間出力接続時は出力側、未接続時はプレビュー側）。
@@ -1903,6 +2478,52 @@ impl ShellState {
             }
             "retro.pattern_preview" | "daw.pattern_preview" => self.retro_pattern_preview(1),
             "retro.clear_sfz" => self.clear_retro_sfz(),
+            "mad.undo" => {
+                if self.mad_undo() {
+                    Ok("音MAD Undo".into())
+                } else {
+                    Err("音MAD Undo 対象がありません".into())
+                }
+            }
+            "mad.redo" => {
+                if self.mad_redo() {
+                    Ok("音MAD Redo".into())
+                } else {
+                    Err("音MAD Redo 対象がありません".into())
+                }
+            }
+            "mad.auto_slice" => {
+                let ids = self.mad_auto_slice(-45.0, 100.0)?;
+                Ok(format!("音MAD 自動スライス: {} 件", ids.len()))
+            }
+            "mad.pattern_toggle" => {
+                let (step, selected) = self
+                    .mad_state()
+                    .map(|m| (m.pattern.selected_step, m.selected_slice.clone()))
+                    .ok_or_else(Self::mad_missing)?;
+                self.mad_toggle_step(step, selected)?;
+                Ok(format!("音MAD ステップ {} 切替", step + 1))
+            }
+            "mad.pattern_clear" => {
+                self.mad_clear_pattern()?;
+                Ok("音MAD パターンクリア".into())
+            }
+            "mad.preview" => self.mad_preview(),
+            "mad.stop" => self.mad_stop_preview(),
+            "mad.import_audio"
+            | "mad.add_slice"
+            | "mad.update_slice"
+            | "mad.delete_slice"
+            | "mad.assign_pad"
+            | "mad.select_slice"
+            | "mad.select_step"
+            | "mad.pattern_set_slice"
+            | "mad.pattern_set_pitch"
+            | "mad.pattern_set_velocity"
+            | "mad.pattern_set_bpm"
+            | "mad.export_wav" => Err(format!(
+                "{command_id} は UI から対象と引数を指定して実行してください"
+            )),
             _ => Err(format!("unknown command: {command_id}")),
         }
     }
